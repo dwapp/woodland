@@ -79,10 +79,6 @@ void woodland_layer_arrange(struct woodland_server *server, struct woodland_outp
         wlr_scene_node_set_position(&output->layer_tree[i]->node, output->scene_output->x,
                                     output->scene_output->y);
     }
-    if (output->layer_popup_tree) {
-        wlr_scene_node_set_position(&output->layer_popup_tree->node, output->scene_output->x,
-                                    output->scene_output->y);
-    }
 
     bool area_changed = !was_valid || old_usable.x != usable_area.x ||
                         old_usable.y != usable_area.y ||
@@ -521,25 +517,18 @@ static void handle_new_popup(struct wl_listener *listener, void *data)
     popup->xdg_popup = xdg_popup;
 
     struct wlr_scene_tree *parent_tree = NULL;
-    struct woodland_output *output = NULL;
-    if (layer->layer_surface && layer->layer_surface->output) {
-        output = layer->layer_surface->output->data;
-    }
 
     /*
-     * 关键修复：底层 layer surface（background 和 bottom）的 popup 必须提升到
-     * 普通窗口之上。我们在 output->layer_popup_tree 下创建容器节点，
-     * 并将其位置对齐到父 layer surface 在 output 中的坐标。
+     * 所有 layer surface（background/bottom/top/overlay）的 popup 统一提升到
+     * server->popup_tree（位于全部 layer-shell 图层之上），并在其下创建容器节点
+     * 对齐父 layer surface 在全局布局中的坐标。
      */
-    if (output && output->layer_popup_tree &&
-        layer->layer_surface->current.layer <= ZWLR_LAYER_SHELL_V1_LAYER_BOTTOM) {
-        popup->container = wlr_scene_tree_create(output->layer_popup_tree);
+    if (layer->server && layer->server->popup_tree &&
+        layer->scene_layer_surface && layer->scene_layer_surface->tree) {
+        popup->container = wlr_scene_tree_create(layer->server->popup_tree);
         if (popup->container) {
             int lx = 0, ly = 0;
-            if (layer->scene_layer_surface && layer->scene_layer_surface->tree) {
-                lx = layer->scene_layer_surface->tree->node.x;
-                ly = layer->scene_layer_surface->tree->node.y;
-            }
+            wlr_scene_node_coords(&layer->scene_layer_surface->tree->node, &lx, &ly);
             wlr_scene_node_set_position(&popup->container->node, lx, ly);
             parent_tree = popup->container;
         }

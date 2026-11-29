@@ -557,6 +557,7 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data)
 
 struct woodland_popup {
     struct wlr_xdg_popup *xdg_popup;
+    struct wlr_scene_tree *container;
     struct wl_listener commit;
     struct wl_listener destroy;
     struct wl_listener reposition;
@@ -680,6 +681,10 @@ static void xdg_popup_reposition(struct wl_listener *listener, void *data)
 static void xdg_popup_destroy(struct wl_listener *listener, void *data)
 {
     struct woodland_popup *popup = wl_container_of(listener, popup, destroy);
+    if (popup->container) {
+        wlr_scene_node_destroy(&popup->container->node);
+        popup->container = NULL;
+    }
     wl_list_remove(&popup->commit.link);
     wl_list_remove(&popup->reposition.link);
     wl_list_remove(&popup->destroy.link);
@@ -713,10 +718,20 @@ static void server_new_xdg_popup(struct wl_listener *listener, void *data)
         return;
     }
     struct wlr_scene_tree *parent_tree = parent->data;
+    struct woodland_view *view = woodland_view_from_surface(xdg_popup->parent);
+    if (parent->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL && view && view->server &&
+        view->server->popup_tree && parent_tree) {
+        popup->container = wlr_scene_tree_create(view->server->popup_tree);
+        if (popup->container) {
+            int lx = 0, ly = 0;
+            wlr_scene_node_coords(&parent_tree->node, &lx, &ly);
+            wlr_scene_node_set_position(&popup->container->node, lx, ly);
+            parent_tree = popup->container;
+        }
+    }
     xdg_popup->base->data = wlr_scene_xdg_surface_create(parent_tree, xdg_popup->base);
 
-    /* 弹出 popup 时提升所属普通窗口至最顶层，确保 popup 在所有普通窗口之上 */
-    struct woodland_view *view = woodland_view_from_surface(xdg_popup->parent);
+    /* 弹出 popup 时提升所属普通窗口至最顶层 */
     if (view) {
         woodland_view_raise(view);
     }
@@ -871,6 +886,12 @@ static bool shell_pointer_constraint_is_focused(struct woodland_server *server,
 bool woodland_shell_init(struct woodland_server *server)
 {
     wl_list_init(&server->views);
+    if (!server->popup_tree && server->scene) {
+        server->popup_tree = wlr_scene_tree_create(&server->scene->tree);
+        if (!server->popup_tree) {
+            return false;
+        }
+    }
 
     /* 视图通知（协议层挂监听）：没有监听者时 emit 是空操作 */
     wl_signal_init(&server->view_mapped);

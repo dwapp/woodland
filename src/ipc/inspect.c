@@ -572,15 +572,15 @@ void woodland_ipc_write_pixel_source(struct woodland_server *server, int lx, int
                             break;
                         }
                     }
-                    if (!in_layer && wo->layer_popup_tree && node_in_tree(hit, wo->layer_popup_tree)) {
-                        in_layer = true;
-                    }
                     if (in_layer) {
                         break;
                     }
                 }
             }
-            if (in_layer) {
+            if (server->popup_tree && node_in_tree(hit, server->popup_tree)) {
+                kind = "popup";
+                local_src = "popup";
+            } else if (in_layer) {
                 kind = "layer";
                 local_src = "layer.surface";
                 if (hit->type == WLR_SCENE_NODE_BUFFER) {

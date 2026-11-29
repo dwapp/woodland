@@ -430,16 +430,29 @@ int main(void) {
     wl_surface_commit(nested_surf);
     pump_roundtrip(&server, client_display);
 
-#if WOODLAND_HAVE_EFFECTS
-    /* ============================================================
-     * 测试 4：Popup 模糊（显式区域与父级自动继承，强制 live blur）
-     * ============================================================ */
+    /* 验证视图 popup 与嵌套子 popup 均挂在全局 server.popup_tree 下（高于所有 layer-shell） */
     assert(!wl_list_empty(&view->xdg_toplevel->base->popups));
     struct wlr_xdg_popup *srv_pop =
         wl_container_of(view->xdg_toplevel->base->popups.next, srv_pop, link);
     assert(!wl_list_empty(&srv_pop->base->popups));
     struct wlr_xdg_popup *srv_nested =
         wl_container_of(srv_pop->base->popups.next, srv_nested, link);
+    struct wlr_scene_tree *pop_tree = srv_pop->base->data;
+    struct wlr_scene_tree *nested_tree = srv_nested->base->data;
+    assert(pop_tree != NULL && nested_tree != NULL);
+    assert(pop_tree->node.parent != NULL &&
+           pop_tree->node.parent->node.parent == server.popup_tree);
+    assert(nested_tree->node.parent == pop_tree);
+
+    /* 验证 popup surface 阻断下层 SSD 命中，而普通 toplevel surface 不阻断 */
+    assert(woodland_cursor_surface_blocks_ssd(&server, srv_pop->base->surface, 0, 0));
+    assert(woodland_cursor_surface_blocks_ssd(&server, srv_nested->base->surface, 0, 0));
+    assert(!woodland_cursor_surface_blocks_ssd(&server, view->xdg_toplevel->base->surface, 0, 0));
+
+#if WOODLAND_HAVE_EFFECTS
+    /* ============================================================
+     * 测试 4：Popup 模糊（显式区域与父级自动继承，强制 live blur）
+     * ============================================================ */
 
     server.config->effects.blur = true;
     server.config->effects.blur_optimized = true;

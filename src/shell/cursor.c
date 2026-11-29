@@ -15,14 +15,18 @@
 #include "util/listener.h"
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_cursor.h>
+#include <wlr/types/wlr_layer_shell_v1.h>
 #include "scene.h"
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_pointer_constraints_v1.h>
+#include <wlr/types/wlr_xdg_shell.h>
 #include <linux/input-event-codes.h>
 #include "cursor.h"
 #include "dnd.h"
 #include "focus.h"
+#include "ime.h"
 #include "layer.h"
+#include "protocol.h"
 #include "session_lock.h"
 #include "shell_internal.h"
 #include "ssd.h"
@@ -102,6 +106,40 @@ static void ssd_button_release(struct woodland_server *server)
 }
 
 /* ==================== motion 分发 ==================== */
+
+bool woodland_cursor_surface_blocks_ssd(struct woodland_server *server,
+                                        struct wlr_surface *surface, double lx, double ly)
+{
+    if (!surface) {
+        return false;
+    }
+    struct wlr_surface *root = woodland_surface_get_root_surface(surface);
+    if (!root) {
+        root = surface;
+    }
+    if (wlr_xdg_popup_try_from_wlr_surface(root) != NULL) {
+        return true;
+    }
+    struct woodland_layer_surface *layer = woodland_layer_surface_from_wlr_surface(root);
+    if (layer && layer->layer_surface &&
+        layer->layer_surface->current.layer >= ZWLR_LAYER_SHELL_V1_LAYER_TOP) {
+        return true;
+    }
+#if WOODLAND_HAVE_XWAYLAND
+    struct wlr_xwayland_surface *xsurf = wlr_xwayland_surface_try_from_wlr_surface(root);
+    if (xsurf && xsurf->override_redirect) {
+        return true;
+    }
+#endif
+    if (server && server->ime && server->ime->popup_tree &&
+        !wl_list_empty(&server->ime->popup_tree->children)) {
+        double sx = 0, sy = 0;
+        if (wlr_scene_node_at(&server->ime->popup_tree->node, lx, ly, &sx, &sy) != NULL) {
+            return true;
+        }
+    }
+    return false;
+}
 
 struct woodland_view *woodland_cursor_ssd_at(struct woodland_server *server,
                                              struct woodland_view *surface_view, double lx,
@@ -236,8 +274,11 @@ void woodland_cursor_process_motion(struct woodland_server *server, uint32_t tim
     /* 检查是否悬停在高于 surface 命中视图（或无 surface 命中）的 SSD 区域 */
     enum woodland_ssd_part ssd_part = WOODLAND_SSD_NONE;
     uint32_t edges = 0;
-    struct woodland_view *ssd_view = woodland_cursor_ssd_at(
-        server, view, server->cursor->x, server->cursor->y, &ssd_part, &edges);
+    struct woodland_view *ssd_view = NULL;
+    if (!woodland_cursor_surface_blocks_ssd(server, surface, server->cursor->x, server->cursor->y)) {
+        ssd_view = woodland_cursor_ssd_at(server, view, server->cursor->x, server->cursor->y,
+                                          &ssd_part, &edges);
+    }
 
     if (ssd_view) {
         /* 悬停 SSD：按区域切换光标，不给 surface 指针焦点 */
@@ -454,8 +495,12 @@ static void server_cursor_button(struct wl_listener *listener, void *data)
         /* 先查高于 surface 命中视图的 SSD 区域（含向外扩展的 resize 抓取区） */
         uint32_t edges = 0;
         enum woodland_ssd_part ssd_part = WOODLAND_SSD_NONE;
-        struct woodland_view *ssd_view = woodland_cursor_ssd_at(
-            server, view, server->cursor->x, server->cursor->y, &ssd_part, &edges);
+        struct woodland_view *ssd_view = NULL;
+        if (!woodland_cursor_surface_blocks_ssd(server, surface, server->cursor->x,
+                                                server->cursor->y)) {
+            ssd_view = woodland_cursor_ssd_at(server, view, server->cursor->x, server->cursor->y,
+                                              &ssd_part, &edges);
+        }
         if (ssd_view) {
             woodland_focus_view(ssd_view, true);
             server->grab_context.view = ssd_view;

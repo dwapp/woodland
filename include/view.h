@@ -305,6 +305,14 @@ struct woodland_view *woodland_cursor_ssd_at(struct woodland_server *server,
                                              double ly, enum woodland_ssd_part *out_part,
                                              uint32_t *out_edges);
 
+/**
+ * 判断 (lx, ly) 处命中的客户端 surface 是否处于高于普通窗口 SSD 的层级
+ * （任意 xdg_popup、IME 候选框、TOP/OVERLAY layer-shell 表面或 Xwayland
+ * override-redirect 悬浮窗），若是则不得穿透该表面悬停或点击下层 SSD。
+ */
+bool woodland_cursor_surface_blocks_ssd(struct woodland_server *server,
+                                        struct wlr_surface *surface, double lx, double ly);
+
 /** 交互式移动/缩放的指针 motion 处理。 */
 void woodland_cursor_process_motion(struct woodland_server *server, uint32_t time);
 
