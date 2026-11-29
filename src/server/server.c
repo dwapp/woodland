@@ -40,6 +40,7 @@
 #include "output.h"
 #include "protocol.h"
 #include "seat.h"
+#include "touch.h"
 #include "selfcheck.h"
 #include "server.h"
 #include "session_lock.h"
@@ -133,16 +134,22 @@ bool woodland_server_init(struct woodland_server *server)
     wl_list_init(&server->ipc_clients);
     /*
      * finish 会被 main 在 init **失败之后**无条件调用（`if (!init) { finish;
-     * return 1; }`），而它要遍历下面这两个链表。头是 {0} 时
+     * return 1; }`），而它要遍历下面这几个链表。头是 {0} 时
      * wl_list_for_each_safe 第一次就会解引用 NULL —— effects 构建在没有 DRM
      * render node 的机器上（allocator 就在这之前失败）正是段错误退出，而不是
      * 打印一句"起不来"。
      *
      * 各模块的 init 里还会再 wl_list_init 一次，对空链表是幂等的；反过来不能
      * 只留模块那一份——单测直接调模块 init，删了它们自己就崩。
+     *
+     * touch_devices / touch_points 同理：它们只在 woodland_seat_init 里 init，
+     * 而 seat_init 之前的 backend / renderer / allocator 失败都会走到 finish
+     * （woodland_touch_finish 会遍历 touch_points）。
      */
     wl_list_init(&server->workspaces);
     wl_list_init(&server->outputs);
+    wl_list_init(&server->touch_devices);
+    wl_list_init(&server->touch_points);
     woodland_selfcheck_init(server);
 
     server->display = wl_display_create();
@@ -328,6 +335,7 @@ bool woodland_server_init(struct woodland_server *server)
      * 离开的客户端。
      */
     woodland_cursor_init_events(server);
+    woodland_touch_init(server);
 
     /* 上游协议：依赖 cursor / seat / output_layout / shell 都已就位，
      * 所以放在最后。内部只做接线，失败即整体失败（缺协议比半个协议好查）。 */
@@ -761,6 +769,7 @@ void woodland_server_finish(struct woodland_server *server)
     if (server->new_output_broadcast.link.prev) {
         wl_list_remove(&server->new_output_broadcast.link);
     }
+    woodland_touch_finish(server);
     woodland_cursor_finish_events(server);
 #if WOODLAND_HAVE_XWAYLAND
     woodland_xwayland_finish(server);
