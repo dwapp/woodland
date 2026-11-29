@@ -414,7 +414,7 @@ uint32_t woodland_snap_determine_edges(struct woodland_view *view,
     if (!view || !area || threshold <= 0) {
         return 0;
     }
-    if (view->fullscreen) {
+    if (woodland_view_is_fullscreen(view)) {
         return 0;
     }
     /* 尺寸被客户端钉死的窗口（max == min）铺满也没意义 */

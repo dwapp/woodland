@@ -101,7 +101,7 @@ static void test_cursor_ssd_at_z_order(struct woodland_server *server)
     /* 把 A 放回最上层，但设为最小化：不应再拦截 B */
     wl_list_remove(&view_a.link);
     wl_list_insert(&server->views, &view_a.link);
-    view_a.minimized = true;
+    view_a.presentation.minimized = true;
     hit = woodland_cursor_ssd_at(server, &view_b, 96.0, 150.0, &part, &edges);
     assert(hit == NULL);
 

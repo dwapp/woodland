@@ -105,17 +105,17 @@ int main(void)
     config->ssd.enabled = true;
 
     /* ---- 5) 最大化 / 全屏：一律直角（圆角会在屏幕边缘漏出后面） ---- */
-    view.maximized = true;
+    view.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
     clear_corners(&c);
     woodland_effect_corners(&view, &c);
     assert(c.top_left == 0 && c.top_right == 0 && c.bottom_left == 0 && c.bottom_right == 0);
-    view.maximized = false;
+    view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
 
-    view.fullscreen = true;
+    view.presentation.mode = WOODLAND_VIEW_MODE_FULLSCREEN;
     clear_corners(&c);
     woodland_effect_corners(&view, &c);
     assert(c.top_left == 0 && c.bottom_left == 0);
-    view.fullscreen = false;
+    view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
 
     /* ---- 5.1) 贴边半屏/四分之一屏：与最大化一样全部归零 ---- */
     static const uint32_t snap_edge_cases[] = {
@@ -292,12 +292,11 @@ int main(void)
     assert((int)(sp.color[3] * 255.0f + 0.5f) == 0x80);
 
     /* 最大化/全屏/贴边不应有阴影 */
-    view.maximized = true;
+    view.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
     assert(!woodland_effect_shadow_params(&view, &sp));
-    view.maximized = false;
-    view.fullscreen = true;
+    view.presentation.mode = WOODLAND_VIEW_MODE_FULLSCREEN;
     assert(!woodland_effect_shadow_params(&view, &sp));
-    view.fullscreen = false;
+    view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
     view.snapped_edges = WLR_EDGE_LEFT;
     assert(!woodland_effect_shadow_params(&view, &sp));
     view.snapped_edges = WLR_EDGE_RIGHT;

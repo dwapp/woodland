@@ -83,8 +83,8 @@ static bool view_focusable_ex(const struct woodland_view *view, bool ignore_mini
     if (view->dde_shell.active && !view->dde_shell.accept_keyboard_focus) {
         return false;
     }
-    if (!view->mapped || (!ignore_minimized && view->minimized) || view->override_redirect ||
-        view->workspace != view->server->active_workspace) {
+    if (!view->mapped || (!ignore_minimized && woodland_view_is_minimized(view)) ||
+        view->override_redirect || view->workspace != view->server->active_workspace) {
         return false;
     }
     enum woodland_view_wants_focus wants = woodland_view_wants_focus(view);
@@ -233,7 +233,7 @@ static struct woodland_view *focus_modal_dialog_ex(struct woodland_view *view,
     struct woodland_view *it;
     wl_list_for_each(it, &view->server->views, link)
     {
-        if (!it->mapped || (!include_minimized && it->minimized) || !it->parent) {
+        if (!it->mapped || (!include_minimized && woodland_view_is_minimized(it)) || !it->parent) {
             continue;
         }
         struct woodland_view *p = it->parent;
@@ -363,7 +363,8 @@ static void view_raise(struct woodland_view *view)
     wl_array_init(&children);
     struct woodland_view *it;
     wl_list_for_each_reverse(it, &view->server->views, link) {
-        if (it != root && it != view && view_is_descendant_of(it, root) && it->mapped && !it->minimized) {
+        if (it != root && it != view && view_is_descendant_of(it, root) && it->mapped &&
+            !woodland_view_is_minimized(it)) {
             struct woodland_view **entry = wl_array_add(&children, sizeof(*entry));
             if (entry) {
                 *entry = it;
@@ -443,7 +444,7 @@ void woodland_focus_view(struct woodland_view *view, bool raise)
      * 变成"窗口恢复了、但没拿到焦点"（xdg-activation 点通知栏、Alt+Tab 选中
      * 一个最小化的窗口，踩的都是这条）。恢复之后继续走，才和"激活"同义。
      */
-    if (view->minimized) {
+    if (woodland_view_is_minimized(view)) {
         woodland_view_set_minimized(view, false);
     }
 
@@ -548,19 +549,19 @@ bool woodland_focus_force_activate(struct woodland_view *view)
         wlr_scene_node_reparent(&target->scene_tree->node, original->workspace->tree);
     }
 
-    if (original->minimized) {
+    if (woodland_view_is_minimized(original)) {
         woodland_view_set_minimized(original, false);
     }
     struct woodland_view *p = target->parent;
     for (int i = 0; i < FOCUS_CHAIN_MAX && p; i++, p = p->parent) {
-        if (p->mapped && p->minimized) {
+        if (p->mapped && woodland_view_is_minimized(p)) {
             woodland_view_set_minimized(p, false);
         }
         if (p == target) {
             break;
         }
     }
-    if (target->minimized) {
+    if (woodland_view_is_minimized(target)) {
         woodland_view_set_minimized(target, false);
     }
 

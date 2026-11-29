@@ -257,17 +257,17 @@ int main(void) {
     /* ---------- 浮动状态判定与非浮动窗口不重放 ---------- */
     struct woodland_view v = {0};
     assert(woodland_view_is_floating(&v));
-    v.fullscreen = true;
+    v.presentation.mode = WOODLAND_VIEW_MODE_FULLSCREEN;
     assert(!woodland_view_is_floating(&v));
-    v.fullscreen = false;
-    v.maximized = true;
+    v.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
+    v.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
     assert(!woodland_view_is_floating(&v));
-    v.maximized = false;
+    v.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
     v.snapped_edges = 1;
     assert(!woodland_view_is_floating(&v));
 
     /* 全屏窗口调用 woodland_view_place_initial 绝不修改场景节点位置（避让 workarea 的 bug 修复） */
-    v.fullscreen = true;
+    v.presentation.mode = WOODLAND_VIEW_MODE_FULLSCREEN;
     v.server = &server;
     v.scene_tree = wlr_scene_tree_create(&server.scene->tree);
     wlr_scene_node_set_position(&v.scene_tree->node, 0, 0);
@@ -306,7 +306,10 @@ int main(void) {
     struct wlr_box target = {0};
 
     /* 1. 最大化：工作区变小与变大均触发 RESIZE，已匹配则 NONE */
-    struct woodland_view tv = { .server = &server, .maximized = true };
+    struct woodland_view tv = {
+        .server = &server,
+        .presentation = { .mode = WOODLAND_VIEW_MODE_MAXIMIZED },
+    };
     struct wlr_box cur = { .x = 0, .y = 0, .width = 800, .height = 600 };
     assert(woodland_view_workarea_target(&tv, &small_area, &full_800, &cur, &target) ==
            WOODLAND_WORKAREA_RESIZE);
@@ -319,7 +322,10 @@ int main(void) {
     assert(wlr_box_equal(&target, &full_800));
 
     /* 2. 全屏：有效 full_area 触发 RESIZE，无效全 0 矩形则返回 NONE（不会缩成 1x1） */
-    tv = (struct woodland_view){ .server = &server, .fullscreen = true };
+    tv = (struct woodland_view){
+        .server = &server,
+        .presentation = { .mode = WOODLAND_VIEW_MODE_FULLSCREEN },
+    };
     cur = (struct wlr_box){ .x = 0, .y = 0, .width = 640, .height = 480 };
     assert(woodland_view_workarea_target(&tv, &small_area, &full_800, &cur, &target) ==
            WOODLAND_WORKAREA_RESIZE);
@@ -362,7 +368,7 @@ int main(void) {
     max_v.server = &server;
     max_v.xdg_toplevel = &max_tl;
     max_v.mapped = true;
-    max_v.maximized = true;
+    max_v.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
     max_v.scene_tree = wlr_scene_tree_create(&server.scene->tree);
     wlr_scene_node_set_position(&max_v.scene_tree->node, 0, WOODLAND_SSD_TITLEBAR_H);
     wl_list_insert(&server.views, &max_v.link);

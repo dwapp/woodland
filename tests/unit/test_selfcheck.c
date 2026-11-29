@@ -104,7 +104,7 @@ int main(void) {
     /* ---------- 空状态：全部通过 ---------- */
     struct woodland_check out[WOODLAND_SELFCHECK_MAX];
     int n = run(&server, out);
-    assert(n == 11);
+    assert(n == 12);
     assert_all_ok(&server, "empty");
 
     /* ---------- 壁纸树必须在 scene 最底层 ---------- */
@@ -189,14 +189,14 @@ int main(void) {
     server.focused_view = &b.view;
     fake_set_activated(&a, false);
     fake_set_activated(&b, true);
-    b.view.minimized = true;
+    b.view.presentation.minimized = true;
     n = run(&server, out);
     const struct woodland_check *focus = find(out, n, "focused_view_valid");
     assert(!focus->ok);
     assert(strstr(focus->actual, "not focusable"));
 
     /* ---------- 场景树挂到别的工作区 ---------- */
-    b.view.minimized = false;
+    b.view.presentation.minimized = false;
     wlr_scene_node_reparent(&b.view.scene_tree->node, ws2.tree);
     n = run(&server, out);
     const struct woodland_check *ws = find(out, n, "mapped_in_workspace");
@@ -232,9 +232,9 @@ int main(void) {
      * 自检在这一格必须保持绿，否则"最小化窗口进列表"这条功能一上线就被
      * 自己的不变量判红。
      */
-    b.view.minimized = true;
+    b.view.presentation.minimized = true;
     assert_all_ok(&server, "a minimized candidate is still valid");
-    b.view.minimized = false;
+    b.view.presentation.minimized = false;
 
     b.view.mapped = false;
     n = run(&server, out);
@@ -269,6 +269,27 @@ int main(void) {
 
     b.toplevel.scheduled.activated = false;
     assert_all_ok(&server, "xdg configure synced");
+
+    /* ---------- 呈现状态不变量：非普通态缺恢复几何 / 非法枚举 ---------- */
+    b.view.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
+    b.view.presentation.restore_geometry_valid = false;
+    n = run(&server, out);
+    const struct woodland_check *pres = find(out, n, "presentation_state_valid");
+    assert(!pres->ok);
+    assert(strstr(pres->actual, "without restore_geometry"));
+
+    b.view.presentation.restore_geometry_valid = true;
+    assert_all_ok(&server, "maximized with valid restore_geometry");
+
+    b.view.presentation.mode = (enum woodland_view_mode)99;
+    n = run(&server, out);
+    pres = find(out, n, "presentation_state_valid");
+    assert(!pres->ok);
+    assert(strstr(pres->actual, "invalid mode"));
+
+    b.view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
+    b.view.presentation.restore_geometry_valid = false;
+    assert_all_ok(&server, "presentation state restored to normal");
 
     /* ---------- JSON 输出：ok/failures 与失败项字段 ---------- */
     struct woodland_json json;

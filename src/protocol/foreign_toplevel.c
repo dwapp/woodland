@@ -381,10 +381,10 @@ static void entry_collect_state(struct toplevel_entry *e, struct woodland_toplev
 {
     struct woodland_view *view = e->view;
     *st = (struct woodland_toplevel_state){
-        .maximized = view->maximized,
-        .minimized = view->minimized,
+        .maximized = woodland_view_is_maximized(view),
+        .minimized = woodland_view_is_minimized(view),
         .activated = view->activated,
-        .fullscreen = view->fullscreen,
+        .fullscreen = woodland_view_is_fullscreen(view),
         .attention = view->attention,
     };
 }

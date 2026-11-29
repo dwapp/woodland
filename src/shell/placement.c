@@ -761,7 +761,8 @@ static int cascade_index(struct woodland_view *view)
     struct woodland_view *it;
     wl_list_for_each(it, &view->server->views, link)
     {
-        if (it != view && it->mapped && !it->minimized && same_workspace(it, view)) {
+        if (it != view && it->mapped && !woodland_view_is_minimized(it) &&
+            same_workspace(it, view)) {
             count++;
         }
     }
@@ -775,8 +776,8 @@ static struct wlr_box *collect_obstacles(struct woodland_view *view, int *n_out)
     struct woodland_view *it;
     wl_list_for_each(it, &view->server->views, link)
     {
-        if (it != view && it->mapped && !it->minimized && !it->fullscreen &&
-            same_workspace(it, view)) {
+        if (it != view && it->mapped && !woodland_view_is_minimized(it) &&
+            !woodland_view_is_fullscreen(it) && same_workspace(it, view)) {
             n++;
         }
     }
@@ -792,8 +793,8 @@ static struct wlr_box *collect_obstacles(struct woodland_view *view, int *n_out)
     int i = 0;
     wl_list_for_each(it, &view->server->views, link)
     {
-        if (it != view && it->mapped && !it->minimized && !it->fullscreen &&
-            same_workspace(it, view)) {
+        if (it != view && it->mapped && !woodland_view_is_minimized(it) &&
+            !woodland_view_is_fullscreen(it) && same_workspace(it, view)) {
             woodland_view_outer_box(it, &boxes[i++]);
         }
     }
@@ -806,7 +807,7 @@ bool woodland_view_is_floating(const struct woodland_view *view)
     if (!view) {
         return false;
     }
-    return !(view->fullscreen || view->maximized || view->snapped_edges != 0);
+    return view->presentation.mode == WOODLAND_VIEW_MODE_NORMAL && view->snapped_edges == 0;
 }
 
 void woodland_view_place_initial(struct woodland_view *view)
@@ -930,8 +931,10 @@ void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct
     if (content_h < 1) {
         content_h = 1;
     }
-    wlr_scene_node_set_position(&view->scene_tree->node, box->x + margins.left,
-                                box->y + margins.top);
+    if (view->scene_tree) {
+        wlr_scene_node_set_position(&view->scene_tree->node, box->x + margins.left,
+                                    box->y + margins.top);
+    }
     woodland_view_request_size(view, content_w, content_h);
     woodland_view_update_outputs(view);
 }
@@ -955,7 +958,7 @@ bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
     if (!view || !view->mapped || edges == 0) {
         return false;
     }
-    if (view->maximized || view->fullscreen) {
+    if (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL) {
         return false;
     }
     if (!output) {
@@ -1098,7 +1101,7 @@ woodland_view_workarea_target(struct woodland_view *view, const struct wlr_box *
         return WOODLAND_WORKAREA_NONE;
     }
 
-    if (view->fullscreen) {
+    if (woodland_view_is_fullscreen(view)) {
         if (!full_area || full_area->width <= 0 || full_area->height <= 0 ||
             wlr_box_equal(outer, full_area)) {
             return WOODLAND_WORKAREA_NONE;
@@ -1107,7 +1110,7 @@ woodland_view_workarea_target(struct woodland_view *view, const struct wlr_box *
         return WOODLAND_WORKAREA_RESIZE;
     }
 
-    if (view->maximized) {
+    if (woodland_view_is_maximized(view)) {
         if (wlr_box_equal(outer, area)) {
             return WOODLAND_WORKAREA_NONE;
         }

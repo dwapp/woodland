@@ -99,7 +99,7 @@ static void ssd_button_release(struct woodland_server *server)
         woodland_view_close(view);
         break;
     case WOODLAND_SSD_BUTTON_MAXIMIZE:
-        woodland_view_set_maximized(view, !view->maximized);
+        woodland_view_set_maximized(view, !woodland_view_is_maximized(view));
         break;
     case WOODLAND_SSD_BUTTON_MINIMIZE:
         woodland_view_set_minimized(view, true);
@@ -156,7 +156,7 @@ struct woodland_view *woodland_cursor_ssd_at(struct woodland_server *server,
     struct woodland_view *v;
     wl_list_for_each(v, &server->views, link)
     {
-        if (!v->mapped || v->minimized || v->workspace != server->active_workspace ||
+        if (!v->mapped || woodland_view_is_minimized(v) || v->workspace != server->active_workspace ||
             !v->scene_tree || !v->scene_tree->node.enabled) {
             continue;
         }
@@ -548,7 +548,7 @@ void woodland_cursor_handle_button(struct woodland_server *server, uint32_t time
                         fabs(dy) <= WOODLAND_DOUBLE_CLICK_DIST) {
                         server->grab_context.active = false;
                         server->grab_context.view = NULL;
-                        woodland_view_set_maximized(ssd_view, !ssd_view->maximized);
+                        woodland_view_set_maximized(ssd_view, !woodland_view_is_maximized(ssd_view));
                         return;
                     }
                     server->titlebar_click_view = ssd_view;

@@ -35,7 +35,7 @@ int main(void) {
     struct woodland_view a = { .server = &server, .mapped = true, .workspace = &ws1 };
     struct woodland_view b = { .server = &server, .mapped = true, .workspace = &ws1 };
     struct woodland_view c = { .server = &server, .mapped = true, .workspace = &ws1,
-                               .minimized = true };
+                               .presentation = { .minimized = true } };
     struct woodland_view d = { .server = &server, .mapped = true, .workspace = &ws2 };
     struct woodland_view e = { .server = &server, .mapped = true, .workspace = &ws1,
                                .override_redirect = true };
@@ -75,9 +75,9 @@ int main(void) {
     assert(woodland_focus_topmost(&server) == &a);
 
     /* 把 a 变成不可聚焦，回退应落到 b */
-    a.minimized = true;
+    a.presentation.minimized = true;
     assert(woodland_focus_topmost(&server) == &b);
-    a.minimized = false;
+    a.presentation.minimized = false;
 
     /* ---------- 循环选择 ---------- */
     /* 当前 a：往前 → b，往回 → b（只有 a、b 可聚焦，两个窗口来回切） */
@@ -100,9 +100,9 @@ int main(void) {
     assert(woodland_focus_pick(&server, &a, false) == &f);
 
     /* 全部不可聚焦：没有目标 */
-    a.minimized = true;
-    b.minimized = true;
-    f.minimized = true;
+    a.presentation.minimized = true;
+    b.presentation.minimized = true;
+    f.presentation.minimized = true;
     assert(woodland_focus_topmost(&server) == NULL);
     assert(woodland_focus_pick(&server, &a, true) == NULL);
     assert(woodland_focus_pick(&server, NULL, false) == NULL);
@@ -169,7 +169,7 @@ int main(void) {
         .type = WOODLAND_VIEW_XWAYLAND,
         .xwayland_surface = &xs_parent,
         .mapped = true,
-        .minimized = true,
+        .presentation = { .minimized = true },
         .workspace = &f_ws2,
         .scene_tree = wlr_scene_tree_create(f_ws2.tree),
     };
@@ -183,7 +183,7 @@ int main(void) {
         .xwayland_surface = &xs_modal,
         .parent = &v_parent,
         .mapped = true,
-        .minimized = true,
+        .presentation = { .minimized = true },
         .workspace = &f_ws1,
         .scene_tree = wlr_scene_tree_create(f_ws1.tree),
     };
@@ -197,8 +197,8 @@ int main(void) {
 
     assert(woodland_focus_force_activate(&v_parent) == true);
     assert(f_srv.active_workspace == &f_ws2);
-    assert(!v_parent.minimized);
-    assert(!v_modal.minimized);
+    assert(!woodland_view_is_minimized(&v_parent));
+    assert(!woodland_view_is_minimized(&v_modal));
     assert(v_modal.workspace == &f_ws2);
     assert(v_modal.scene_tree->node.parent == f_ws2.tree);
     assert(f_srv.focused_view == &v_modal);
@@ -206,8 +206,8 @@ int main(void) {
     assert(!v_other.activated);
 
     /* 直接强制激活模态窗口时，若父窗口已最小化也应一并恢复 */
-    v_parent.minimized = true;
-    v_modal.minimized = true;
+    v_parent.presentation.minimized = true;
+    v_modal.presentation.minimized = true;
     wlr_scene_node_set_enabled(&v_parent.scene_tree->node, false);
     wlr_scene_node_set_enabled(&v_modal.scene_tree->node, false);
     f_srv.active_workspace = &f_ws1;
@@ -216,8 +216,8 @@ int main(void) {
 
     assert(woodland_focus_force_activate(&v_modal) == true);
     assert(f_srv.active_workspace == &f_ws2);
-    assert(!v_parent.minimized);
-    assert(!v_modal.minimized);
+    assert(!woodland_view_is_minimized(&v_parent));
+    assert(!woodland_view_is_minimized(&v_modal));
     assert(f_srv.focused_view == &v_modal);
 
     wlr_scene_node_destroy(&f_srv.scene->tree.node);

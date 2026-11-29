@@ -31,10 +31,10 @@ struct wlr_box;
  */
 void shell_toplevel_state_attach(struct woodland_view *view);
 
-/* 下面三个给 interactive.c 用：拖动恢复、贴边恢复、松手铺满都要落几何 */
+/* 下面三个给 interactive.c / window_menu.c 用：拖动恢复、贴边恢复、松手铺满、跨屏移动都要落几何 */
 void shell_view_apply_geometry(struct woodland_view *view, const struct wlr_box *box);
 void shell_view_schedule_configure(struct woodland_view *view);
-void shell_view_apply_maximized_state(struct woodland_view *view, bool maximized);
+void shell_view_move_restore_position(struct woodland_view *view, int x, int y);
 
 /* ---- interactive.c ---- */
 

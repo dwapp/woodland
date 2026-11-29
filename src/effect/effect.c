@@ -90,7 +90,8 @@ void woodland_effect_frame_corners(const struct woodland_view *view,
         return;
     }
     int radius = woodland_effect_corner_radius(view);
-    if (!view || view->maximized || view->fullscreen || view->snapped_edges != 0) {
+    if (!view || view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL ||
+        view->snapped_edges != 0) {
         radius = 0;
     }
 
@@ -187,7 +188,7 @@ bool woodland_effect_shadow_params(const struct woodland_view *view,
     if (!out || !view || !woodland_effect_server_enabled(view->server)) {
         return false;
     }
-    if (view->maximized || view->fullscreen || view->snapped_edges != 0) {
+    if (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL || view->snapped_edges != 0) {
         return false;
     }
 

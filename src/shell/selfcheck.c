@@ -215,7 +215,7 @@ static void check_focused_view(struct woodland_server *server,
                  "%s focusable", id);
         set_text(check->actual, sizeof(check->actual),
                  "%s not focusable (mapped=%d minimized=%d orid=%d same_ws=%d)",
-                 id, focused->mapped, focused->minimized,
+                 id, focused->mapped, woodland_view_is_minimized(focused),
                  focused->override_redirect,
                  focused->workspace == server->active_workspace);
         return;
@@ -611,7 +611,8 @@ static void check_switcher(struct woodland_server *server,
             set_text(check->actual, sizeof(check->actual),
                      "candidate %d (view#%u) is no longer a valid target "
                      "(mapped=%d minimized=%d orid=%d same_ws=%d)",
-                     i, (unsigned)views[i]->id, views[i]->mapped, views[i]->minimized,
+                     i, (unsigned)views[i]->id, views[i]->mapped,
+                     woodland_view_is_minimized(views[i]),
                      views[i]->override_redirect,
                      views[i]->workspace == server->active_workspace);
             return;
@@ -619,6 +620,73 @@ static void check_switcher(struct woodland_server *server,
     }
     set_text(check->actual, sizeof(check->actual),
              "active, %d candidate(s), index %d, all in views and restorable", n, selected);
+}
+
+/*
+ * 呈现状态不变量：
+ *   1. mode 必须落在合法枚举内；
+ *   2. 已映射且处于 MAXIMIZED / FULLSCREEN 的视图必须有有效 restore_geometry；
+ *   3. foreign-toplevel 的 max/fullscreen/minimized 位与 presentation 一致。
+ */
+static void check_presentation_state(struct woodland_server *server,
+                                     struct woodland_check *check) {
+    int bad = 0;
+    unsigned bad_id = 0;
+    char what[64] = "ok";
+
+    struct woodland_view *view;
+    wl_list_for_each(view, &server->views, link) {
+        enum woodland_view_mode mode = view->presentation.mode;
+        if (mode != WOODLAND_VIEW_MODE_NORMAL &&
+            mode != WOODLAND_VIEW_MODE_MAXIMIZED &&
+            mode != WOODLAND_VIEW_MODE_FULLSCREEN) {
+            if (bad == 0) {
+                bad_id = view->id;
+                snprintf(what, sizeof(what), "invalid mode=%d", (int)mode);
+            }
+            bad++;
+            continue;
+        }
+        if (view->mapped && mode != WOODLAND_VIEW_MODE_NORMAL &&
+            !view->presentation.restore_geometry_valid) {
+            if (bad == 0) {
+                bad_id = view->id;
+                snprintf(what, sizeof(what), "mode=%s without restore_geometry",
+                         woodland_view_mode_name(mode));
+            }
+            bad++;
+            continue;
+        }
+        if (view->toplevel_handle) {
+            int st = ft_state(view);
+            bool ft_max = (st & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) != 0;
+            bool ft_full = (st & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN) != 0;
+            bool ft_min = (st & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) != 0;
+            if (ft_max != woodland_view_is_maximized(view) ||
+                ft_full != woodland_view_is_fullscreen(view) ||
+                ft_min != woodland_view_is_minimized(view)) {
+                if (bad == 0) {
+                    bad_id = view->id;
+                    snprintf(what, sizeof(what),
+                             "ft mismatch (max=%d/%d full=%d/%d min=%d/%d)",
+                             ft_max, woodland_view_is_maximized(view),
+                             ft_full, woodland_view_is_fullscreen(view),
+                             ft_min, woodland_view_is_minimized(view));
+                }
+                bad++;
+            }
+        }
+    }
+
+    check->ok = (bad == 0);
+    set_text(check->expected, sizeof(check->expected),
+             "presentation mode valid, restore_geometry valid when non-normal, ft synced");
+    if (bad == 0) {
+        set_text(check->actual, sizeof(check->actual), "0 presentation mismatches");
+    } else {
+        set_text(check->actual, sizeof(check->actual),
+                 "%d mismatched, first view#%u: %s", bad, bad_id, what);
+    }
 }
 
 /* ==================== 汇总 ==================== */
@@ -643,6 +711,7 @@ int woodland_selfcheck_collect(struct woodland_server *server,
         {"ft_activated_matches", check_ft_activated},
         {"xdg_activated_matches", check_xdg_activated},
         {"ssd_geometry_matches", check_ssd_geometry},
+        {"presentation_state_valid", check_presentation_state},
         {"wallpaper_below_layers", check_wallpaper_z_order},
         {"dnd_icon", check_dnd_icon},
         {"switcher_snapshot", check_switcher},

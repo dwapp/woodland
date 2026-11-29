@@ -255,7 +255,7 @@ static int switcher_collect(struct woodland_server *server,
          * X11 焦点模型）和焦点回退那套完全一致，写在 focus.c 里一份。
          */
         if (woodland_view_restorable(view)) {
-            minimized[n] = view->minimized;
+            minimized[n] = woodland_view_is_minimized(view);
             out[n++] = view;
         }
     }
@@ -959,7 +959,7 @@ static void switcher_finish(struct woodland_server *server, bool apply)
          * 判据读的是 view 自己的字段而不是快照里的标记：快照那份是给"要不要
          * 重画"用的，这里要的是"马上会发生什么"，两个问题不要混。
          */
-        if (target->minimized) {
+        if (woodland_view_is_minimized(target)) {
             woodland_trace_add("switcher", target->id, "restore");
         }
         /* raise=true：切换器选中的窗口到最上面，和"点任务栏激活"一样 */
@@ -1088,18 +1088,19 @@ static void handle_view_changed(struct wl_listener *listener, void *data)
         woodland_trace_add("switcher", view->id, "drop n=%d sel=%d", sw->count, sw->selected);
         return;
     }
-    if (view->minimized == sw->minimized[idx]) {
+    bool is_min = woodland_view_is_minimized(view);
+    if (is_min == sw->minimized[idx]) {
         return;
     }
-    sw->minimized[idx] = view->minimized;
+    sw->minimized[idx] = is_min;
     if (view == sw->preview_view && view->scene_tree) {
         /* 高亮项中途被最小化/恢复：同步原始可见状态并维持预览显示 */
-        sw->preview_was_enabled = !view->minimized;
+        sw->preview_was_enabled = !is_min;
         wlr_scene_node_set_enabled(&view->scene_tree->node, true);
     }
     /* 行数不变，但文本变了（后缀），高度不变宽度可能变 → 走 relayout */
     switcher_relayout(sw);
-    if (view->minimized) {
+    if (is_min) {
         woodland_trace_add("switcher", view->id, "min n=%d sel=%d", sw->count, sw->selected);
     } else {
         woodland_trace_add("switcher", view->id, "unmin n=%d sel=%d", sw->count, sw->selected);

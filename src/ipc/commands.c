@@ -151,7 +151,7 @@ static const struct ipc_field_doc get_tree_fields[] = {
      "selected (int: view id under the highlight, 0 = none)"},
     {"views", "obj[]",
      "per view: id, kind, z, title, app_id, tag, workspace, "
-     "output, mapped, placed, minimized, maximized, "
+     "output, mapped, placed, mode, minimized, maximized, "
      "fullscreen, override_redirect, csd, focused, "
      "activated, focusable, restorable, scene_visible, tearing, parent, "
      "foreign_toplevel{tracked,identifier,handles,icon_geometry}, "
@@ -461,9 +461,10 @@ static void append_view_details(struct woodland_server *server, struct woodland_
 
     woodland_json_obj_bool(&obj, "mapped", view->mapped);
     woodland_json_obj_bool(&obj, "placed", view->placed);
-    woodland_json_obj_bool(&obj, "minimized", view->minimized);
-    woodland_json_obj_bool(&obj, "maximized", view->maximized);
-    woodland_json_obj_bool(&obj, "fullscreen", view->fullscreen);
+    woodland_json_obj_str(&obj, "mode", woodland_view_mode_name(view->presentation.mode));
+    woodland_json_obj_bool(&obj, "minimized", woodland_view_is_minimized(view));
+    woodland_json_obj_bool(&obj, "maximized", woodland_view_is_maximized(view));
+    woodland_json_obj_bool(&obj, "fullscreen", woodland_view_is_fullscreen(view));
     woodland_json_obj_bool(&obj, "always_on_top", view->always_on_top);
     woodland_json_obj_bool(&obj, "attention", view->attention);
     woodland_json_obj_int(&obj, "layer", (int)woodland_view_get_layer(view));

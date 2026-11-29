@@ -141,12 +141,12 @@ int main(void)
     /* 4. 键盘导航选中最大化并执行 */
     woodland_window_menu_show(&view, 200, 100);
     assert(woodland_window_menu_is_active(&server));
-    assert(!view.maximized);
+    assert(!woodland_view_is_maximized(&view));
     /* 初始从 -1 按一次 Down 聚焦第一项 (最大化) */
     woodland_window_menu_handle_key(&server, XKB_KEY_Down);
     woodland_window_menu_handle_key(&server, XKB_KEY_Return);
     assert(!woodland_window_menu_is_active(&server));
-    assert(view.maximized);
+    assert(woodland_view_is_maximized(&view));
 
     /* 5. 再次打开菜单，执行还原 (此时第一项变为还原) */
     woodland_window_menu_show(&view, 200, 100);
@@ -155,16 +155,16 @@ int main(void)
     woodland_window_menu_handle_key(&server, XKB_KEY_Down);
     woodland_window_menu_handle_key(&server, XKB_KEY_Return);
     assert(!woodland_window_menu_is_active(&server));
-    assert(!view.maximized);
+    assert(!woodland_view_is_maximized(&view));
 
     /* 6. 单字母快捷键测试：'n' 最小化 */
     woodland_window_menu_show(&view, 200, 100);
     assert(woodland_window_menu_is_active(&server));
-    assert(!view.minimized);
+    assert(!woodland_view_is_minimized(&view));
     assert(woodland_window_menu_handle_key(&server, XKB_KEY_n));
     assert(!woodland_window_menu_is_active(&server));
-    assert(view.minimized);
-    view.minimized = false;
+    assert(woodland_view_is_minimized(&view));
+    woodland_view_set_minimized(&view, false);
 
     /* 测试菜单触发移动 (Move) */
     woodland_window_menu_show(&view, 200, 100);

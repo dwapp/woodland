@@ -125,7 +125,7 @@ void woodland_layer_update_top_layer_visibility(struct woodland_server *server)
 
     struct woodland_view *view;
     wl_list_for_each(view, &server->views, link) {
-        if (!view->mapped || view->minimized || view->override_redirect) {
+        if (!view->mapped || woodland_view_is_minimized(view) || view->override_redirect) {
             continue;
         }
         if (server->active_workspace && view->workspace != server->active_workspace) {
@@ -148,7 +148,7 @@ void woodland_layer_update_top_layer_visibility(struct woodland_server *server)
                 }
             }
 
-            if (view->fullscreen && !already_covered) {
+            if (woodland_view_is_fullscreen(view) && !already_covered) {
                 if (output->layer_tree[top]) {
                     wlr_scene_node_set_enabled(&output->layer_tree[top]->node, false);
                 }
