@@ -46,7 +46,7 @@ struct multitask_card_item {
 #if WOODLAND_HAVE_EFFECTS
     struct wlr_scene_shadow *shadow;
 #endif
-    struct wl_listener commit_listener;
+    struct wl_list surface_watches; /* struct mv_card_surface_watch.link */
     bool dirty;
 };
 

@@ -21,6 +21,7 @@
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <xkbcommon/xkbcommon.h>
 
@@ -255,10 +256,14 @@ int main(void)
     v1.workspace = &ws1;
     wlr_scene_node_reparent(&v1.scene_tree->node, ws1.tree);
 
-    /* 4c. 缩略图 commit 标脏与 30fps 节流定时器 */
+    /* 4c. 缩略图 commit（含异步 subsurface）标脏与 30fps 节流定时器 */
     {
         struct wlr_surface fake_surf = {0};
         wl_signal_init(&fake_surf.events.commit);
+        wl_signal_init(&fake_surf.events.new_subsurface);
+        wl_signal_init(&fake_surf.events.destroy);
+        wl_list_init(&fake_surf.current.subsurfaces_below);
+        wl_list_init(&fake_surf.current.subsurfaces_above);
         fake_base1.surface = &fake_surf;
 
         woodland_multitask_view_open(&server);
@@ -267,7 +272,7 @@ int main(void)
         assert(!mv->cards[0].dirty);
         assert(!mv->thumb_timer_armed);
 
-        /* 触发一次 commit：卡片标脏并武装 33ms 节流定时器 */
+        /* 触发一次主 surface commit：卡片标脏并武装 33ms 节流定时器 */
         wl_signal_emit_mutable(&fake_surf.events.commit, &fake_surf);
         assert(mv->cards[0].dirty);
         assert(mv->thumb_timer_armed);
@@ -277,13 +282,26 @@ int main(void)
         assert(!mv->cards[0].dirty);
         assert(!mv->thumb_timer_armed);
 
-        /* 关闭前再触发一次 commit：close 应撤掉定时器与监听器 */
-        wl_signal_emit_mutable(&fake_surf.events.commit, &fake_surf);
+        /* 新增异步 subsurface 并由子表面单独 commit：同样应标脏卡片 */
+        struct wlr_surface fake_sub_surf = {0};
+        wl_signal_init(&fake_sub_surf.events.commit);
+        wl_signal_init(&fake_sub_surf.events.new_subsurface);
+        wl_signal_init(&fake_sub_surf.events.destroy);
+        wl_list_init(&fake_sub_surf.current.subsurfaces_below);
+        wl_list_init(&fake_sub_surf.current.subsurfaces_above);
+        struct wlr_subsurface fake_sub = {.surface = &fake_sub_surf, .parent = &fake_surf};
+        wl_signal_emit_mutable(&fake_surf.events.new_subsurface, &fake_sub);
+        wl_signal_emit_mutable(&fake_sub_surf.events.commit, &fake_sub_surf);
         assert(mv->cards[0].dirty);
         assert(mv->thumb_timer_armed);
+
+        /* 关闭总览：应撤掉定时器与主/子表面全部监听器 */
         woodland_multitask_view_close(&server, false);
         assert(!mv->thumb_timer_armed);
         assert(wl_list_empty(&fake_surf.events.commit.listener_list));
+        assert(wl_list_empty(&fake_surf.events.new_subsurface.listener_list));
+        assert(wl_list_empty(&fake_surf.events.destroy.listener_list));
+        assert(wl_list_empty(&fake_sub_surf.events.commit.listener_list));
 
         fake_base1.surface = NULL;
     }

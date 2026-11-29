@@ -21,6 +21,7 @@
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_subcompositor.h>
 #include <wlr/util/box.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
@@ -841,6 +842,33 @@ static void mv_render_empty_hint(struct woodland_multitask_view *mv)
 
 /* ==================== 场景树构建与刷新 ==================== */
 
+struct mv_card_surface_watch {
+    struct wl_list link; /* card->surface_watches */
+    struct multitask_card_item *card;
+    struct wlr_surface *surface;
+    struct wl_listener commit;
+    struct wl_listener new_subsurface;
+    struct wl_listener destroy;
+};
+
+static void mv_watch_remove(struct mv_card_surface_watch *w)
+{
+    if (!w) {
+        return;
+    }
+    if (w->commit.link.prev) {
+        wl_list_remove(&w->commit.link);
+    }
+    if (w->new_subsurface.link.prev) {
+        wl_list_remove(&w->new_subsurface.link);
+    }
+    if (w->destroy.link.prev) {
+        wl_list_remove(&w->destroy.link);
+    }
+    wl_list_remove(&w->link);
+    free(w);
+}
+
 static void mv_clear_cards(struct woodland_multitask_view *mv)
 {
     if (!mv) {
@@ -851,8 +879,11 @@ static void mv_clear_cards(struct woodland_multitask_view *mv)
         mv->thumb_timer_armed = false;
     }
     for (int i = 0; i < mv->card_count; i++) {
-        if (mv->cards[i].commit_listener.link.prev) {
-            wl_list_remove(&mv->cards[i].commit_listener.link);
+        if (mv->cards[i].surface_watches.next) {
+            struct mv_card_surface_watch *w, *tmp;
+            wl_list_for_each_safe(w, tmp, &mv->cards[i].surface_watches, link) {
+                mv_watch_remove(w);
+            }
         }
         if (mv->cards[i].tree) {
             wlr_scene_node_destroy(&mv->cards[i].tree->node);
@@ -1025,11 +1056,14 @@ static int mv_thumb_timer_cb(void *data)
     return 0;
 }
 
-static void mv_handle_card_commit(struct wl_listener *listener, void *data)
+static void mv_card_watch_surface(struct multitask_card_item *card, struct wlr_surface *surface);
+
+static void mv_handle_surface_commit(struct wl_listener *listener, void *data)
 {
     (void)data;
-    struct multitask_card_item *card = wl_container_of(listener, card, commit_listener);
-    struct woodland_multitask_view *mv = card->mv;
+    struct mv_card_surface_watch *w = wl_container_of(listener, w, commit);
+    struct multitask_card_item *card = w->card;
+    struct woodland_multitask_view *mv = card ? card->mv : NULL;
     if (!mv || !mv->active) {
         return;
     }
@@ -1037,6 +1071,62 @@ static void mv_handle_card_commit(struct wl_listener *listener, void *data)
     if (!mv->thumb_timer_armed && mv->thumb_timer) {
         wl_event_source_timer_update(mv->thumb_timer, MV_THUMB_INTERVAL_MS);
         mv->thumb_timer_armed = true;
+    }
+}
+
+static void mv_handle_new_subsurface(struct wl_listener *listener, void *data)
+{
+    struct mv_card_surface_watch *w = wl_container_of(listener, w, new_subsurface);
+    struct wlr_subsurface *sub = data;
+    if (w->card && sub && sub->surface) {
+        mv_card_watch_surface(w->card, sub->surface);
+    }
+}
+
+static void mv_handle_surface_destroy(struct wl_listener *listener, void *data)
+{
+    (void)data;
+    struct mv_card_surface_watch *w = wl_container_of(listener, w, destroy);
+    mv_watch_remove(w);
+}
+
+static void mv_card_watch_surface(struct multitask_card_item *card, struct wlr_surface *surface)
+{
+    if (!card || !surface || !card->surface_watches.next) {
+        return;
+    }
+    struct mv_card_surface_watch *existing;
+    wl_list_for_each(existing, &card->surface_watches, link) {
+        if (existing->surface == surface) {
+            return;
+        }
+    }
+    struct mv_card_surface_watch *w = calloc(1, sizeof(*w));
+    if (!w) {
+        return;
+    }
+    w->card = card;
+    w->surface = surface;
+    w->commit.notify = mv_handle_surface_commit;
+    wl_signal_add(&surface->events.commit, &w->commit);
+    w->new_subsurface.notify = mv_handle_new_subsurface;
+    wl_signal_add(&surface->events.new_subsurface, &w->new_subsurface);
+    w->destroy.notify = mv_handle_surface_destroy;
+    wl_signal_add(&surface->events.destroy, &w->destroy);
+    wl_list_insert(&card->surface_watches, &w->link);
+
+    /* 递归监听已有 subsurface（含异步 desynchronized 视频子表面） */
+    if (surface->current.subsurfaces_below.next) {
+        struct wlr_subsurface *sub;
+        wl_list_for_each(sub, &surface->current.subsurfaces_below, current.link) {
+            mv_card_watch_surface(card, sub->surface);
+        }
+    }
+    if (surface->current.subsurfaces_above.next) {
+        struct wlr_subsurface *sub;
+        wl_list_for_each(sub, &surface->current.subsurfaces_above, current.link) {
+            mv_card_watch_surface(card, sub->surface);
+        }
     }
 }
 
@@ -1163,11 +1253,10 @@ static void mv_build_cards(struct woodland_multitask_view *mv, struct woodland_v
 
         card->mv = mv;
         card->dirty = false;
-        wl_list_init(&card->commit_listener.link);
+        wl_list_init(&card->surface_watches);
         struct wlr_surface *surf = woodland_view_surface(card->view);
         if (surf) {
-            card->commit_listener.notify = mv_handle_card_commit;
-            wl_signal_add(&surf->events.commit, &card->commit_listener);
+            mv_card_watch_surface(card, surf);
         }
 
         struct wlr_buffer *icon_buf =
