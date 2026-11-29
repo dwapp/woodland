@@ -156,9 +156,10 @@ struct woodland_server {
     struct wl_list keyboards;                   // struct woodland_keyboard.link 链表头
     struct wlr_keyboard *debug_keyboard;        // --debug-ctl 虚拟键盘
     struct wl_listener new_input;               // backend->events.new_input 监听器
-    /* 触摸（src/seat/touch.c） */
+    /* 触摸（src/shell/touch.c） */
     struct wl_list touch_devices;               // struct woodland_touch_device.link
     struct wl_list touch_points;                // struct woodland_touch_point.link
+    struct wl_list touchpads;                   // struct woodland_touchpad.link（SIGHUP 重配用）
     struct wl_listener touch_down;              // cursor->events.touch_*
     struct wl_listener touch_up;
     struct wl_listener touch_motion;

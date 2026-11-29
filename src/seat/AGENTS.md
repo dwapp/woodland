@@ -5,7 +5,7 @@
 `src/seat` 负责输入设备、Seat 交互状态与控制台会话（VT）管理：
 - `src/seat/seat.c`：`wlr_seat` 初始化与管理、键盘/指针/触控设备热插拔、按键分发、XKB 键位转换与 VT 切换逻辑。
 
-- `src/seat/touch.c`：触摸屏。cursor 的 `touch_*` 事件分两路——目标接受 touch 则走 `wlr_seat_touch_notify_*`（落点记 layout→surface 偏移）；落在 SSD/菜单/切换器/桌面/旧客户端上则退化为单指鼠标左键模拟（复用 `woodland_cursor_handle_button`，同一时刻仅一个模拟触点）。触摸屏按 `output_name` 映射输出，布局变化时重映射。
+- `src/shell/touch.c`（属 shell_lib：它要问菜单/切换器/layer/锁屏，放 seat 会让 seat_lib 反向依赖 shell）：触摸屏。cursor 的 `touch_*` 事件分两路——目标接受 touch 则走 `wlr_seat_touch_notify_*`（落点记 layout→surface 偏移）；落在 SSD/菜单/切换器/桌面/旧客户端上则退化为单指鼠标左键模拟（复用 `woodland_cursor_handle_button`，同一时刻仅一个模拟触点）。触摸屏按 `output_name` 映射输出，布局变化时重映射。
 - `src/seat/input_config.c`：把 `[input.touchpad]`（tap/自然滚动/加速）落到 libinput 触摸板设备；鼠标、触摸屏、非 libinput 设备不受影响。
 
 ## 2. 关键硬约束

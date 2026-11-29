@@ -109,7 +109,7 @@ static void input_handle_cursor_axis(struct wl_listener *listener,
     (void)data;
 }
 
-/* 触摸只续命 idle：触点分发本身在 src/seat/touch.c */
+/* 触摸只续命 idle：触点分发本身在 src/shell/touch.c */
 static void input_handle_cursor_touch(struct wl_listener *listener, void *data) {
     struct woodland_proto_input *input =
         wl_container_of(listener, input, cursor_touch_down);

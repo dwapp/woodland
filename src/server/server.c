@@ -41,6 +41,7 @@
 #include "protocol.h"
 #include "seat.h"
 #include "touch.h"
+#include "input_config.h"
 #include "selfcheck.h"
 #include "server.h"
 #include "session_lock.h"
@@ -83,6 +84,8 @@ static int handle_sighup(int signal, void *data)
          * 缩放打回配置文件里的值）。position / enabled 仍不消费，属既有缺口。
          */
         woodland_output_apply_rules(server);
+        /* 触摸板同理：配置只在设备接入时读过一次，重载要对在线设备补一次 */
+        woodland_input_reconfigure(server);
     }
     return 0;
 }
@@ -150,6 +153,7 @@ bool woodland_server_init(struct woodland_server *server)
     wl_list_init(&server->outputs);
     wl_list_init(&server->touch_devices);
     wl_list_init(&server->touch_points);
+    wl_list_init(&server->touchpads);
     woodland_selfcheck_init(server);
 
     server->display = wl_display_create();
