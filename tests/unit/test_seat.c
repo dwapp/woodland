@@ -13,6 +13,7 @@
 #include "cursor.h"
 #include "output.h"
 #include "seat.h"
+#include "touch.h"
 #include "ssd.h"
 #include "view.h"
 #include "woodland.h"
@@ -118,6 +119,39 @@ static void test_surface_blocks_ssd(struct woodland_server *server)
     assert(!woodland_cursor_surface_blocks_ssd(server, NULL, 0, 0));
 }
 
+/*
+ * 触摸模块的生命周期与 capabilities：
+ *   - finish 对「只做过 wl_list_init、从没 init 过」的 server 必须安全（server_init
+ *     早期失败后 main 仍会调 server_finish），且可重复调用；
+ *   - capabilities 随 touch 设备有无切换，pointer 恒在。
+ */
+static void test_touch_lifecycle_and_caps(struct woodland_server *server)
+{
+    struct woodland_server bare = {0};
+    wl_list_init(&bare.touch_devices);
+    wl_list_init(&bare.touch_points);
+    woodland_touch_finish(&bare);
+    woodland_touch_finish(&bare);
+    woodland_seat_update_capabilities(&bare); /* seat 为空：直接返回 */
+
+    woodland_seat_update_capabilities(server);
+    assert(server->seat->capabilities & WL_SEAT_CAPABILITY_POINTER);
+    assert(!(server->seat->capabilities & WL_SEAT_CAPABILITY_TOUCH));
+
+    struct wl_list fake;
+    wl_list_insert(&server->touch_devices, &fake);
+    woodland_seat_update_capabilities(server);
+    assert(server->seat->capabilities & WL_SEAT_CAPABILITY_TOUCH);
+    wl_list_remove(&fake);
+    woodland_seat_update_capabilities(server);
+    assert(!(server->seat->capabilities & WL_SEAT_CAPABILITY_TOUCH));
+
+    /* init/finish 成对，finish 后再 finish 不炸 */
+    woodland_touch_init(server);
+    woodland_touch_finish(server);
+    woodland_touch_finish(server);
+}
+
 int main(void) {
     struct woodland_server server = {0};
     server.display = wl_display_create();
@@ -153,6 +187,7 @@ int main(void) {
     test_vt_from_keysym();
     test_cursor_ssd_at_z_order(&server);
     test_surface_blocks_ssd(&server);
+    test_touch_lifecycle_and_caps(&server);
 
     /* 逆序释放（模拟 server finish） */
     woodland_cursor_finish_events(&server);

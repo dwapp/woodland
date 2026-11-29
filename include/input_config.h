@@ -13,4 +13,7 @@ struct wlr_input_device;
  */
 void woodland_input_configure(struct woodland_server *server, struct wlr_input_device *device);
 
+/** 配置重载（SIGHUP）后，对所有在线触摸板重新应用 [input.touchpad]。 */
+void woodland_input_reconfigure(struct woodland_server *server);
+
 #endif

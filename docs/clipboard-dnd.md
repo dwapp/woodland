@@ -144,7 +144,7 @@ tablet 有隐式抓取         → 强设 pointer_state.grab_button = BTN_LEFT�
 | X11 剪贴板 | wlroots xwm 自动 | 同 | 同（已 `set_seat`，`xwayland.c:753`） |
 | X11 ↔ Wayland 拖拽 | 不桥接 | 不桥接 | 不桥接（保持） |
 | DnD 图标 | `wlr_scene_drag_icon_create` + 专用树 + 置顶 | 自建 subsurface 树 + 四监听 | **无** |
-| touch drag | 无 | 有（+ tablet 伪装） | 无（且没有 touch 设备支持） |
+| touch drag | 无 | 有（+ tablet 伪装） | 无（touch 设备已支持，touch drag 未接） |
 | `xdg-toplevel-drag-v1` | 无 | 有 | 无 |
 | 拖拽中改光标 | 不改（`cursor.c:599`） | 不改（`selection_is_dragging`） | **会改**（SSD/default 分支） |
 | drop 后 refocus | 仅 followMouse | 由普通 motion 决定 | 焦点不变（符合点击聚焦语义） |
@@ -173,7 +173,7 @@ tablet 有隐式抓取         → 强设 pointer_state.grab_button = BTN_LEFT�
 - **A2**：没有图标节点/树 → 即使补了 A1 也看不见拖的是什么。
 - **A3**：拖拽期间光标层全跑 → 改光标形状、刷 SSD hover、走贴边吸附判断。
 - **A4**：`src/shell/cursor.c:179`、`:199` 用裸 `wlr_seat_pointer_clear_focus()` → 补了 A1 之后会变成"投放目标错窗口"的 bug。
-- **A5**：没有 touch（`WLR_INPUT_DEVICE_TOUCH` 全仓无处理，capabilities 只发 pointer/keyboard）→ touch drag 本轮不做。
+- **A5**：touch 设备已由 `src/shell/touch.c` 接入（capabilities 含 touch），但 touch drag 本轮不做。
 - **A6**：没有 trace 标签、没有 self_check 不变量、`wctl` 看不到拖拽状态。
 
 ### 6.3 会被拖拽放大的既有隐患
@@ -385,7 +385,7 @@ wlr_scene_subsurface_tree_set_clip
 
 ### 9.4 touch
 
-woodland 现在连 touch 设备都不接（`server_new_input` 只有 keyboard/pointer 分支，capabilities 只发 P/K）。加 touch drag 之前得先有 touch 支持，两件事一起做才有意义，本轮跳过。写代码时把 `wlr_seat_validate_touch_grab_serial` 的分支留成 `/* TODO: touch 设备支持后再接 */`，别留一个永不执行的死分支。
+touch 设备已支持（`src/shell/touch.c`），但 touch drag 仍未接：`request_start_drag` 里 `wlr_seat_validate_touch_grab_serial` 通过时应走 `wlr_seat_start_touch_drag(point)`，需要从 `server->touch_points` 取对应触点。写代码时别留永不执行的死分支。
 
 ### 9.5 X11 ↔ Wayland 拖拽
 
@@ -432,7 +432,7 @@ wlroots 不桥接（xwm 只处理 X11 内部 Xdnd），labwc 也不桥接。保�
 
 ### 11.4 仍未做
 
-- touch drag：woodland 还没接 `WLR_INPUT_DEVICE_TOUCH`，`request_start_drag` 里留了注释而不是死分支。
+- touch drag：touch 设备已接，但 `request_start_drag` 里仍只有 pointer 路径（见 §9.4）。
 - `xdg-toplevel-drag-v1`（§4.6）、剪贴板持久化（§9.3）、`org.kde.KWin.Clipboard`（§4.5）——与设计一致，本轮不做。
 
 ### 11.5 交付后修正：图标改用 `wlr_scene_drag_icon_create`

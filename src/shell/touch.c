@@ -45,18 +45,20 @@ struct woodland_touch_point {
     uint32_t last_time_msec; // 设备销毁时补发 release 要用真实时间，不能用 0
 };
 
-static struct woodland_touch_point *point_find(struct woodland_server *server, int32_t id)
+static struct woodland_touch_point *point_find(struct woodland_server *server,
+                                               const struct wlr_touch *touch, int32_t id)
 {
     struct woodland_touch_point *p;
     wl_list_for_each(p, &server->touch_points, link) {
-        if (p->id == id) {
+        /* 触点 id 只在单个设备内唯一，两块触摸屏的 0 号触点不能互相顶掉 */
+        if (p->id == id && p->touch == touch) {
             return p;
         }
     }
     return NULL;
 }
 
-static bool emulation_busy(struct woodland_server *server)
+static bool emulated_point_active(struct woodland_server *server)
 {
     struct woodland_touch_point *p;
     wl_list_for_each(p, &server->touch_points, link) {
@@ -163,6 +165,10 @@ static void touch_handle_down(struct wl_listener *listener, void *data)
     struct wlr_surface *surface = touch_target(server, lx, ly, &p->x_offset, &p->y_offset, &view);
 
     if (surface) {
+        /* 单指时光标跟着走：焦点仍要靠光标位置做 layer / 悬停判定 */
+        if (wl_list_empty(&server->touch_points)) {
+            wlr_cursor_warp_absolute(server->cursor, &event->touch->base, event->x, event->y);
+        }
         wl_list_insert(&server->touch_points, &p->link);
         /* 触摸期间指针不该再占着焦点，否则客户端同时收到 pointer 与 touch */
         wlr_seat_pointer_notify_clear_focus(server->seat);
@@ -183,7 +189,7 @@ static void touch_handle_down(struct wl_listener *listener, void *data)
         return;
     }
 
-    if (emulation_busy(server)) {
+    if (emulated_point_active(server)) {
         free(p); /* 已有触点在驱动光标：多余的模拟触点直接忽略 */
         return;
     }
@@ -197,7 +203,7 @@ static void touch_handle_up(struct wl_listener *listener, void *data)
 {
     struct woodland_server *server = wl_container_of(listener, server, touch_up);
     struct wlr_touch_up_event *event = data;
-    struct woodland_touch_point *p = point_find(server, event->touch_id);
+    struct woodland_touch_point *p = point_find(server, event->touch, event->touch_id);
     if (p) {
         point_release(server, p, event->time_msec, false);
     }
@@ -207,7 +213,7 @@ static void touch_handle_motion(struct wl_listener *listener, void *data)
 {
     struct woodland_server *server = wl_container_of(listener, server, touch_motion);
     struct wlr_touch_motion_event *event = data;
-    struct woodland_touch_point *p = point_find(server, event->touch_id);
+    struct woodland_touch_point *p = point_find(server, event->touch, event->touch_id);
     if (!p) {
         return;
     }
@@ -227,7 +233,7 @@ static void touch_handle_cancel(struct wl_listener *listener, void *data)
 {
     struct woodland_server *server = wl_container_of(listener, server, touch_cancel);
     struct wlr_touch_cancel_event *event = data;
-    struct woodland_touch_point *p = point_find(server, event->touch_id);
+    struct woodland_touch_point *p = point_find(server, event->touch, event->touch_id);
     if (p) {
         point_release(server, p, event->time_msec, true);
     }
@@ -313,7 +319,7 @@ void woodland_touch_new_device(struct woodland_server *server, struct wlr_input_
             touch->output_name ? touch->output_name : "-");
 }
 
-bool woodland_touch_init(struct woodland_server *server)
+void woodland_touch_init(struct woodland_server *server)
 {
     woodland_listener_connect(&server->touch_down, &server->cursor->events.touch_down,
                               touch_handle_down, "touch.down");
@@ -328,7 +334,6 @@ bool woodland_touch_init(struct woodland_server *server)
     woodland_listener_connect(&server->touch_layout_change,
                               &server->output_layout->events.change,
                               touch_handle_layout_change, "touch.layout_change");
-    return true;
 }
 
 static void remove_listener(struct wl_listener *l)

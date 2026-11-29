@@ -13,7 +13,7 @@ struct wlr_input_device;
  *
  * init 必须在 server->cursor / output_layout 就位之后；finish 与之严格逆序。
  */
-bool woodland_touch_init(struct woodland_server *server);
+void woodland_touch_init(struct woodland_server *server);
 void woodland_touch_finish(struct woodland_server *server);
 
 /** 新触摸设备接入：挂到 cursor、按 output_name 映射输出、跟踪销毁。 */
