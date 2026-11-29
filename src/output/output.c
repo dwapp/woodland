@@ -291,10 +291,6 @@ static void handle_destroy(struct wl_listener *listener, void *data)
             output->layer_tree[i] = NULL;
         }
     }
-    if (output->layer_popup_tree) {
-        wlr_scene_node_destroy(&output->layer_popup_tree->node);
-        output->layer_popup_tree = NULL;
-    }
     output->wlr_output->data = NULL;
     wl_list_remove(&output->destroy.link);
     wl_list_remove(&output->frame.link);
@@ -410,20 +406,21 @@ static void handle_new_output(struct wl_listener *listener, void *data)
     }
     output->scene_output = scene_output;
 
-    /* 创建 4 棵 layer tree 与 layer_popup_tree，z-order 从下到上：
-     * background → bottom → [工作区] → top → layer_popup_tree → overlay。
+    /* 创建 4 棵 layer tree，z-order 从下到上：
+     * background → bottom → [工作区] → top → overlay → server->popup_tree。
      * lower_to_bottom 先 [1] 后 [0]，保证 background 在 bottom 之下；
-     * raise_to_top 先 [2] 再 layer_popup_tree 后 [3]，
-     * 保证底层 layer popup 提升到普通窗口与 top 之上，且 overlay 在最顶层。 */
+     * raise_to_top 先 [2] 后 [3]，再将 server->popup_tree 置于 overlay 之上，
+     * 保证所有 popup 统一高于全部 layer-shell 窗口。 */
     for (int i = 0; i < 4; i++) {
         output->layer_tree[i] = wlr_scene_tree_create(&server->scene->tree);
     }
-    output->layer_popup_tree = wlr_scene_tree_create(&server->scene->tree);
     wlr_scene_node_lower_to_bottom(&output->layer_tree[1]->node);
     wlr_scene_node_lower_to_bottom(&output->layer_tree[0]->node);
     wlr_scene_node_raise_to_top(&output->layer_tree[2]->node);
-    wlr_scene_node_raise_to_top(&output->layer_popup_tree->node);
     wlr_scene_node_raise_to_top(&output->layer_tree[3]->node);
+    if (server->popup_tree) {
+        wlr_scene_node_place_above(&server->popup_tree->node, &output->layer_tree[3]->node);
+    }
 
     /* ---- 4. 入链 + 布局 + 提交 + 广播 ---- */
     wl_list_insert(&server->outputs, &output->link);
@@ -485,9 +482,6 @@ err_trees:
             wlr_scene_node_destroy(&output->layer_tree[i]->node);
         }
     }
-    if (output->layer_popup_tree) {
-        wlr_scene_node_destroy(&output->layer_popup_tree->node);
-    }
     wlr_scene_output_destroy(scene_output);
 err_listeners:
     wl_list_remove(&output->frame.link);
@@ -501,6 +495,13 @@ bool woodland_output_init(struct woodland_server *server)
 {
     wl_list_init(&server->outputs);
     wl_signal_init(&server->output_removed);
+
+    if (!server->popup_tree && server->scene) {
+        server->popup_tree = wlr_scene_tree_create(&server->scene->tree);
+        if (!server->popup_tree) {
+            return false;
+        }
+    }
 
     server->output_layout = wlr_output_layout_create(server->display);
     if (!server->output_layout) {

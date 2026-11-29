@@ -30,7 +30,7 @@ struct woodland_layer_surface {
 struct woodland_layer_popup {
     struct wlr_xdg_popup *xdg_popup;
     struct wlr_scene_tree *scene_tree;
-    struct wlr_scene_tree *container; // 挂在 layer_popup_tree 下的容器节点（若未提升为 NULL）
+    struct wlr_scene_tree *container; // 挂在 server->popup_tree 下的容器节点（若未提升为 NULL）
     struct wl_list link;              // woodland_layer_surface.popups
     struct wl_listener commit;
     struct wl_listener destroy;

@@ -113,6 +113,11 @@ static void test_cursor_ssd_at_z_order(struct woodland_server *server)
     wlr_scene_node_destroy(&view_b.scene_tree->node);
 }
 
+static void test_surface_blocks_ssd(struct woodland_server *server)
+{
+    assert(!woodland_cursor_surface_blocks_ssd(server, NULL, 0, 0));
+}
+
 int main(void) {
     struct woodland_server server = {0};
     server.display = wl_display_create();
@@ -147,6 +152,7 @@ int main(void) {
 
     test_vt_from_keysym();
     test_cursor_ssd_at_z_order(&server);
+    test_surface_blocks_ssd(&server);
 
     /* 逆序释放（模拟 server finish） */
     woodland_cursor_finish_events(&server);

@@ -234,7 +234,8 @@ struct woodland_server {
 
     /* shell 与视图 */
     struct wlr_xdg_shell *xdg_shell;
-    struct wl_list views; // struct woodland_view.link 链表头（z 序，最上在前）
+    struct wlr_scene_tree *popup_tree; // 统一承载所有 xdg_popup（高于所有 layer-shell 图层）
+    struct wl_list views;              // struct woodland_view.link 链表头（z 序，最上在前）
     /*
      * 当前焦点视图。
      *

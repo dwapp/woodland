@@ -270,6 +270,11 @@ bool woodland_server_init(struct woodland_server *server)
         wlr_log(WLR_ERROR, "failed to create scene");
         return false;
     }
+    server->popup_tree = wlr_scene_tree_create(&server->scene->tree);
+    if (!server->popup_tree) {
+        wlr_log(WLR_ERROR, "failed to create popup tree");
+        return false;
+    }
     if (!woodland_output_init(server)) {
         wlr_log(WLR_ERROR, "failed to init output");
         return false;
