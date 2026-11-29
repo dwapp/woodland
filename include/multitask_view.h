@@ -6,9 +6,11 @@
 
 #include <stdbool.h>
 #include <stdint.h>
+#include <wayland-server-core.h>
 #include <wlr/util/box.h>
 #include <xkbcommon/xkbcommon.h>
 
+struct wl_event_source;
 struct woodland_server;
 struct woodland_view;
 struct woodland_workspace;
@@ -32,6 +34,7 @@ struct multitask_workspace_item {
 };
 
 struct multitask_card_item {
+    struct woodland_multitask_view *mv;
     struct woodland_view *view;
     struct wlr_box box;       /* 卡片外框（相对 multitask_view->tree） */
     struct wlr_box thumb_box; /* 缩略图区域（相对 card->tree） */
@@ -43,6 +46,8 @@ struct multitask_card_item {
 #if WOODLAND_HAVE_EFFECTS
     struct wlr_scene_shadow *shadow;
 #endif
+    struct wl_listener commit_listener;
+    bool dirty;
 };
 
 struct woodland_multitask_view {
@@ -81,6 +86,10 @@ struct woodland_multitask_view {
     double drag_start_y;
     double drag_offset_x; /* 按下点相对卡片左上角的偏移 */
     double drag_offset_y;
+
+    /* 缩略图实时更新（commit 标脏 + 30fps 节流定时器） */
+    struct wl_event_source *thumb_timer;
+    bool thumb_timer_armed;
 };
 
 /**
@@ -128,5 +137,8 @@ bool woodland_multitask_view_handle_key(struct woodland_server *server, xkb_keys
 
 /** 导出多任务视图状态到 JSON（供 wctl get_tree 使用）。 */
 void woodland_multitask_view_status(struct woodland_server *server, struct woodland_json *out);
+
+/** 立即刷新所有标脏的缩略图并复位节流定时器（定时器回调与单测共用）。 */
+void woodland_multitask_view_flush_thumbnails(struct woodland_server *server);
 
 #endif /* WOODLAND_MULTITASK_VIEW_H */

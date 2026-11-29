@@ -255,6 +255,39 @@ int main(void)
     v1.workspace = &ws1;
     wlr_scene_node_reparent(&v1.scene_tree->node, ws1.tree);
 
+    /* 4c. 缩略图 commit 标脏与 30fps 节流定时器 */
+    {
+        struct wlr_surface fake_surf = {0};
+        wl_signal_init(&fake_surf.events.commit);
+        fake_base1.surface = &fake_surf;
+
+        woodland_multitask_view_open(&server);
+        struct woodland_multitask_view *mv = server.multitask_view;
+        assert(mv->card_count == 1);
+        assert(!mv->cards[0].dirty);
+        assert(!mv->thumb_timer_armed);
+
+        /* 触发一次 commit：卡片标脏并武装 33ms 节流定时器 */
+        wl_signal_emit_mutable(&fake_surf.events.commit, &fake_surf);
+        assert(mv->cards[0].dirty);
+        assert(mv->thumb_timer_armed);
+
+        /* 刷新脏缩略图：消费脏标记并复位节流定时器 */
+        woodland_multitask_view_flush_thumbnails(&server);
+        assert(!mv->cards[0].dirty);
+        assert(!mv->thumb_timer_armed);
+
+        /* 关闭前再触发一次 commit：close 应撤掉定时器与监听器 */
+        wl_signal_emit_mutable(&fake_surf.events.commit, &fake_surf);
+        assert(mv->cards[0].dirty);
+        assert(mv->thumb_timer_armed);
+        woodland_multitask_view_close(&server, false);
+        assert(!mv->thumb_timer_armed);
+        assert(wl_list_empty(&fake_surf.events.commit.listener_list));
+
+        fake_base1.surface = NULL;
+    }
+
     /* 5. 超出上限截断计数：65 张卡片与 14 个工作区应上报 dropped_cards / dropped_workspaces */
     struct woodland_workspace extra_ws[WOODLAND_MULTITASK_MAX_WORKSPACES];
     for (int i = 0; i < WOODLAND_MULTITASK_MAX_WORKSPACES; i++) {
