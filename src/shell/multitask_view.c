@@ -63,6 +63,8 @@
 #define MV_CARD_CLOSE_SIZE 22
 #define MV_CARD_ICON_SIZE 20
 #define MV_CARD_RADIUS 10.0
+/* 缩略图实时刷新节流间隔（ms）：约 30fps */
+#define MV_THUMB_INTERVAL_MS 33
 
 /* ==================== cairo 包装为 wlr_buffer ==================== */
 
@@ -321,7 +323,7 @@ static bool mv_tree_has_client_buffer(struct wlr_scene_node *node)
 
 static void mv_render_scene_node(struct wlr_renderer *renderer, struct wlr_render_pass *pass,
                                  struct wlr_scene_node *node, int x, int y,
-                                 struct mv_temp_tex *temps)
+                                 double sx, double sy, struct mv_temp_tex *temps)
 {
     if (!node) {
         return;
@@ -334,7 +336,7 @@ static void mv_render_scene_node(struct wlr_renderer *renderer, struct wlr_rende
             if (!child->enabled) {
                 continue;
             }
-            mv_render_scene_node(renderer, pass, child, x + child->x, y + child->y, temps);
+            mv_render_scene_node(renderer, pass, child, x + child->x, y + child->y, sx, sy, temps);
         }
         break;
     }
@@ -363,14 +365,21 @@ static void mv_render_scene_node(struct wlr_renderer *renderer, struct wlr_rende
         if (dst_w <= 0 || dst_h <= 0) {
             break;
         }
+        int bx = (int)lround((double)x * sx);
+        int by = (int)lround((double)y * sy);
+        int bw = (int)ceil((double)(x + dst_w) * sx) - bx;
+        int bh = (int)ceil((double)(y + dst_h) * sy) - by;
+        if (bw <= 0 || bh <= 0) {
+            break;
+        }
         wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
             .texture = texture,
             .src_box = scene_buffer->src_box,
             .dst_box = {
-                .x = x,
-                .y = y,
-                .width = dst_w,
-                .height = dst_h,
+                .x = bx,
+                .y = by,
+                .width = bw,
+                .height = bh,
             },
             .transform = scene_buffer->transform,
             .filter_mode = WLR_SCALE_FILTER_BILINEAR,
@@ -410,9 +419,11 @@ static const struct wlr_drm_format *mv_pick_render_format(struct woodland_server
 }
 
 static struct wlr_buffer *mv_render_view_thumbnail(struct woodland_multitask_view *mv,
-                                                   struct woodland_view *view)
+                                                   struct woodland_view *view,
+                                                   const struct wlr_box *thumb_box,
+                                                   struct wlr_box *out_fitted)
 {
-    if (!mv || !mv->server || !view || !view->scene_tree) {
+    if (!mv || !mv->server || !view || !view->scene_tree || !thumb_box) {
         return NULL;
     }
     struct woodland_server *server = mv->server;
@@ -430,13 +441,29 @@ static struct wlr_buffer *mv_render_view_thumbnail(struct woodland_multitask_vie
         return NULL;
     }
 
+    struct wlr_box fitted = {0};
+    mv_fit_box_within(content.width, content.height, thumb_box, &fitted);
+    if (fitted.width <= 0 || fitted.height <= 0) {
+        return NULL;
+    }
+    if (out_fitted) {
+        *out_fitted = fitted;
+    }
+
+    float scale = mv->scale > 0.0f ? mv->scale : 1.0f;
+    int buf_w = (int)ceil((double)fitted.width * scale);
+    int buf_h = (int)ceil((double)fitted.height * scale);
+    if (buf_w <= 0 || buf_h <= 0) {
+        return NULL;
+    }
+
     const struct wlr_drm_format *format = mv_pick_render_format(server, mv->output);
     if (!format) {
         return NULL;
     }
 
     struct wlr_buffer *buffer =
-        wlr_allocator_create_buffer(server->allocator, content.width, content.height, format);
+        wlr_allocator_create_buffer(server->allocator, buf_w, buf_h, format);
     if (!buffer) {
         return NULL;
     }
@@ -448,15 +475,17 @@ static struct wlr_buffer *mv_render_view_thumbnail(struct woodland_multitask_vie
     }
 
     wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
-        .box = {0, 0, content.width, content.height},
+        .box = {0, 0, buf_w, buf_h},
         .color = {0.0f, 0.0f, 0.0f, 0.0f},
         .blend_mode = WLR_RENDER_BLEND_MODE_NONE,
     });
 
     struct mv_temp_tex temps = {0};
+    double sx = (double)buf_w / content.width;
+    double sy = (double)buf_h / content.height;
     /* view->scene_tree 原点即内容原点，只累计子节点的相对偏移（见 AGENTS.md 约束 3） */
     mv_render_scene_node(server->renderer, pass, &view->scene_tree->node,
-                         -content.x, -content.y, &temps);
+                         -content.x, -content.y, sx, sy, &temps);
 
     bool ok = wlr_render_pass_submit(pass);
     for (int i = 0; i < temps.count; i++) {
@@ -817,7 +846,14 @@ static void mv_clear_cards(struct woodland_multitask_view *mv)
     if (!mv) {
         return;
     }
+    if (mv->thumb_timer && mv->thumb_timer_armed) {
+        wl_event_source_timer_update(mv->thumb_timer, 0);
+        mv->thumb_timer_armed = false;
+    }
     for (int i = 0; i < mv->card_count; i++) {
+        if (mv->cards[i].commit_listener.link.prev) {
+            wl_list_remove(&mv->cards[i].commit_listener.link);
+        }
         if (mv->cards[i].tree) {
             wlr_scene_node_destroy(&mv->cards[i].tree->node);
         }
@@ -904,6 +940,103 @@ static void mv_build_workspaces(struct woodland_multitask_view *mv)
             .height = MV_WS_PILL_HEIGHT,
         };
         mv_render_workspace_item(mv, i);
+    }
+}
+
+static void mv_update_card_thumbnail(struct woodland_multitask_view *mv, int index)
+{
+    if (!mv || index < 0 || index >= mv->card_count) {
+        return;
+    }
+    struct multitask_card_item *card = &mv->cards[index];
+    if (!card->tree || !card->view) {
+        return;
+    }
+
+    struct wlr_box fitted = {0};
+    struct wlr_buffer *thumb_buf =
+        mv_render_view_thumbnail(mv, card->view, &card->thumb_box, &fitted);
+    bool had_thumb = (card->thumb_buffer != NULL && card->thumb_buffer->node.enabled);
+
+    if (thumb_buf) {
+        if (!card->thumb_buffer) {
+            card->thumb_buffer = wlr_scene_buffer_create(card->tree, thumb_buf);
+            if (card->thumb_buffer && card->frame_buffer) {
+                wlr_scene_node_place_above(&card->thumb_buffer->node, &card->frame_buffer->node);
+            }
+        } else {
+            wlr_scene_buffer_set_buffer(card->thumb_buffer, thumb_buf);
+        }
+        if (card->thumb_buffer) {
+            wlr_scene_buffer_set_dest_size(card->thumb_buffer, fitted.width, fitted.height);
+            wlr_scene_node_set_position(&card->thumb_buffer->node, fitted.x, fitted.y);
+            wlr_scene_node_set_enabled(&card->thumb_buffer->node, true);
+            if (mv->dragging && mv->drag_card == index) {
+                wlr_scene_buffer_set_opacity(card->thumb_buffer, 0.75f);
+            }
+            if (!had_thumb) {
+                mv->thumb_count++;
+                mv_render_card_frame(mv, index, true);
+            }
+        }
+        wlr_buffer_drop(thumb_buf);
+    } else if (card->thumb_buffer) {
+        wlr_scene_node_set_enabled(&card->thumb_buffer->node, false);
+        wlr_scene_buffer_set_buffer(card->thumb_buffer, NULL);
+        if (had_thumb) {
+            if (mv->thumb_count > 0) {
+                mv->thumb_count--;
+            }
+            mv_render_card_frame(mv, index, false);
+        }
+    }
+}
+
+void woodland_multitask_view_flush_thumbnails(struct woodland_server *server)
+{
+    struct woodland_multitask_view *mv = server ? server->multitask_view : NULL;
+    if (!mv) {
+        return;
+    }
+    if (mv->thumb_timer && mv->thumb_timer_armed) {
+        wl_event_source_timer_update(mv->thumb_timer, 0);
+    }
+    mv->thumb_timer_armed = false;
+    if (!mv->active) {
+        return;
+    }
+    for (int i = 0; i < mv->card_count; i++) {
+        if (!mv->cards[i].dirty) {
+            continue;
+        }
+        mv->cards[i].dirty = false;
+        mv_update_card_thumbnail(mv, i);
+    }
+}
+
+static int mv_thumb_timer_cb(void *data)
+{
+    struct woodland_multitask_view *mv = data;
+    if (!mv) {
+        return 0;
+    }
+    mv->thumb_timer_armed = false;
+    woodland_multitask_view_flush_thumbnails(mv->server);
+    return 0;
+}
+
+static void mv_handle_card_commit(struct wl_listener *listener, void *data)
+{
+    (void)data;
+    struct multitask_card_item *card = wl_container_of(listener, card, commit_listener);
+    struct woodland_multitask_view *mv = card->mv;
+    if (!mv || !mv->active) {
+        return;
+    }
+    card->dirty = true;
+    if (!mv->thumb_timer_armed && mv->thumb_timer) {
+        wl_event_source_timer_update(mv->thumb_timer, MV_THUMB_INTERVAL_MS);
+        mv->thumb_timer_armed = true;
     }
 }
 
@@ -1013,19 +1146,28 @@ static void mv_build_cards(struct woodland_multitask_view *mv, struct woodland_v
         }
 #endif
 
-        struct wlr_buffer *thumb_buf = mv_render_view_thumbnail(mv, card->view);
+        struct wlr_box fitted = {0};
+        struct wlr_buffer *thumb_buf =
+            mv_render_view_thumbnail(mv, card->view, &card->thumb_box, &fitted);
         mv_render_card_frame(mv, i, thumb_buf != NULL);
 
         if (thumb_buf) {
             card->thumb_buffer = wlr_scene_buffer_create(card->tree, thumb_buf);
             if (card->thumb_buffer) {
-                struct wlr_box fitted = {0};
-                mv_fit_box_within(thumb_buf->width, thumb_buf->height, &card->thumb_box, &fitted);
                 wlr_scene_buffer_set_dest_size(card->thumb_buffer, fitted.width, fitted.height);
                 wlr_scene_node_set_position(&card->thumb_buffer->node, fitted.x, fitted.y);
                 mv->thumb_count++;
             }
             wlr_buffer_drop(thumb_buf);
+        }
+
+        card->mv = mv;
+        card->dirty = false;
+        wl_list_init(&card->commit_listener.link);
+        struct wlr_surface *surf = woodland_view_surface(card->view);
+        if (surf) {
+            card->commit_listener.notify = mv_handle_card_commit;
+            wl_signal_add(&surf->events.commit, &card->commit_listener);
         }
 
         struct wlr_buffer *icon_buf =
@@ -1187,6 +1329,10 @@ bool woodland_multitask_view_init(struct woodland_server *server)
             return false;
         }
     }
+    if (server->event_loop) {
+        mv->thumb_timer =
+            wl_event_loop_add_timer(server->event_loop, mv_thumb_timer_cb, mv);
+    }
     server->multitask_view = mv;
     return true;
 }
@@ -1198,6 +1344,11 @@ void woodland_multitask_view_finish(struct woodland_server *server)
     }
     struct woodland_multitask_view *mv = server->multitask_view;
     woodland_multitask_view_close(server, false);
+    if (mv->thumb_timer) {
+        wl_event_source_remove(mv->thumb_timer);
+        mv->thumb_timer = NULL;
+        mv->thumb_timer_armed = false;
+    }
     if (mv->tree) {
         wlr_scene_node_destroy(&mv->tree->node);
         mv->tree = NULL;
