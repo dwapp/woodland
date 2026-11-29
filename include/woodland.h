@@ -233,6 +233,11 @@ struct woodland_server {
     struct woodland_view *pressed_view;
     enum woodland_ssd_part pressed_part;
 
+    /* SSD 标题栏双击最大化判定状态 */
+    struct woodland_view *titlebar_click_view;
+    uint32_t titlebar_click_time;
+    double titlebar_click_x, titlebar_click_y;
+
     /*
      * 拖拽（DnD）。
      *

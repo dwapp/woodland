@@ -345,6 +345,9 @@ void woodland_view_unmap(struct woodland_view *view)
         view->server->pressed_view = NULL;
         view->server->pressed_part = WOODLAND_SSD_NONE;
     }
+    if (view->server->titlebar_click_view == view) {
+        view->server->titlebar_click_view = NULL;
+    }
     woodland_session_lock_handle_view_destroy(view->server, view);
     /* 焦点：先按正常卸载路径复位（改 activated / SSD 激活色 / foreign-toplevel，
      * 并清掉键盘焦点），再摘链表。只把 focused_view 置空会留下"句柄还是
@@ -428,6 +431,9 @@ void woodland_view_destroy(struct woodland_view *view)
     if (view->server->pressed_view == view) {
         view->server->pressed_view = NULL;
         view->server->pressed_part = WOODLAND_SSD_NONE;
+    }
+    if (view->server->titlebar_click_view == view) {
+        view->server->titlebar_click_view = NULL;
     }
     if (was_focused) {
         woodland_focus_fallback(view->server);
