@@ -23,7 +23,6 @@
 #include "window_menu.h"
 #include "woodland.h"
 #include "woodland_config.h"
-#include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include "scene.h"
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/edges.h>
@@ -48,8 +47,8 @@ static int collect_snap_edges(struct woodland_server *server, struct woodland_vi
     struct woodland_view *it;
     wl_list_for_each(it, &server->views, link)
     {
-        if (it == exclude || !it->mapped || it->minimized || it->fullscreen ||
-            it->workspace != exclude->workspace) {
+        if (it == exclude || !it->mapped || woodland_view_is_minimized(it) ||
+            woodland_view_is_fullscreen(it) || it->workspace != exclude->workspace) {
             continue;
         }
         struct woodland_ssd_margins m;
@@ -100,18 +99,19 @@ static int max_move_scale(double pos_cursor, double pos_old, double size_old, do
  */
 static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, double cur_y)
 {
-    if (!view->maximized && view->snapped_edges == 0) {
+    bool is_special = (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL);
+    if (!is_special && view->snapped_edges == 0) {
         return;
     }
 
-    struct wlr_box restore; /* 内容框 */
-    if (view->maximized) {
-        restore = view->saved_geometry;
-        /* 直接落标志 + 通知客户端，位置稍后统一按光标摆 */
-        view->maximized = false;
-        shell_view_apply_maximized_state(view, false);
-        if (view->toplevel_handle) {
-            wlr_foreign_toplevel_handle_v1_set_maximized(view->toplevel_handle, false);
+    /* 获取旧外框必须在退出特殊模式之前，用于按光标相对比例锚定新外框 */
+    struct wlr_box old_outer;
+    woodland_view_outer_box(view, &old_outer);
+
+    struct wlr_box restore = {0}; /* 内容框 */
+    if (is_special) {
+        if (view->presentation.restore_geometry_valid) {
+            restore = view->presentation.restore_geometry;
         }
     } else {
         struct woodland_ssd_margins m;
@@ -128,6 +128,10 @@ static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, doubl
     view->pending_snap_edges = 0;
     woodland_view_set_tiled(view, 0);
 
+    if (is_special) {
+        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+    }
+
     if (restore.width <= 0 || restore.height <= 0) {
         restore.width = 640;
         restore.height = 480;
@@ -136,9 +140,6 @@ static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, doubl
     struct woodland_ssd_margins m;
     woodland_ssd_get_margins(view, &m);
 
-    /* 获取旧外框，按光标相对旧外框的水平比例锚定新外框，使用传入的精确光标坐标 */
-    struct wlr_box old_outer;
-    woodland_view_outer_box(view, &old_outer);
     int new_outer_w = restore.width + m.left + m.right;
     int new_outer_h = restore.height + m.top + m.bottom;
     int target_outer_x = max_move_scale(cur_x, old_outer.x, old_outer.width, new_outer_w);
@@ -243,7 +244,14 @@ void woodland_view_begin_interactive(struct woodland_view *view, enum woodland_c
         server->grab_y = cur_y - node_y;
         woodland_cursor_set(server, "grabbing");
     } else {
-        /* 手动缩放即放弃贴边状态（尺寸由用户接管） */
+        /* 手动缩放即退出特殊模式并放弃贴边状态（尺寸由用户接管） */
+        if (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL) {
+            woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+            if (view->scene_tree) {
+                node_x = view->scene_tree->node.x;
+                node_y = view->scene_tree->node.y;
+            }
+        }
         view->snapped_edges = 0;
         view->pending_snap_edges = 0;
         woodland_view_set_tiled(view, 0);
@@ -300,8 +308,8 @@ void shell_process_cursor_move(struct woodland_server *server)
         return;
     }
 
-    /* 拖动已最大化/已贴边的窗口：在防抖阈值内保持原状态，超过阈值才真正恢复（labwc unmaximize_threshold 同款） */
-    if (view->maximized || view->snapped_edges != 0) {
+    /* 拖动已最大化/全屏/已贴边的窗口：在防抖阈值内保持原状态，超过阈值才真正恢复（labwc unmaximize_threshold 同款） */
+    if (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL || view->snapped_edges != 0) {
         double dx = server->cursor->x - server->drag_start_x;
         double dy = server->cursor->y - server->drag_start_y;
         int unmax_threshold =
@@ -331,7 +339,7 @@ void shell_process_cursor_move(struct woodland_server *server)
 
     view->pending_snap_edges = 0;
 
-    if (!view->maximized && !view->fullscreen) {
+    if (view->presentation.mode == WOODLAND_VIEW_MODE_NORMAL) {
         struct woodland_output *wo =
             woodland_output_at(server, server->cursor->x, server->cursor->y);
         if (!wo) {

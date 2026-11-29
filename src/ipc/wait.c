@@ -777,13 +777,13 @@ static bool view_matches_filter(const struct woodland_server *server,
     if (f->has_focused && (server->focused_view == view) != f->focused) {
         return false;
     }
-    if (f->has_maximized && view->maximized != f->maximized) {
+    if (f->has_maximized && woodland_view_is_maximized(view) != f->maximized) {
         return false;
     }
-    if (f->has_fullscreen && view->fullscreen != f->fullscreen) {
+    if (f->has_fullscreen && woodland_view_is_fullscreen(view) != f->fullscreen) {
         return false;
     }
-    if (f->has_minimized && view->minimized != f->minimized) {
+    if (f->has_minimized && woodland_view_is_minimized(view) != f->minimized) {
         return false;
     }
     if (f->has_ssd && (view->ssd != NULL) != f->ssd) {

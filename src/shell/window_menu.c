@@ -23,6 +23,7 @@
 #include "scene.h"
 #include "output.h"
 #include "placement.h"
+#include "shell_internal.h"
 #include "trace.h"
 #include "util/json.h"
 #include "view.h"
@@ -519,8 +520,8 @@ static void populate_root_menu(struct woodland_window_menu *menu)
     struct woodland_view *view = menu->view;
     bool resizable = view_is_resizable(view);
     bool maximizable = resizable;
-    bool is_max = view && view->maximized;
-    bool is_full = view && view->fullscreen;
+    bool is_max = woodland_view_is_maximized(view);
+    bool is_full = woodland_view_is_fullscreen(view);
 
     /* 1. 最大化 / 还原 */
     struct window_menu_item *it = &menu->root.items[menu->root.item_count++];
@@ -708,10 +709,12 @@ static void window_menu_execute_action(struct woodland_server *server,
     }
 
     switch (it->action) {
-    case WINDOW_MENU_ACTION_MAXIMIZE:
-        woodland_trace_add("menu", view->id, "action=maximize toggle=%d", !view->maximized);
-        woodland_view_set_maximized(view, !view->maximized);
+    case WINDOW_MENU_ACTION_MAXIMIZE: {
+        bool next_max = !woodland_view_is_maximized(view);
+        woodland_trace_add("menu", view->id, "action=maximize toggle=%d", next_max);
+        woodland_view_set_maximized(view, next_max);
         break;
+    }
     case WINDOW_MENU_ACTION_MINIMIZE:
         woodland_trace_add("menu", view->id, "action=minimize");
         woodland_view_set_minimized(view, true);
@@ -751,10 +754,12 @@ static void window_menu_execute_action(struct woodland_server *server,
                                         WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT);
         break;
     }
-    case WINDOW_MENU_ACTION_FULLSCREEN:
-        woodland_trace_add("menu", view->id, "action=fullscreen toggle=%d", !view->fullscreen);
-        woodland_view_set_fullscreen(view, !view->fullscreen, NULL);
+    case WINDOW_MENU_ACTION_FULLSCREEN: {
+        bool next_full = !woodland_view_is_fullscreen(view);
+        woodland_trace_add("menu", view->id, "action=fullscreen toggle=%d", next_full);
+        woodland_view_set_fullscreen(view, next_full, NULL);
         break;
+    }
     case WINDOW_MENU_ACTION_WORKSPACE: {
         struct woodland_workspace *target = it->action_data;
         if (target && view->workspace != target) {
@@ -773,12 +778,18 @@ static void window_menu_execute_action(struct woodland_server *server,
                                target_out->wlr_output ? target_out->wlr_output->name : "");
             struct wlr_box workarea = {0};
             woodland_output_workarea(target_out, &workarea);
-            if (view->maximized) {
-                view->saved_geometry.x = workarea.x + 50;
-                view->saved_geometry.y = workarea.y + 50;
+            if (woodland_view_is_maximized(view)) {
+                shell_view_move_restore_position(view, workarea.x + 50, workarea.y + 50);
                 struct wlr_box max_box =
                     woodland_view_maximized_geometry_on(server, target_out);
                 woodland_view_apply_outer_geometry(view, &max_box);
+            } else if (woodland_view_is_fullscreen(view)) {
+                shell_view_move_restore_position(view, workarea.x + 50, workarea.y + 50);
+                struct wlr_box full_box =
+                    woodland_view_fullscreen_geometry(server, target_out->wlr_output);
+                if (full_box.width > 0 && full_box.height > 0) {
+                    woodland_view_apply_outer_geometry(view, &full_box);
+                }
             } else {
                 struct woodland_ssd_margins margins;
                 woodland_ssd_get_margins(view, &margins);

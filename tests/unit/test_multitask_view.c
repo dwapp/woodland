@@ -128,7 +128,7 @@ int main(void)
     v2.server = &server;
     v2.workspace = &ws1;
     v2.mapped = true;
-    v2.minimized = true;
+    v2.presentation.minimized = true;
     v2.type = WOODLAND_VIEW_XDG;
     v2.xdg_toplevel = &fake_tl2;
     v2.title = strdup("Window Two");
@@ -157,7 +157,7 @@ int main(void)
     assert(server.multitask_view->selected_index == 1);
     assert(woodland_multitask_view_handle_key(&server, XKB_KEY_Return, 0));
     assert(!woodland_multitask_view_is_active(&server));
-    assert(!v2.minimized);
+    assert(!woodland_view_is_minimized(&v2));
     assert(server.focused_view == &v2);
 
     /* 3. Toggle 打开 + 裸 s 不关闭 + Alt+S 关闭（修复内置 Alt+S toggle 语义） */

@@ -208,7 +208,7 @@ static bool ctl_view_cmd(struct woodland_server *server, const char *cmd, const 
         }
         /* max/fullscreen/snap 下直接改几何会让几何和状态标志对不上，
          * 先 maximize/fullscreen 0 再动 */
-        if (view->maximized || view->fullscreen || view->snapped_edges) {
+        if (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL || view->snapped_edges) {
             respond(out, cmd, false, "view is maximized/fullscreen/snapped: restore it first");
             return false;
         }

@@ -715,7 +715,7 @@ int main(void)
     preview_view.pending_snap_edges = WLR_EDGE_TOP;
     shell_view_apply_snap(&preview_view);
     assert(preview_view.snapped_edges == WLR_EDGE_TOP);
-    assert(preview_view.maximized);
+    assert(woodland_view_is_maximized(&preview_view));
     assert(!server.snap_preview.edges);
     assert(server.snap_preview.tree == NULL);
 
@@ -723,17 +723,19 @@ int main(void)
     preview_base.geometry = (struct wlr_box){.width = 780, .height = 580};
     server.cursor->x = 10 + 0.75 * 780; /* 595 */
     server.cursor->y = 15;
-    preview_view.saved_geometry = (struct wlr_box){.x = 50, .y = 50, .width = 400, .height = 300};
+    preview_view.presentation.restore_geometry =
+        (struct wlr_box){.x = 50, .y = 50, .width = 400, .height = 300};
+    preview_view.presentation.restore_geometry_valid = true;
     woodland_view_begin_interactive(&preview_view, WOODLAND_CURSOR_MOVE, 0);
     /* 抖动在防抖阈值内：保持最大化状态（防抖误触） */
     server.cursor->x = 597;
     woodland_cursor_process_motion(&server, 0);
-    assert(preview_view.maximized);
+    assert(woodland_view_is_maximized(&preview_view));
 
     /* 真正拖动超过阈值：触发 unsnap 并按比例锚定 */
     server.cursor->x = 625;
     woodland_cursor_process_motion(&server, 0);
-    assert(!preview_view.maximized);
+    assert(!woodland_view_is_maximized(&preview_view));
     assert(server.cursor_mode == WOODLAND_CURSOR_MOVE);
     /* 模拟客户端处理 configure(400, 300) 后提交新尺寸 */
     preview_base.geometry = (struct wlr_box){.width = 400, .height = 300};
@@ -794,9 +796,9 @@ int main(void)
     assert(woodland_snap_determine_edges(&probe_view, &probe_area, 788, 300, 20) ==
            WLR_EDGE_RIGHT);
     /* 全屏窗口不参与 */
-    probe_view.fullscreen = true;
+    probe_view.presentation.mode = WOODLAND_VIEW_MODE_FULLSCREEN;
     assert(woodland_snap_determine_edges(&probe_view, &probe_area, 12, 300, 20) == 0);
-    probe_view.fullscreen = false;
+    probe_view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
 
     /* [general] snap_preview = false：判定照旧（松手照样铺满），但不上屏 */
     cfg.general.snap_preview = false;

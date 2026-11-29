@@ -15,6 +15,7 @@
 #include "focus.h"
 #include "placement.h"
 #include "ssd.h" /* struct woodland_ssd_overrides（按值内嵌，必须完整定义） */
+#include "view_state.h"
 
 struct woodland_server;
 struct woodland_workspace;
@@ -101,9 +102,7 @@ struct woodland_view {
     struct woodland_view *parent;         // 父视图（transient 对话框）
     bool mapped;
     bool placed; // 是否已做过首次放置（remap 不再重摆）
-    bool minimized;
-    bool maximized;
-    bool fullscreen;
+    struct woodland_view_presentation presentation;
     bool always_on_top;
     bool attention;
     /*
@@ -143,7 +142,6 @@ struct woodland_view {
     struct wl_listener deco_destroy;             // zxdg_decoration 销毁监听器
     struct wl_listener deco_request_mode;        // zxdg_decoration 模式请求监听器
     enum woodland_tearing_hint tearing_hint;
-    struct wlr_box saved_geometry;               // 退出 max/fullscreen 时恢复
     /*
      * 贴边铺满（snap to edge）：
      *   snapped_edges       当前贴住的边（WLR_EDGE_* 位掩码，0 = 未贴边）
@@ -249,6 +247,28 @@ void woodland_view_update_taskbar_presence(struct woodland_view *view);
 void woodland_view_begin_interactive(struct woodland_view *view, enum woodland_cursor_mode mode,
                                      uint32_t edges);
 
+static inline enum woodland_view_mode woodland_view_mode(const struct woodland_view *view)
+{
+    return view ? view->presentation.mode : WOODLAND_VIEW_MODE_NORMAL;
+}
+
+static inline bool woodland_view_is_maximized(const struct woodland_view *view)
+{
+    return view && view->presentation.mode == WOODLAND_VIEW_MODE_MAXIMIZED;
+}
+
+static inline bool woodland_view_is_fullscreen(const struct woodland_view *view)
+{
+    return view && view->presentation.mode == WOODLAND_VIEW_MODE_FULLSCREEN;
+}
+
+static inline bool woodland_view_is_minimized(const struct woodland_view *view)
+{
+    return view && view->presentation.minimized;
+}
+
+void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
+                            struct wlr_output *output);
 void woodland_view_set_maximized(struct woodland_view *view, bool maximized);
 void woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen,
                                   struct wlr_output *output);

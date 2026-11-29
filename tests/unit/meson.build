@@ -42,6 +42,12 @@ test_view = executable('test_view', 'test_view.c',
   link_with: [output_lib, cursor_lib, shell_lib, layer_lib, ssd_lib, effect_lib, workspace_lib, session_lock_lib, capture_lib, util_lib] + xwayland_libs)
 test('view', test_view, suite: ['unit', 'quick'])
 
+test_view_state = executable('test_view_state', 'test_view_state.c',
+  dependencies: [scene_deps, wayland_server],
+  include_directories: woodland_inc,
+  link_with: [output_lib, cursor_lib, shell_lib, layer_lib, ssd_lib, effect_lib, workspace_lib, session_lock_lib, capture_lib, util_lib] + xwayland_libs)
+test('view_state', test_view_state, suite: ['unit', 'quick'])
+
 test_layer = executable('test_layer', 'test_layer.c',
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,

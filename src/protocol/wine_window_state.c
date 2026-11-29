@@ -60,7 +60,7 @@ static uint32_t compute_view_state_flags(const struct woodland_view *view)
         return 0;
     }
     uint32_t flags = 0;
-    if (view->minimized) {
+    if (woodland_view_is_minimized(view)) {
         flags |= TREELAND_WINE_WINDOW_STATE_V1_STATE_MINIMIZED;
     }
     if (view->attention) {
@@ -147,7 +147,7 @@ static void state_handle_unminimize(struct wl_client *client, struct wl_resource
     }
 
     state->binding->ws->unminimize_count++;
-    if (state->view->minimized) {
+    if (woodland_view_is_minimized(state->view)) {
         woodland_view_set_minimized(state->view, false);
     }
 }
@@ -181,7 +181,7 @@ static void state_handle_activate(struct wl_client *client,
         return;
     }
 
-    if (view->minimized) {
+    if (woodland_view_is_minimized(view)) {
         if (reason == TREELAND_WINE_WINDOW_STATE_V1_ACTIVATE_REASON_RESTORE) {
             woodland_view_set_minimized(view, false);
         } else if (!woodland_view_focusable(view)) {

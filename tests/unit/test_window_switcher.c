@@ -257,13 +257,13 @@ int main(void)
     assert(woodland_window_switcher_begin(&server, true));
     expect_status(&server, "\"active\":true", "\"count\":3", "\"index\":1");
     /* 前提：最小化之后它自己确实不再是 focusable，但仍然是合法目标 */
-    vb.minimized = true;
+    vb.presentation.minimized = true;
     assert(!woodland_view_focusable(&vb));
     assert(woodland_view_restorable(&vb));
     wl_signal_emit_mutable(&server.view_changed, &vb);
     expect_status(&server, "\"active\":true", "\"count\":3", "\"index\":1");
     /* 恢复：同一行走回普通外观，行数还是 3 */
-    vb.minimized = false;
+    vb.presentation.minimized = false;
     wl_signal_emit_mutable(&server.view_changed, &vb);
     expect_status(&server, "\"active\":true", "\"count\":3", "\"index\":1");
 
@@ -274,13 +274,13 @@ int main(void)
      * "恢复真的发生了"：假视图没有 surface，聚焦本身在这一层观测不到，
      * 端到端由 tests/smoke/switcher_probe.c 用真按键 + get_focus 验。
      */
-    vb.minimized = true;
+    vb.presentation.minimized = true;
     wl_signal_emit_mutable(&server.view_changed, &vb);
     expect_status(&server, "\"active\":true", "\"count\":3", "\"index\":1");
     assert(woodland_window_switcher_handle_key(&server, XKB_KEY_Alt_L,
                                                WL_KEYBOARD_KEY_STATE_RELEASED, 0));
     assert(!woodland_window_switcher_is_active(&server));
-    assert(!vb.minimized);
+    assert(!woodland_view_is_minimized(&vb));
 
     /* ---------- 7e. 全部候选都最小化：面板照开 ---------- */
     /*
@@ -289,13 +289,13 @@ int main(void)
      */
     struct woodland_view *all3[3] = {&va, &vb, &vc};
     for (int i = 0; i < 3; i++) {
-        all3[i]->minimized = true;
+        all3[i]->presentation.minimized = true;
     }
     server.focused_view = NULL;
     assert(woodland_window_switcher_begin(&server, true));
     expect_status(&server, "\"active\":true", "\"count\":3", "\"index\":0");
     for (int i = 0; i < 3; i++) {
-        all3[i]->minimized = false;
+        all3[i]->presentation.minimized = false;
     }
     woodland_window_switcher_cancel(&server);
     assert(!woodland_window_switcher_is_active(&server));
@@ -309,12 +309,12 @@ int main(void)
     server.focused_view = &va;
     assert(woodland_window_switcher_begin(&server, true));
     expect_status(&server, "\"active\":true", "\"count\":3", "\"index\":1");
-    vb.minimized = true;
+    vb.presentation.minimized = true;
     vb.workspace = &ws2;
     wl_signal_emit_mutable(&server.view_changed, &vb);
     expect_status(&server, "\"active\":true", "\"count\":2", "\"index\":1");
     /* 回到当前工作区也不会自己回来：候选集是打开那一刻拍下来的 */
-    vb.minimized = false;
+    vb.presentation.minimized = false;
     vb.workspace = &ws1;
     wlr_scene_node_reparent(&vb.scene_tree->node, ws1.tree);
     wlr_scene_node_place_above(&vb.scene_tree->node, &va.scene_tree->node);
@@ -381,13 +381,13 @@ int main(void)
         }
         long_zh[pos] = '\0';
         va.title = long_zh;
-        va.minimized = true;
+        va.presentation.minimized = true;
         server.focused_view = &vb;
         assert(woodland_window_switcher_begin(&server, true));
         assert(woodland_window_switcher_is_active(&server));
         woodland_window_switcher_cancel(&server);
         va.title = NULL;
-        va.minimized = false;
+        va.presentation.minimized = false;
     }
 
     /* ---------- 7k. 图标节点、全屏遮罩与预览窗口临时抬升（含最小化与跨工作区） ---------- */
@@ -462,18 +462,18 @@ int main(void)
         assert(vc.scene_tree->node.link.prev == &vb.scene_tree->node.link);
 
         /* 4. 最小化窗口预览时临时置可见，取消后恢复隐藏且保留最小化标志 */
-        vc.minimized = true;
+        vc.presentation.minimized = true;
         wlr_scene_node_set_enabled(&vc.scene_tree->node, false);
         assert(woodland_window_switcher_begin(&server, false));
         assert(woodland_window_switcher_preview_view(&server, NULL) == &vc);
         assert(vc.scene_tree->node.parent == preview_tree);
         assert(vc.scene_tree->node.enabled);
-        assert(vc.minimized);
+        assert(woodland_view_is_minimized(&vc));
         woodland_window_switcher_cancel(&server);
         assert(vc.scene_tree->node.parent == ws1.tree);
         assert(!vc.scene_tree->node.enabled);
-        assert(vc.minimized);
-        vc.minimized = false;
+        assert(woodland_view_is_minimized(&vc));
+        vc.presentation.minimized = false;
         wlr_scene_node_set_enabled(&vc.scene_tree->node, true);
 
         /* 5. 预览期间窗口被移到 ws2 并发 view_changed：应归还到 ws2.tree 并切换预览对象 */

@@ -394,12 +394,12 @@ void woodland_ssd_get_margins(struct woodland_view *view, struct woodland_ssd_ma
     }
     /* CSD（客户端自绘）与 fullscreen 以及配置关闭都没有服务端装饰占用空间 */
     if ((view->server && view->server->config && !view->server->config->ssd.enabled) ||
-        view->deco_csd || view->fullscreen) {
+        view->deco_csd || woodland_view_is_fullscreen(view)) {
         return;
     }
     int th = ssd_titlebar_height(view);
     int b = ssd_border_width(view);
-    if (view->maximized) {
+    if (woodland_view_is_maximized(view)) {
         /* 最大化隐藏边框、保留标题栏（见 ssd_apply_state） */
         margins->top = th;
         return;
@@ -860,13 +860,13 @@ void woodland_ssd_destroy(struct woodland_view *view)
 static void ssd_apply_state(struct woodland_ssd *ssd)
 {
     struct woodland_view *view = ssd->view;
-    if (view->fullscreen) {
+    if (woodland_view_is_fullscreen(view)) {
         wlr_scene_node_set_enabled(&ssd->tree->node, false);
         return;
     }
     wlr_scene_node_set_enabled(&ssd->tree->node, true);
 
-    bool maximized = view->maximized;
+    bool maximized = woodland_view_is_maximized(view);
 #if WOODLAND_HAVE_EFFECTS
     wlr_scene_node_set_enabled(&ssd->frame->node, !maximized);
 #else
@@ -915,7 +915,7 @@ void woodland_ssd_update(struct woodland_view *view)
     ssd_update_icon(ssd);
 
     /* 最大化状态切换或缩放变化时更新按钮图标 */
-    bool max = view->maximized;
+    bool max = woodland_view_is_maximized(view);
     bool max_changed = (ssd->maximized != max);
     if (max_changed || scale_changed) {
         ssd->maximized = max;
@@ -1073,7 +1073,8 @@ static enum woodland_ssd_part ssd_hit_relative(struct woodland_ssd *ssd, double 
     }
 
     /* 最大化或全屏视图不提供边框缩放 */
-    if (ssd->view && (ssd->view->fullscreen || ssd->view->maximized)) {
+    if (ssd->view &&
+        (woodland_view_is_fullscreen(ssd->view) || woodland_view_is_maximized(ssd->view))) {
         return WOODLAND_SSD_NONE;
     }
 
@@ -1109,7 +1110,7 @@ enum woodland_ssd_part woodland_ssd_at(struct woodland_view *view, double lx, do
     if (!ssd) {
         return WOODLAND_SSD_NONE;
     }
-    if (view->fullscreen) {
+    if (woodland_view_is_fullscreen(view)) {
         return WOODLAND_SSD_NONE;
     }
     double rx = lx - view->scene_tree->node.x;
@@ -1149,7 +1150,7 @@ float woodland_ssd_get_scale(const struct woodland_view *view)
 
 bool woodland_ssd_titlebar_visible(const struct woodland_view *view)
 {
-    if (!view || view->deco_csd || view->fullscreen) {
+    if (!view || view->deco_csd || woodland_view_is_fullscreen(view)) {
         return false;
     }
     if (view->server && view->server->config && !view->server->config->ssd.enabled) {

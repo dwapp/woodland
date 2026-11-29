@@ -165,17 +165,17 @@ int main(void)
     assert(margins.top == WOODLAND_SSD_TITLEBAR_H + WOODLAND_SSD_BORDER_W);
 
     /* 最大化：无边框，只留标题栏 */
-    view.maximized = true;
+    view.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
     woodland_ssd_get_margins(&view, &margins);
     assert(margins.left == 0 && margins.right == 0 && margins.bottom == 0);
     assert(margins.top == WOODLAND_SSD_TITLEBAR_H);
-    view.maximized = false;
+    view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
 
     /* 全屏：装饰全隐，无任何外边距 */
-    view.fullscreen = true;
+    view.presentation.mode = WOODLAND_VIEW_MODE_FULLSCREEN;
     woodland_ssd_get_margins(&view, &margins);
     assert(margins.left == 0 && margins.top == 0 && margins.right == 0 && margins.bottom == 0);
-    view.fullscreen = false;
+    view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
 
     /* CSD（客户端自绘）：同样无边距，否则窗口会被挪出空档 */
     view.deco_csd = true;
@@ -235,11 +235,11 @@ int main(void)
 
     /* 最大化 + 隐藏标题栏：什么都不剩（原来是"只留标题栏"） */
     view.ssd_overrides.titlebar_hidden = true;
-    view.maximized = true;
+    view.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
     woodland_ssd_deco_changed(&view);
     woodland_ssd_get_margins(&view, &margins);
     assert(margins.left == 0 && margins.top == 0 && margins.right == 0 && margins.bottom == 0);
-    view.maximized = false;
+    view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
     view.ssd_overrides.titlebar_hidden = false;
     woodland_ssd_deco_changed(&view);
 

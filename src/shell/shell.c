@@ -80,7 +80,7 @@ void woodland_view_content_box(const struct woodland_view *view, struct wlr_box 
          * surface 拉伸到屏幕尺寸，取 surface->current 才是有效外框。 */
         struct wlr_xwayland_surface *xsurface = view->xwayland_surface;
         if (xsurface) {
-            if (view->fullscreen && xsurface->surface &&
+            if (woodland_view_is_fullscreen(view) && xsurface->surface &&
                 xsurface->surface->current.width > 0 &&
                 xsurface->surface->current.height > 0) {
                 box->width = xsurface->surface->current.width;
@@ -169,8 +169,15 @@ void woodland_view_request_size(struct woodland_view *view, int width, int heigh
         return;
     }
 #endif
-    if (view->xdg_toplevel && view->xdg_toplevel->base && view->xdg_toplevel->base->client) {
-        wlr_xdg_toplevel_set_size(view->xdg_toplevel, width, height);
+    if (view->xdg_toplevel && view->xdg_toplevel->base) {
+        int req_w = width < 0 ? 0 : width;
+        int req_h = height < 0 ? 0 : height;
+        if (view->xdg_toplevel->base->client) {
+            wlr_xdg_toplevel_set_size(view->xdg_toplevel, req_w, req_h);
+        } else {
+            view->xdg_toplevel->scheduled.width = (uint32_t)req_w;
+            view->xdg_toplevel->scheduled.height = (uint32_t)req_h;
+        }
     }
 }
 
@@ -195,8 +202,12 @@ void woodland_view_set_activated(struct woodland_view *view, bool activated)
         return;
     }
 #endif
-    if (view->xdg_toplevel) {
-        wlr_xdg_toplevel_set_activated(view->xdg_toplevel, activated);
+    if (view->xdg_toplevel && view->xdg_toplevel->base) {
+        if (view->xdg_toplevel->base->client) {
+            wlr_xdg_toplevel_set_activated(view->xdg_toplevel, activated);
+        } else {
+            view->xdg_toplevel->scheduled.activated = activated;
+        }
     }
 }
 
@@ -603,7 +614,7 @@ void woodland_popup_unconstrain(struct wlr_xdg_popup *popup)
     struct woodland_view *view = woodland_view_from_surface(root_surface);
     if (view) {
         server = view->server;
-        is_fullscreen = view->fullscreen;
+        is_fullscreen = woodland_view_is_fullscreen(view);
         if (view->scene_tree) {
             wlr_scene_node_coords(&view->scene_tree->node, &surface_lx, &surface_ly);
         }

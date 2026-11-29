@@ -637,7 +637,7 @@ static void xwl_request_configure(struct wl_listener *listener, void *data) {
     /* 最大化/全屏下由 WM 决定几何；仅当客户端请求了几何时才回发 ConfigureNotify 驳回请求。
      * 例外：全屏游戏切到较低的 RandR 模拟分辨率时允许缩到 <= 输出尺寸，好让
      * Xwayland 通过 wp_viewport 把它拉伸铺满屏幕。 */
-    if (view->maximized || view->fullscreen) {
+    if (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL) {
         if (event->mask & (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
                            XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT)) {
             int x = view->scene_tree ? view->scene_tree->node.x : 0;
@@ -659,7 +659,7 @@ static void xwl_request_configure(struct wl_listener *listener, void *data) {
 
             uint16_t cfg_w = view->xwayland_surface->width;
             uint16_t cfg_h = view->xwayland_surface->height;
-            if (view->fullscreen &&
+            if (woodland_view_is_fullscreen(view) &&
                 (event->mask & (XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT))) {
                 int req_w = (event->mask & XCB_CONFIG_WINDOW_WIDTH)
                                 ? event->width
@@ -782,7 +782,7 @@ static void xwl_request_minimize(struct wl_listener *listener, void *data) {
 static void xwl_request_activate(struct wl_listener *listener, void *data) {
     struct woodland_view *view = wl_container_of(listener, view,
                                                  request_activate);
-    if (view->minimized) {
+    if (woodland_view_is_minimized(view)) {
         woodland_view_set_minimized(view, false);
     }
     woodland_focus_view(view, true);

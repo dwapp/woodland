@@ -1513,7 +1513,7 @@ void woodland_multitask_view_close(struct woodland_server *server, bool activate
             if (target_view->workspace && target_view->workspace != server->active_workspace) {
                 woodland_workspace_switch_focus(server, target_view->workspace, false);
             }
-            if (target_view->minimized) {
+            if (woodland_view_is_minimized(target_view)) {
                 woodland_view_set_minimized(target_view, false);
             }
             woodland_focus_view(target_view, true);

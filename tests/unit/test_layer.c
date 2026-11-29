@@ -85,7 +85,7 @@ int main(void) {
     fs_view.server = &server;
     fs_view.xdg_toplevel = &fs_toplevel;
     fs_view.mapped = true;
-    fs_view.fullscreen = true;
+    fs_view.presentation.mode = WOODLAND_VIEW_MODE_FULLSCREEN;
     fs_view.scene_tree = wlr_scene_tree_create(&server.scene->tree);
     wl_list_insert(&server.views, &fs_view.link);
 
@@ -94,12 +94,12 @@ int main(void) {
     assert(wo->layer_tree[top]->node.enabled == false);
 
     /* 窗口退出全屏：TOP layer 应恢复可见 */
-    fs_view.fullscreen = false;
+    fs_view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
     woodland_layer_update_top_layer_visibility(&server);
     assert(wo->layer_tree[top]->node.enabled == true);
 
     /* 窗口重新全屏，但上面有另一个可见普通窗口遮挡：TOP layer 应恢复可见 */
-    fs_view.fullscreen = true;
+    fs_view.presentation.mode = WOODLAND_VIEW_MODE_FULLSCREEN;
     struct wlr_xdg_surface top_base = {0};
     top_base.geometry = (struct wlr_box){.width = 400, .height = 300};
     struct wlr_xdg_toplevel top_toplevel = {.base = &top_base};
@@ -107,7 +107,7 @@ int main(void) {
     top_view.server = &server;
     top_view.xdg_toplevel = &top_toplevel;
     top_view.mapped = true;
-    top_view.fullscreen = false;
+    top_view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
     top_view.scene_tree = wlr_scene_tree_create(&server.scene->tree);
     /* 插入到表头（即 Z 序在全屏窗口上方） */
     wl_list_insert(&server.views, &top_view.link);
