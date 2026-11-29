@@ -1218,24 +1218,6 @@ static void mv_build_cards(struct woodland_multitask_view *mv, struct woodland_v
         }
         wlr_scene_node_set_position(&card->tree->node, card->box.x, card->box.y);
 
-#if WOODLAND_HAVE_EFFECTS
-        if (woodland_effect_server_enabled(mv->server)) {
-            float shadow_color[4] = {0.0f, 0.0f, 0.0f, 0.35f};
-            struct clipped_region clip = {
-                .area = {0, 0, card->box.width, card->box.height},
-                .corners = {(int)MV_CARD_RADIUS, (int)MV_CARD_RADIUS,
-                            (int)MV_CARD_RADIUS, (int)MV_CARD_RADIUS},
-            };
-            card->shadow = wlr_scene_shadow_create(card->tree, card->box.width + 20,
-                                                   card->box.height + 20, (int)MV_CARD_RADIUS,
-                                                   10.0f, shadow_color);
-            if (card->shadow) {
-                wlr_scene_node_set_position(&card->shadow->node, -10, -6);
-                wlr_scene_shadow_set_clipped_region(card->shadow, clip);
-            }
-        }
-#endif
-
         struct wlr_box fitted = {0};
         struct wlr_buffer *thumb_buf =
             mv_render_view_thumbnail(mv, card->view, &card->thumb_box, &fitted);

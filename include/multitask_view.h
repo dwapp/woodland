@@ -19,9 +19,6 @@ struct woodland_json;
 struct wlr_scene_tree;
 struct wlr_scene_rect;
 struct wlr_scene_buffer;
-#if WOODLAND_HAVE_EFFECTS
-struct wlr_scene_shadow;
-#endif
 
 #define WOODLAND_MULTITASK_MAX_WORKSPACES 12
 #define WOODLAND_MULTITASK_MAX_CARDS 64
@@ -43,9 +40,6 @@ struct multitask_card_item {
     struct wlr_scene_buffer *frame_buffer;
     struct wlr_scene_buffer *thumb_buffer;
     struct wlr_scene_buffer *icon_buffer;
-#if WOODLAND_HAVE_EFFECTS
-    struct wlr_scene_shadow *shadow;
-#endif
     struct wl_list surface_watches; /* struct mv_card_surface_watch.link */
     bool dirty;
 };
