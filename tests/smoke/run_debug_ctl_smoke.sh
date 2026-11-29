@@ -152,6 +152,21 @@ w pointer_button right click | jq -e '.ok == true' >/dev/null || smoke_fail "rig
 w key 1 tap | jq -e '.ok == true' >/dev/null || smoke_fail "Esc menu failed"
 "$WCTL" -s "$SOCK" -t 2000 wait window_menu active=0 >/dev/null || smoke_fail "Esc did not close window_menu"
 
+# 3b) 双击标题栏最大化 + 再次双击还原 + 第三次单击不触发
+w pointer_button left click | jq -e '.ok == true' >/dev/null || smoke_fail "1st titlebar click failed"
+w pointer_button left click | jq -e '.ok == true' >/dev/null || smoke_fail "2nd titlebar click failed"
+w get_tree | jq -e ".views[] | select(.id == $ID) | .maximized == true" >/dev/null \
+    || smoke_fail "double click titlebar did not maximize"
+w pointer_move 60 10 | jq -e '.ok == true' >/dev/null || smoke_fail "pointer_move to maximized titlebar failed"
+w pointer_button left click | jq -e '.ok == true' >/dev/null || smoke_fail "1st maximized titlebar click failed"
+w pointer_button left click | jq -e '.ok == true' >/dev/null || smoke_fail "2nd maximized titlebar click failed"
+w get_tree | jq -e ".views[] | select(.id == $ID) | .maximized == false" >/dev/null \
+    || smoke_fail "double click titlebar did not restore"
+w pointer_move 280 160 | jq -e '.ok == true' >/dev/null || smoke_fail "pointer_move back to titlebar failed"
+w pointer_button left click | jq -e '.ok == true' >/dev/null || smoke_fail "3rd titlebar click failed"
+w get_tree | jq -e ".views[] | select(.id == $ID) | .maximized == false" >/dev/null \
+    || smoke_fail "3rd single click should not maximize"
+
 # 4) 拖标题栏贴左边显示 snap_preview 并左半屏贴边
 w pointer_move 260 160 | jq -e '.ok == true' >/dev/null || smoke_fail "pointer_move to titlebar failed"
 w pointer_button left press | jq -e '.ok == true' >/dev/null || smoke_fail "left press failed"

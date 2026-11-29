@@ -21,6 +21,7 @@
 #include <wlr/types/wlr_pointer_constraints_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <linux/input-event-codes.h>
+#include <math.h>
 #include "cursor.h"
 #include "dnd.h"
 #include "focus.h"
@@ -35,6 +36,9 @@
 #include "window_menu.h"
 #include "window_switcher.h"
 #include "woodland.h"
+
+#define WOODLAND_DOUBLE_CLICK_TIME_MS 500
+#define WOODLAND_DOUBLE_CLICK_DIST 8
 
 /* ==================== SSD 按钮 hover / pressed ==================== */
 
@@ -467,6 +471,11 @@ void woodland_cursor_handle_button(struct woodland_server *server, uint32_t time
     } else {
         /* 新的按下：先清掉上一次遗留的按下态 */
         ssd_clear_pressed(server);
+        struct woodland_view *prev_click_view = server->titlebar_click_view;
+        uint32_t prev_click_time = server->titlebar_click_time;
+        double prev_click_x = server->titlebar_click_x;
+        double prev_click_y = server->titlebar_click_y;
+        server->titlebar_click_view = NULL;
         if (server->interactive_click_to_finish &&
             (server->cursor_mode == WOODLAND_CURSOR_MOVE ||
              server->cursor_mode == WOODLAND_CURSOR_RESIZE)) {
@@ -528,6 +537,24 @@ void woodland_cursor_handle_button(struct woodland_server *server, uint32_t time
                         woodland_window_menu_show(ssd_view, server->cursor->x, server->cursor->y);
                         return;
                     }
+                }
+                if (button == BTN_LEFT) {
+                    double dx = server->cursor->x - prev_click_x;
+                    double dy = server->cursor->y - prev_click_y;
+                    if (prev_click_view == ssd_view &&
+                        (uint32_t)(time_msec - prev_click_time) <=
+                            WOODLAND_DOUBLE_CLICK_TIME_MS &&
+                        fabs(dx) <= WOODLAND_DOUBLE_CLICK_DIST &&
+                        fabs(dy) <= WOODLAND_DOUBLE_CLICK_DIST) {
+                        server->grab_context.active = false;
+                        server->grab_context.view = NULL;
+                        woodland_view_set_maximized(ssd_view, !ssd_view->maximized);
+                        return;
+                    }
+                    server->titlebar_click_view = ssd_view;
+                    server->titlebar_click_time = time_msec;
+                    server->titlebar_click_x = server->cursor->x;
+                    server->titlebar_click_y = server->cursor->y;
                 }
                 woodland_view_begin_interactive(ssd_view, WOODLAND_CURSOR_MOVE, 0);
                 break;
