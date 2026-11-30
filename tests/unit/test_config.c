@@ -658,6 +658,17 @@ static void test_appearance_persist_edge_cases(void)
     assert(!cfg->appearance.opacity_set);
     woodland_config_destroy(cfg);
 
+    /* 3. 空文件：不是损坏，静默用默认值（不报 malformed） */
+    appearance_test_write_raw(config_home, "");
+    cfg = woodland_config_create_default();
+    assert(cfg != NULL);
+    woodland_config_appearance_overlay(cfg);
+    assert(cfg->cursor.size == 24);
+    assert(cfg->ssd.titlebar_height == 32);
+    assert(!cfg->appearance.accent_set);
+    assert(!cfg->appearance.opacity_set);
+    woodland_config_destroy(cfg);
+
     appearance_test_cleanup(dir, old_home);
 }
 

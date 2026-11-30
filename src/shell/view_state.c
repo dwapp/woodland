@@ -388,12 +388,13 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
         } else {
             target_box.x = view->scene_tree ? view->scene_tree->node.x : 0;
             target_box.y = view->scene_tree ? view->scene_tree->node.y : 0;
-            if (view->type == WOODLAND_VIEW_XWAYLAND) {
-                struct wlr_box content;
-                woodland_view_content_box(view, &content);
-                target_box.width = content.width > 0 ? content.width : 640;
-                target_box.height = content.height > 0 ? content.height : 480;
-            }
+            /* X11 的 surface 即窗口本身；XDG 走这里是防御路径（正常应先
+             * save restore_geometry）。两者都用 content_box 兜底，避免把
+             * 0 尺寸 configure 发给客户端。 */
+            struct wlr_box content;
+            woodland_view_content_box(view, &content);
+            target_box.width = content.width > 0 ? content.width : 640;
+            target_box.height = content.height > 0 ? content.height : 480;
         }
     } else if (mode == WOODLAND_VIEW_MODE_MAXIMIZED) {
         struct woodland_output *wo = output_for_wlr_output(server, output);

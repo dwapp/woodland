@@ -523,7 +523,11 @@ static struct woodland_proto_appearance *appearance_from_manager(struct wl_resou
 
 /* set_* 成功后把外观落盘：协议写进 config 的值现在是要跨重启的，不能再
  * 只改内存。写入口由 server 启动时挂到 hooks.config（避免 protocol_lib
- * 链接 config_lib 成环）；失败只记日志，不影响当前状态。 */
+ * 链接 config_lib 成环）；失败只记日志，不影响当前状态。
+ *
+ * 同步写盘：单次只写几十字节（fwrite + rename，无 fsync），微秒级，控制
+ * 中心启动批量回放 11 项设置的总开销可忽略。不引入 debounce 计时器——那
+ * 会带来退出丢失窗口与生命周期复杂度，收益配不上代价。 */
 static void appearance_persist(struct woodland_proto_appearance *state)
 {
     if (state->server && state->server->hooks.config &&
