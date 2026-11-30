@@ -534,7 +534,12 @@ void woodland_config_appearance_overlay(struct woodland_config *config)
     fclose(file);
     text[len] = '\0';
 
-    if (len == 0 || !ap_parse_config(text, config)) {
+    if (len == 0) {
+        /* 空文件：不是损坏，是“还没写进去过”，静默用默认值 */
+        free(text);
+        return;
+    }
+    if (!ap_parse_config(text, config)) {
         wlr_log(WLR_ERROR, "appearance config %s is malformed, keeping current values", path);
     } else {
         wlr_log(WLR_INFO, "loaded appearance config: %s", path);
