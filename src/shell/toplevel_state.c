@@ -33,6 +33,7 @@
 #include "placement.h"
 #include "selfcheck.h"
 #include "shell_internal.h"
+#include "show_desktop.h"
 #include "ssd.h"
 #include "view.h"
 #include "window_menu.h"
@@ -316,6 +317,10 @@ void woodland_view_set_minimized(struct woodland_view *view, bool minimized)
     view->presentation.minimized = minimized;
     if (view->scene_tree) {
         wlr_scene_node_set_enabled(&view->scene_tree->node, !minimized);
+    }
+    /* 单独恢复某个"被显示桌面藏起来"的窗口：清归属标记，全还原完就收模式 */
+    if (!minimized) {
+        woodland_show_desktop_note_restored(view);
     }
     if (minimized && was_focused) {
         /* 最小化掉焦点视图：交给焦点回退（挑同工作区下一个窗口），

@@ -18,7 +18,8 @@
  *                 destroy 取消、activated 事件。
  *   真接线：      action 0（notify）、1..14（工作区切换）、15..21（窗口
  *                 最大化/还原/最小化/移动/缩放/关闭/窗口菜单）、22..23（窗口移到
- *                 相邻工作区）、32..39（贴边平铺）。键盘事件由 seat 转发
+ *                 相邻工作区）、24（显示桌面）、25..27（多任务视图）、
+ *                 32..39（贴边平铺）。键盘事件由 seat 转发
  *                 到 woodland_protocol_shortcuts_key() 后匹配 QKeySequence
  *                 PortableText。
  *   仅登记不触发：swipe / hold 绑定能注册、能查重、能 unbind，也能在 wctl
@@ -26,9 +27,9 @@
  *                 对应 action。协议允许「不支持的手势」存在吗？不允许——
  *                 所以每次注册都会在 trace 里明写 gesture_unwired，不假装
  *                 绑定生效。
- *   置空但可观测：24..31、40..45（show-desktop、多任务、
- *                 任务切换、缩放、FPS、锁屏、关机菜单）。没有对应 shell
- *                 状态机，不改状态、不发事件，但记 trace / 日志 / wctl。
+ *   置空但可观测：28..31、40..45（任务切换、缩放、FPS、锁屏、关机菜单）。
+ *                 没有对应 shell 状态机，不改状态、不发事件，但记
+ *                 trace / 日志 / wctl。
  *
  * 部分实现（明确写出来，别当成安全边界）：
  *   - 协议要求 privileged client。woodland 是单用户 session 合成器（用户
@@ -71,6 +72,7 @@
 #include "protocol.h"
 #include "protocol_internal.h"
 #include "scene.h"
+#include "show_desktop.h"
 #include "ssd.h"
 #include "trace.h"
 #include "util/json.h"
@@ -106,8 +108,9 @@ static const char *const outcome_names[] = {
     "none", "bound", "upsert", "unbound", "name_conflict", "duplicate_binding",
     "invalid_argument", "internal_error", "activated", "no_owner", "switched",
     "no_workspace", "no_view", "view_action", "tiled", "moved_workspace",
-    "multitask", "unsupported", "invalid", "gesture_unwired", "captured", "busy",
-    "not_active", "aborted", "interrupted", "not_acquired", "occupied",
+    "multitask", "show_desktop", "unsupported", "invalid", "gesture_unwired",
+    "captured", "busy", "not_active", "aborted", "interrupted", "not_acquired",
+    "occupied",
 };
 
 enum shortcut_outcome {
@@ -128,6 +131,7 @@ enum shortcut_outcome {
     OUTCOME_TILED,
     OUTCOME_MOVED_WORKSPACE,
     OUTCOME_MULTITASK,
+    OUTCOME_SHOW_DESKTOP,
     OUTCOME_UNSUPPORTED,
     OUTCOME_INVALID,
     OUTCOME_GESTURE_UNWIRED,
@@ -454,6 +458,9 @@ woodland_shortcut_action_classify(uint32_t action)
         action <= TREELAND_SHORTCUT_MANAGER_V3_ACTION_TOGGLE_MULTITASK_VIEW) {
         return WOODLAND_SC_ACTION_MULTITASK;
     }
+    if (action == TREELAND_SHORTCUT_MANAGER_V3_ACTION_SHOW_DESKTOP) {
+        return WOODLAND_SC_ACTION_SHOW_DESKTOP;
+    }
     if (action >= TREELAND_SHORTCUT_MANAGER_V3_ACTION_TILE_LEFT &&
         action <= TREELAND_SHORTCUT_MANAGER_V3_ACTION_TILE_BOTTOM_RIGHT) {
         return WOODLAND_SC_ACTION_TILE;
@@ -770,6 +777,15 @@ static enum shortcut_outcome shortcut_run_action(struct woodland_proto_shortcut 
             woodland_multitask_view_toggle(server);
         }
         outcome = OUTCOME_MULTITASK;
+        break;
+    }
+    case WOODLAND_SC_ACTION_SHOW_DESKTOP: {
+        if (woodland_show_desktop_toggle(server)) {
+            outcome = OUTCOME_SHOW_DESKTOP;
+        } else {
+            /* 没有可藏/可还原的窗口：如实报"没有目标"，不假装生效 */
+            outcome = OUTCOME_NO_VIEW;
+        }
         break;
     }
     case WOODLAND_SC_ACTION_TILE: {

@@ -10,10 +10,12 @@
  *           -> woodland_workspace_switch()。woodland 只有 10 个工作区，
  *           动作 11/12 找不到目标，按"不能执行"忽略。前后切换在边界上
  *           也不绕回：没有上一个/下一个就是不能执行。
- *   置空：  15..30（show_desktop、多任务、缩放、FPS、锁屏、关机菜单的
- *           各个默认焦点变体、用户切换）。woodland 没有这些 shell 状态机，
- *           先只记 trace / 日志 / wctl，不改任何状态，也不发事件——协议
- *           本来就不允许对这些请求回事件。
+ *           show_desktop(15) -> woodland_show_desktop_toggle()；
+ *           16..18 -> 多任务视图的 open / close / toggle。
+ *   置空：  19..30（缩放、FPS、锁屏、关机菜单的各个默认焦点变体、
+ *           用户切换）。woodland 没有这些 shell 状态机，先只记 trace /
+ *           日志 / wctl，不改任何状态，也不发事件——协议本来就不允许
+ *           对这些请求回事件。
  *   忽略：  枚举外的值（0、>30），静默忽略，但 wctl 里看得到。
  *
  * 权限：协议要求"必须拒绝非特权客户端的 bind"。woodland 是单用户 session
@@ -37,6 +39,7 @@
 #include "multitask_view.h"
 #include "protocol.h"
 #include "protocol_internal.h"
+#include "show_desktop.h"
 #include "trace.h"
 #include "workspace.h"
 #include "woodland.h"
@@ -49,7 +52,8 @@
 /* 值域用生成头里的常量钉住：上游不升版本号改枚举时，这里会跟着编译失败 */
 #define ACTION_MIN TREELAND_COMPOSITOR_ACTION_V1_ACTION_WORKSPACE_1
 #define ACTION_WORKSPACE_MAX TREELAND_COMPOSITOR_ACTION_V1_ACTION_WORKSPACE_12
-#define ACTION_UNSUPPORTED_MIN TREELAND_COMPOSITOR_ACTION_V1_ACTION_SHOW_DESKTOP
+/* 19 起才是纯置空段：15 显示桌面、16..18 多任务都已真接状态机 */
+#define ACTION_UNSUPPORTED_MIN TREELAND_COMPOSITOR_ACTION_V1_ACTION_ZOOM_IN
 #define ACTION_MAX TREELAND_COMPOSITOR_ACTION_V1_ACTION_SHUTDOWN_MENU_LOG_OUT
 
 enum action_outcome {
@@ -57,6 +61,8 @@ enum action_outcome {
     OUTCOME_SWITCHED,
     OUTCOME_NO_WORKSPACE,
     OUTCOME_MULTITASK,
+    OUTCOME_SHOW_DESKTOP,
+    OUTCOME_NO_VIEW,
     OUTCOME_UNSUPPORTED,
     OUTCOME_INVALID,
 };
@@ -67,6 +73,8 @@ static const char *const outcome_names[] = {
     [OUTCOME_SWITCHED] = "switched",
     [OUTCOME_NO_WORKSPACE] = "no_workspace",
     [OUTCOME_MULTITASK] = "multitask",
+    [OUTCOME_SHOW_DESKTOP] = "show_desktop",
+    [OUTCOME_NO_VIEW] = "no_view",
     [OUTCOME_UNSUPPORTED] = "unsupported",
     [OUTCOME_INVALID] = "invalid",
 };
@@ -126,6 +134,9 @@ woodland_protocol_action_classify(uint32_t action)
     if (action >= TREELAND_COMPOSITOR_ACTION_V1_ACTION_OPEN_MULTITASK_VIEW &&
         action <= TREELAND_COMPOSITOR_ACTION_V1_ACTION_TOGGLE_MULTITASK_VIEW) {
         return WOODLAND_PROTO_ACTION_MULTITASK;
+    }
+    if (action == TREELAND_COMPOSITOR_ACTION_V1_ACTION_SHOW_DESKTOP) {
+        return WOODLAND_PROTO_ACTION_SHOW_DESKTOP;
     }
     if (action >= ACTION_UNSUPPORTED_MIN && action <= ACTION_MAX) {
         return WOODLAND_PROTO_ACTION_UNSUPPORTED;
@@ -279,6 +290,20 @@ static void action_handle_trigger(struct wl_client *client, struct wl_resource *
             snprintf(detail, sizeof(detail), "toggle_multitask_view");
         }
         outcome = OUTCOME_MULTITASK;
+        break;
+    }
+    case WOODLAND_PROTO_ACTION_SHOW_DESKTOP: {
+        bool was_active = woodland_show_desktop_is_active(server);
+        if (woodland_show_desktop_toggle(server)) {
+            outcome = OUTCOME_SHOW_DESKTOP;
+            snprintf(detail, sizeof(detail), "show_desktop -> %s",
+                     was_active ? "restored" : "hidden");
+        } else {
+            /* 没有可藏/可还原的窗口：协议不允许假定生效，如实说没做 */
+            outcome = OUTCOME_NO_VIEW;
+            snprintf(detail, sizeof(detail), "show_desktop: nothing to %s",
+                     was_active ? "restore" : "hide");
+        }
         break;
     }
     case WOODLAND_PROTO_ACTION_UNSUPPORTED: {

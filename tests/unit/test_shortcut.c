@@ -182,7 +182,7 @@ static void test_classify(void)
     assert(woodland_shortcut_action_classify(23) ==
            WOODLAND_SC_ACTION_MOVE_WORKSPACE);
     assert(woodland_shortcut_action_classify(24) ==
-           WOODLAND_SC_ACTION_UNSUPPORTED);
+           WOODLAND_SC_ACTION_SHOW_DESKTOP);
     for (uint32_t value = 25; value <= 27; value++) {
         assert(woodland_shortcut_action_classify(value) ==
                WOODLAND_SC_ACTION_MULTITASK);

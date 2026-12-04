@@ -10,6 +10,7 @@
 - `src/shell/interactive.c`：交互式移动与缩放状态机。
 - `src/shell/snap_preview.c`：半屏与四角贴边预览矩形、防抖定时器与吸附应用。
 - `src/shell/window_switcher.c`：Alt+Tab 快速切换器（候选列表、z 序遍历、面板渲染与状态机）。
+- `src/shell/show_desktop.c`：显示桌面（当前工作区普通窗口临时最小化、按记录还原、焦点交回）。
 - `src/shell/window_menu.c`：窗口标题栏右键上下文菜单。
 
 ## 2. 关键硬约束
@@ -22,9 +23,12 @@
    - 切换器遍历所有工作区可用窗口，**最小化窗口不剔除**（以 `(已最小化)` 标记展示），确认切换时执行恢复并聚焦。
 4. **跨层信号发射规范**：
    - 发射 `view_mapped`、`view_unmapped`、`view_changed` 信号时必须调用 `woodland_signal_emit()` 辅助函数，防止空指针崩溃。
+5. **显示桌面只借用最小化状态**：
+   - 逐窗口归属记在 `view->show_desktop_hidden`，**不要**另开一套"不可见"标志去动 scene 节点，否则任务栏、切换器与 `self_check` 的不变量会分裂成两份真相。凡把窗口从最小化恢复的地方都必须经过 `woodland_view_set_minimized()`——那里负责清标记并在全部还原后收模式。
 
 ## 3. 相关文档
 
 - 架构设计：[docs/xdg-shell-workspaces.md](../../docs/xdg-shell-workspaces.md)
 - 切换器设计：[docs/window-switcher.md](../../docs/window-switcher.md)
+- 显示桌面：[docs/show-desktop.md](../../docs/show-desktop.md)
 - 陷阱参考：[docs/pitfalls/protocol-implementations.md](../../docs/pitfalls/protocol-implementations.md)（贴边预览与切换器探针细节）

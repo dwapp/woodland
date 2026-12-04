@@ -605,6 +605,19 @@ if get_option('test').enabled()
              suite: ['smoke', 'needs-gpu'],
              is_parallel: false,
              timeout: 60)
+
+        # 显示桌面：真实客户端窗口的隐藏/按记录还原/焦点回归，以及新窗口与
+        # 切工作区的自动退出；wctl 与 treeland-compositor-action(15) 都走一遍。
+        test('smoke-show-desktop',
+             find_program('sh'),
+             args: [meson.current_source_dir() / 'smoke' / 'run_show_desktop_smoke.sh',
+                    woodland_bin.full_path(),
+                    simple_ssd_bin.full_path(),
+                    action_probe.full_path(),
+                    wctl_bin.full_path()],
+             suite: ['smoke'],
+             is_parallel: false,
+             timeout: 90)
       endif
 
       # Alt+Tab 切换器：探针开三个窗口 + 一块虚拟键盘，发 Alt↓ Tab↓ Tab↑ Alt↑，

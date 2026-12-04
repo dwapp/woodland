@@ -14,6 +14,7 @@
 | [drm-lease.md](drm-lease.md) | DRM 租借协议（wp_drm_lease_device_v1）：VR/XR 头显独占访问、non-desktop 设备识别与隔离策略 |
 | [shortcut-client.md](shortcut-client.md) | 全局快捷键客户端（woodland-shortcutd）：非 DDE 会话的自动启动判定、TOML 配置、内置默认键位、命令启动与生命周期 |
 | [window-switcher.md](window-switcher.md) | Alt+Tab 窗口切换器：候选快照与 z 序、begin/step/finish 状态机、切换期间的键盘归属、Cairo 面板渲染与验证方式 |
+| [show-desktop.md](show-desktop.md) | 显示桌面：复用最小化状态的取舍、候选窗口判据、按记录还原与焦点回归、自动退出条件、协议与 wctl 入口 |
 
 ## 踩坑与陷阱专栏（Pitfalls）
 
