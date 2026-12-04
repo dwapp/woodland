@@ -104,7 +104,6 @@ static void init_view_dde_shell_state(struct woodland_view *view,
         return;
     }
     view->dde_shell.active = true;
-    view->dde_shell.role = (uint32_t)surface->role;
     view->dde_shell.has_position_hint = surface->has_position_hint;
     view->dde_shell.position_x = surface->position_x;
     view->dde_shell.position_y = surface->position_y;
@@ -116,11 +115,7 @@ static void init_view_dde_shell_state(struct woodland_view *view,
     view->dde_shell.role_notify = handle_view_role_notify;
     view->dde_shell.user_data = surface;
 
-    if (surface->role == WOODLAND_DDE_SHELL_ROLE_ALWAYS_ON_TOP) {
-        view->always_on_top = true;
-    } else {
-        view->always_on_top = false;
-    }
+    woodland_view_sync_dde_role(view, surface->role);
 }
 
 static void dde_shell_init_view(struct woodland_view *view)
@@ -177,13 +172,7 @@ static void shell_surface_handle_set_role(struct wl_client *client,
 
     struct woodland_view *view = woodland_view_from_surface(surface->wlr_surface);
     if (view) {
-        view->dde_shell.role = role;
-        if (role == WOODLAND_DDE_SHELL_ROLE_ALWAYS_ON_TOP) {
-            view->always_on_top = true;
-        } else {
-            view->always_on_top = false;
-        }
-        woodland_view_restack(view);
+        woodland_view_sync_dde_role(view, (enum woodland_dde_shell_role)role);
     }
     woodland_trace_add("dde_shell", view ? view->id : 0, "set_role=%u", role);
 }

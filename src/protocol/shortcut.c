@@ -622,13 +622,11 @@ static void shortcut_move_view_to_workspace(struct woodland_server *server,
                                              struct woodland_view *view,
                                              struct woodland_workspace *target)
 {
+    (void)server;
     if (!view || !target || view->workspace == target) {
         return;
     }
-    /* 先把 scene tree 挪到目标工作区的树下面，再切工作区（会 disable 旧树） */
-    woodland_workspace_move_view(view, target);
-    woodland_workspace_switch_focus(server, target, false);
-    woodland_focus_view(view, true);
+    woodland_view_move_to_workspace(view, target, true);
 }
 
 static uint32_t shortcut_tile_edges(uint32_t action)

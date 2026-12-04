@@ -24,6 +24,7 @@
 
 #include "output.h"
 #include "placement.h"
+#include "selfcheck.h"
 #include "shell_internal.h"
 #include "ssd.h"
 #include "trace.h"
@@ -942,21 +943,28 @@ void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct
 
 void woodland_view_set_tiled(struct woodland_view *view, uint32_t edges)
 {
+    if (!view) {
+        return;
+    }
 #if WOODLAND_HAVE_XWAYLAND
     if (view->type == WOODLAND_VIEW_XWAYLAND) {
         /* EWMH 没有 tiled 语义，X11 端只靠几何表达 */
         return;
     }
 #endif
-    if (view->xdg_toplevel && view->xdg_toplevel->base && view->xdg_toplevel->base->client) {
-        wlr_xdg_toplevel_set_tiled(view->xdg_toplevel, edges);
+    if (view->xdg_toplevel && view->xdg_toplevel->base) {
+        if (view->xdg_toplevel->base->client && view->xdg_toplevel->base->initialized) {
+            wlr_xdg_toplevel_set_tiled(view->xdg_toplevel, edges);
+        } else {
+            view->xdg_toplevel->scheduled.tiled = edges;
+        }
     }
 }
 
 bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
                                   struct woodland_output *output)
 {
-    if (!view || !view->mapped || edges == 0) {
+    if (!view || !view->mapped || view->destroying || edges == 0) {
         return false;
     }
     if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
@@ -974,10 +982,9 @@ bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
         return false;
     }
 
-    /* 只有上边贴住 = 最大化：走状态机，客户端也能收到 maximized */
+    /* 只有上边贴住 = 最大化：由 mode 单独表达，不再叠加 snapped_edges */
     if (edges == WLR_EDGE_TOP) {
         woodland_view_set_mode(view, WOODLAND_VIEW_MODE_MAXIMIZED, output->wlr_output);
-        view->snapped_edges = WLR_EDGE_TOP;
         woodland_trace_add("snap", view->id, "apply output=%s edges=top (maximize)",
                            output->wlr_output ? output->wlr_output->name : "-");
         return true;
@@ -987,12 +994,15 @@ bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
     if (!woodland_snap_tile_box(&area, edges, &tile)) {
         return false;
     }
-    /* 记住贴边前的外框，下次拖动时据此恢复尺寸 */
-    woodland_view_outer_box(view, &view->snap_saved_geometry);
+    /* 仅从非贴边进入贴边时保存原始外框；连续在左右贴边之间切换不覆盖原始浮动几何 */
+    if (view->snapped_edges == 0) {
+        woodland_view_outer_box(view, &view->snap_saved_geometry);
+    }
     view->snapped_edges = edges;
     woodland_view_set_tiled(view, edges);
     woodland_view_apply_outer_geometry(view, &tile);
     woodland_view_sync_visuals(view);
+    woodland_selfcheck_schedule(view->server, "snap");
     woodland_trace_add("snap", view->id, "apply output=%s edges=%u tile=%dx%d at %d,%d",
                        output->wlr_output ? output->wlr_output->name : "-",
                        edges, tile.width, tile.height, tile.x, tile.y);

@@ -27,7 +27,6 @@
 #include "multitask_view.h"
 #include "selfcheck.h"
 #include "session_lock.h"
-#include "ssd.h"
 #include "trace.h"
 #include "view.h"
 #include "woodland.h"
@@ -77,7 +76,7 @@ enum woodland_view_wants_focus woodland_view_wants_focus(const struct woodland_v
  */
 static bool view_focusable_ex(const struct woodland_view *view, bool ignore_minimized)
 {
-    if (!view || !view->server) {
+    if (!view || !view->server || view->destroying) {
         return false;
     }
     if (view->dde_shell.active && !view->dde_shell.accept_keyboard_focus) {
@@ -170,23 +169,13 @@ static struct woodland_view *focus_recorded(struct woodland_server *server)
     return view;
 }
 
-static void ft_set_activated(struct woodland_view *view, bool activated)
-{
-    if (view->toplevel_handle) {
-        wlr_foreign_toplevel_handle_v1_set_activated(view->toplevel_handle, activated);
-    }
-}
-
 /*
- * 让一个视图进入"激活"外观：客户端 activated 状态 + SSD 激活色 +
- * foreign-toplevel 状态。三处必须一起改，否则会出现"标题栏是灰的但
- * 键盘输入在那"的错位。
+ * 让一个视图进入"激活"外观：由 view_state.c 的 woodland_view_set_activated()
+ * 统一向客户端、SSD 激活色、foreign-toplevel 句柄与 view_changed 投影。
  */
 static void view_set_focused_look(struct woodland_view *view, bool focused)
 {
     woodland_view_set_activated(view, focused);
-    woodland_ssd_set_active(view, focused);
-    ft_set_activated(view, focused);
 }
 
 /* ==================== 模态对话框 ==================== */
@@ -233,7 +222,8 @@ static struct woodland_view *focus_modal_dialog_ex(struct woodland_view *view,
     struct woodland_view *it;
     wl_list_for_each(it, &view->server->views, link)
     {
-        if (!it->mapped || (!include_minimized && woodland_view_is_minimized(it)) || !it->parent) {
+        if (it->destroying || !it->mapped ||
+            (!include_minimized && woodland_view_is_minimized(it)) || !it->parent) {
             continue;
         }
         struct woodland_view *p = it->parent;
@@ -343,7 +333,7 @@ static void view_raise_node(struct woodland_view *view)
 
 static void view_raise(struct woodland_view *view)
 {
-    if (!view || !view->server) {
+    if (!view || !view->server || !view->server->views.next) {
         return;
     }
 
@@ -402,28 +392,9 @@ void woodland_view_restack(struct woodland_view *view)
     view_raise(view);
 }
 
-void woodland_view_set_always_on_top(struct woodland_view *view, bool always_on_top)
-{
-    if (!view || view->always_on_top == always_on_top) {
-        return;
-    }
-    view->always_on_top = always_on_top;
-    if (view->dde_shell.active) {
-        uint32_t new_role = always_on_top ?
-            (uint32_t)WOODLAND_DDE_SHELL_ROLE_ALWAYS_ON_TOP : (uint32_t)WOODLAND_DDE_SHELL_ROLE_NORMAL;
-        if (view->dde_shell.role != new_role) {
-            view->dde_shell.role = new_role;
-            if (view->dde_shell.role_notify) {
-                view->dde_shell.role_notify(view, view->dde_shell.user_data);
-            }
-        }
-    }
-    woodland_view_restack(view);
-}
-
 void woodland_focus_view(struct woodland_view *view, bool raise)
 {
-    if (!view || !view->server) {
+    if (!view || !view->server || view->destroying) {
         return;
     }
     struct woodland_server *server = view->server;
@@ -466,7 +437,6 @@ void woodland_focus_view(struct woodland_view *view, bool raise)
 
     struct wlr_seat *seat = server->seat;
     struct woodland_view *prev = focus_recorded(server);
-    bool already = (prev == view) && seat && (seat->keyboard_state.focused_surface == surface);
 
     /* toplevel 拿到焦点即 layer 失焦 */
     server->focused_layer = NULL;
@@ -474,13 +444,8 @@ void woodland_focus_view(struct woodland_view *view, bool raise)
     if (prev && prev != view) {
         view_set_focused_look(prev, false);
     }
-    if (!already) {
-        view_set_focused_look(view, true);
-    } else {
-        /* 已聚焦但仍要校正外观（例如刚从 layer 焦点退回来） */
-        woodland_ssd_set_active(view, true);
-        ft_set_activated(view, true);
-    }
+    /* 由 view_state.c 统一投影（含刚从 layer 焦点退回时校正 SSD/FT 外观） */
+    view_set_focused_look(view, true);
 
     if (raise) {
         view_raise(view);
@@ -509,7 +474,7 @@ void woodland_focus_view(struct woodland_view *view, bool raise)
 
 bool woodland_focus_force_activate(struct woodland_view *view)
 {
-    if (!view || !view->server) {
+    if (!view || !view->server || view->destroying) {
         return false;
     }
     struct woodland_server *server = view->server;
@@ -529,7 +494,7 @@ bool woodland_focus_force_activate(struct woodland_view *view)
      */
     struct woodland_view *original = view;
     struct woodland_view *target = focus_modal_dialog_ex(view, true);
-    if (!target || !target->mapped || target->override_redirect) {
+    if (!target || target->destroying || !target->mapped || target->override_redirect) {
         return false;
     }
     enum woodland_view_wants_focus wants = woodland_view_wants_focus(target);
@@ -544,9 +509,8 @@ bool woodland_focus_force_activate(struct woodland_view *view)
     }
 
     if (target != original && original->workspace &&
-        target->workspace != original->workspace && target->scene_tree) {
-        target->workspace = original->workspace;
-        wlr_scene_node_reparent(&target->scene_tree->node, original->workspace->tree);
+        target->workspace != original->workspace) {
+        woodland_view_move_to_workspace(target, original->workspace, false);
     }
 
     if (woodland_view_is_minimized(original)) {

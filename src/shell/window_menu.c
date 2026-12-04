@@ -765,9 +765,7 @@ static void window_menu_execute_action(struct woodland_server *server,
         if (target && view->workspace != target) {
             woodland_trace_add("menu", view->id, "action=workspace target=%s",
                                target->name ? target->name : "");
-            woodland_workspace_move_view(view, target);
-            woodland_workspace_switch_focus(server, target, false);
-            woodland_focus_view(view, true);
+            woodland_view_move_to_workspace(view, target, true);
         }
         break;
     }
@@ -782,6 +780,9 @@ static void window_menu_execute_action(struct woodland_server *server,
                 shell_view_move_restore_position(view, workarea.x + 50, workarea.y + 50);
                 woodland_view_set_mode(view, woodland_view_mode(view), target_out->wlr_output);
             } else {
+                if (view->snapped_edges != 0) {
+                    woodland_view_clear_snap(view);
+                }
                 struct woodland_ssd_margins margins;
                 woodland_ssd_get_margins(view, &margins);
                 struct wlr_box cur;

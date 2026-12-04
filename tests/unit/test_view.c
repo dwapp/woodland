@@ -714,7 +714,7 @@ int main(void)
     server.grabbed_view = &preview_view;
     preview_view.pending_snap_edges = WLR_EDGE_TOP;
     shell_view_apply_snap(&preview_view);
-    assert(preview_view.snapped_edges == WLR_EDGE_TOP);
+    assert(preview_view.snapped_edges == 0);
     assert(woodland_view_is_maximized(&preview_view));
     assert(!server.snap_preview.edges);
     assert(server.snap_preview.tree == NULL);
@@ -736,6 +736,8 @@ int main(void)
     server.cursor->x = 625;
     woodland_cursor_process_motion(&server, 0);
     assert(!woodland_view_is_maximized(&preview_view));
+    assert(preview_view.snapped_edges == 0);
+    assert(woodland_view_is_floating(&preview_view));
     assert(server.cursor_mode == WOODLAND_CURSOR_MOVE);
     /* 模拟客户端处理 configure(400, 300) 后提交新尺寸 */
     preview_base.geometry = (struct wlr_box){.width = 400, .height = 300};

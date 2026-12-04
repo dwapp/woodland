@@ -124,9 +124,7 @@ static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, doubl
             .height = outer.height - m.top - m.bottom,
         };
     }
-    view->snapped_edges = 0;
-    view->pending_snap_edges = 0;
-    woodland_view_set_tiled(view, 0);
+    woodland_view_clear_snap(view);
 
     if (restore.width <= 0 || restore.height <= 0) {
         restore.width = 640;
@@ -249,9 +247,7 @@ void woodland_view_begin_interactive(struct woodland_view *view, enum woodland_c
                 node_y = view->scene_tree->node.y;
             }
         }
-        view->snapped_edges = 0;
-        view->pending_snap_edges = 0;
-        woodland_view_set_tiled(view, 0);
+        woodland_view_clear_snap(view);
         woodland_view_sync_visuals(view);
         struct wlr_box geo_box;
         woodland_view_content_box(view, &geo_box);

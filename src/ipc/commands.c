@@ -156,7 +156,7 @@ static const struct ipc_field_doc get_tree_fields[] = {
      "restore_focus (int: view id that had focus before hiding, 0 = none)"},
     {"views", "obj[]",
      "per view: id, kind, z, title, app_id, tag, workspace, "
-     "output, mapped, placed, mode, minimized, maximized, "
+     "output, lifecycle, mapped, placed, mode, minimized, maximized, "
      "fullscreen, override_redirect, csd, focused, "
      "activated, focusable, restorable, scene_visible, tearing, parent, "
      "foreign_toplevel{tracked,identifier,handles,icon_geometry}, "
@@ -464,6 +464,8 @@ static void append_view_details(struct woodland_server *server, struct woodland_
     const char *output = view_output_name(view);
     woodland_json_obj_str(&obj, "output", output);
 
+    woodland_json_obj_str(&obj, "lifecycle",
+                          woodland_view_lifecycle_name(woodland_view_lifecycle(view)));
     woodland_json_obj_bool(&obj, "mapped", view->mapped);
     woodland_json_obj_bool(&obj, "placed", view->placed);
     woodland_json_obj_str(&obj, "mode", woodland_view_mode_name(view->presentation.mode));

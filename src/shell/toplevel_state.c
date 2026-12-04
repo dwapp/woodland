@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * 窗口元信息与协议句柄适配：标题、app_id、tag、parent、attention，
+ * 窗口元信息与协议句柄适配：标题、app_id、tag、parent，
  * XDG / foreign-toplevel 的请求事件分发，以及句柄生命周期与输出归属同步。
  *
- * 呈现状态转换（mode/minimized）与统一投影见 view_state.c。
+ * 呈现、激活/注意、置顶与工作区状态转换及统一投影见 view_state.c。
  */
 #include "config.h"
 
@@ -31,16 +31,7 @@
 #include "window_menu.h"
 #include "woodland.h"
 
-/* ==================== 协议请求与注意标志 ==================== */
-
-void woodland_view_set_attention(struct woodland_view *view, bool attention)
-{
-    if (!view || view->attention == attention) {
-        return;
-    }
-    view->attention = attention;
-    woodland_signal_emit(&view->server->view_changed, view);
-}
+/* ==================== 协议请求分发 ==================== */
 
 static void xdg_toplevel_request_maximize(struct wl_listener *listener, void *data)
 {

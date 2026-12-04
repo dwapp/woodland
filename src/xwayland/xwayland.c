@@ -436,11 +436,11 @@ static void xwl_place_and_configure(struct woodland_view *view) {
                 ly = woodland_xwl_to_layout_y(&region, y);
             }
             wlr_scene_node_set_position(&view->scene_tree->node, lx, ly);
-            view->placed = true;
+            woodland_view_mark_placed(view);
             woodland_view_update_outputs(view);
         } else {
             woodland_view_place_initial(view);
-            view->placed = true;
+            woodland_view_mark_placed(view);
         }
     }
     struct wlr_box content;
@@ -726,7 +726,7 @@ static void xwl_request_configure(struct wl_listener *listener, void *data) {
             }
         }
         wlr_scene_node_set_position(&view->scene_tree->node, (int16_t)x, (int16_t)y);
-        view->placed = true;
+        woodland_view_mark_placed(view);
         woodland_view_update_outputs(view);
         native = woodland_xwl_view_region(view, &region);
     }
@@ -1566,7 +1566,7 @@ bool woodland_xwayland_move_by_wid(struct woodland_server *server, uint32_t wid,
             xsurface->x = (int16_t)xx;
             xsurface->y = (int16_t)xy;
         }
-        view->placed = true;
+        woodland_view_mark_placed(view);
         woodland_view_update_outputs(view);
         woodland_xwayland_flush(server);
         if (view_id) {

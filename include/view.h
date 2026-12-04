@@ -98,10 +98,14 @@ struct woodland_view {
     bool override_redirect; // X11 覆盖重定向窗口：无装饰、不聚焦、不进窗口列表
     bool focused_before_map; // X11 焦点在 map 之前到达时置位，map 时补偿
     struct wlr_scene_tree *scene_tree;
-    struct woodland_workspace *workspace; // 归属工作区
-    struct woodland_view *parent;         // 父视图（transient 对话框）
+    struct woodland_view *parent; // 父视图（transient 对话框）
+
+    /* ---- 1. Lifecycle State（由 shell.c 统一维护）---- */
     bool mapped;
-    bool placed; // 是否已做过首次放置（remap 不再重摆）
+    bool placed;     // 是否已做过首次放置（remap 不再重摆）
+    bool destroying; // 正在销毁：阻止信号回调重入 map/focus/状态写入
+
+    /* ---- 2. Presentation State（由 view_state.c 统一维护与投影）---- */
     struct woodland_view_presentation presentation;
     /*
      * 这个窗口是被"显示桌面"藏起来的（presentation.minimized 只是结果）。
@@ -110,7 +114,8 @@ struct woodland_view {
      * 窗口被用户/客户端单独恢复时由 woodland_view_set_minimized() 清掉。
      */
     bool show_desktop_hidden;
-    bool always_on_top;
+
+    /* ---- 3. Focus State（由 view_state.c 统一写入与投影）---- */
     bool attention;
     /*
      * 我们下发给客户端/装饰的激活态。
@@ -120,6 +125,10 @@ struct woodland_view {
      * foreign-toplevel 位）需要一个共同的真值，不变量检查也靠它。
      */
     bool activated;
+
+    /* ---- 4. Placement & Snap State（工作区 / 置顶层 / 贴边）---- */
+    struct woodland_workspace *workspace; // 归属工作区（map 前可由 move_to_workspace 预设）
+    bool always_on_top;
     char *title;
     char *app_id;
     /*
@@ -239,6 +248,35 @@ void woodland_view_unmap(struct woodland_view *view);
 /** 释放视图（各后端先摘掉自己的 listener 再调这里）。 */
 void woodland_view_destroy(struct woodland_view *view);
 
+/** 标记视图已完成首次摆位（map 前由提示或首次落位写入，remap 不再重摆）。 */
+void woodland_view_mark_placed(struct woodland_view *view);
+
+static inline enum woodland_view_lifecycle woodland_view_lifecycle(const struct woodland_view *view)
+{
+    if (!view) {
+        return WOODLAND_VIEW_UNMAPPED;
+    }
+    if (view->destroying) {
+        return WOODLAND_VIEW_DESTROYING;
+    }
+    return view->mapped ? WOODLAND_VIEW_MAPPED : WOODLAND_VIEW_UNMAPPED;
+}
+
+static inline bool woodland_view_is_mapped(const struct woodland_view *view)
+{
+    return woodland_view_lifecycle(view) == WOODLAND_VIEW_MAPPED;
+}
+
+static inline bool woodland_view_is_destroying(const struct woodland_view *view)
+{
+    return woodland_view_lifecycle(view) == WOODLAND_VIEW_DESTROYING;
+}
+
+static inline bool woodland_view_is_placed(const struct woodland_view *view)
+{
+    return view && view->placed;
+}
+
 /** 创建 foreign-toplevel / ext-foreign-toplevel-list 句柄（两个后端共用）。 */
 void woodland_view_init_handles(struct woodland_view *view);
 /** 销毁 foreign-toplevel / ext-foreign-toplevel-list 句柄。 */
@@ -274,6 +312,26 @@ static inline bool woodland_view_is_minimized(const struct woodland_view *view)
     return view && view->presentation.minimized;
 }
 
+static inline bool woodland_view_is_activated(const struct woodland_view *view)
+{
+    return view && view->activated;
+}
+
+static inline bool woodland_view_has_attention(const struct woodland_view *view)
+{
+    return view && view->attention;
+}
+
+static inline bool woodland_view_is_always_on_top(const struct woodland_view *view)
+{
+    return view && view->always_on_top;
+}
+
+static inline bool woodland_view_is_snapped(const struct woodland_view *view)
+{
+    return view && view->snapped_edges != 0;
+}
+
 void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
                             struct wlr_output *output);
 void woodland_view_set_maximized(struct woodland_view *view, bool maximized);
@@ -290,6 +348,16 @@ void woodland_view_sync_visuals(struct woodland_view *view);
 void woodland_view_sync_presentation(struct woodland_view *view);
 void woodland_view_set_always_on_top(struct woodland_view *view, bool always_on_top);
 void woodland_view_set_attention(struct woodland_view *view, bool attention);
+/**
+ * 统一跨工作区迁移入口：未映射视图预设目标工作区（首个 map 生效）；
+ * 已映射视图迁移节点与归属、按 follow 切换工作区并处理失焦回退/顶层遮挡/信号与自检。
+ */
+void woodland_view_move_to_workspace(struct woodland_view *view,
+                                     struct woodland_workspace *target, bool follow);
+/** 同步 treeland-dde-shell role 与 always_on_top 状态，并在已映射时重排堆叠。 */
+void woodland_view_sync_dde_role(struct woodland_view *view, enum woodland_dde_shell_role role);
+/** 清空贴边状态与临时目标，并向支持 tiled 的后端下发 cleared 通知。 */
+void woodland_view_clear_snap(struct woodland_view *view);
 enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *view);
 void woodland_view_restack(struct woodland_view *view);
 

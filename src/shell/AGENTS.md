@@ -3,11 +3,14 @@
 ## 1. 模块职责与核心文件
 
 `src/shell` 是窗口管理（Window Management）的核心子系统：
-- `src/shell/shell.c`：xdg-shell 协议对接、`struct woodland_view` 生命周期（创建、map、unmap、destroy）、跨层信号分发（`view_mapped`、`view_unmapped`、`view_changed`）。
-- `src/shell/view_state.c`：窗口呈现状态转换（`mode` 与 `minimized` 维度、`restore_geometry` 记忆）与统一投影（Scene 可见性/几何、XDG/XWayland 协议、Foreign Toplevel、SSD/Effects 视觉刷新、输出归属、`view_changed` 信号与顶层 Layer Shell 遮挡可见性）。
-- `src/shell/focus.c`：键盘与指针焦点管理、激活状态维护与视图提层（raise）。
-- `src/shell/toplevel_state.c`：窗口元信息（`title`/`app_id`/`tag`/`parent`/`attention`）、协议请求监听器、foreign-toplevel 句柄生命周期与输出归属跟踪。
-- `src/shell/placement.c`：新窗口初始摆位策略（级联、居中等）。
+- `src/shell/shell.c`：xdg-shell 协议对接、四维模型 **Lifecycle** 维度写入口（创建、map 前工作区/placed 语义、统一桌面卸载 `view_detach_from_desktop`、`destroying` 重入保护）及跨层信号分发（`view_mapped`、`view_unmapped`、`view_changed`）。
+- `src/shell/view_state.c`：四维模型核心状态写入口与统一投影：
+  - **Presentation**（`mode` 与 `minimized` 正交、`restore_geometry` 记忆，统一投影至 Scene/协议/FT/SSD/Effects/顶层 Layer Shell）；
+  - **Focus 激活/注意**（`woodland_view_set_activated` 三态统一同步、`woodland_view_set_attention`）；
+  - **Placement / Snap 迁移与边界**（`woodland_view_move_to_workspace`、`woodland_view_set_always_on_top`、`woodland_view_sync_dde_role`、`woodland_view_clear_snap`，保持 `mode != NORMAL` 与 `snapped_edges` 互斥）。
+- `src/shell/focus.c`：聚焦策略、焦点回退、Z 序堆叠与模态对话框接管。
+- `src/shell/toplevel_state.c`：窗口元信息（`title`/`app_id`/`tag`/`parent`）、协议请求监听器、foreign-toplevel 句柄生命周期与输出归属跟踪。
+- `src/shell/placement.c`：新窗口初始摆位策略、外框几何与贴边吸附应用计算（`WLR_EDGE_TOP` 转入 `MAXIMIZED` 而不残留 `snapped_edges`）。
 - `src/shell/interactive.c`：交互式移动与缩放状态机。
 - `src/shell/snap_preview.c`：半屏与四角贴边预览矩形、防抖定时器与吸附应用。
 - `src/shell/window_switcher.c`：Alt+Tab 快速切换器（候选列表、z 序遍历、面板渲染与状态机）。

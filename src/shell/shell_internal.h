@@ -12,8 +12,10 @@ struct wlr_box;
  * shell 内部的分工（不进 include/，对外仍是 include/view.h 那一套）：
  *
  *   shell.c           xdg toplevel 生命周期、popup、decoration、双后端访问器
- *   view_state.c      窗口呈现状态转换与统一投影（Scene/协议/FT/SSD/Effects/图层）
- *   toplevel_state.c  窗口元信息（标题/app_id/tag/parent/attention）、
+ *   view_state.c      四维核心状态写入口与统一投影：
+ *                     Presentation（mode/minimized）、Focus（activated/attention）、
+ *                     Placement/Snap（workspace/always_on_top/dde_role/snap 清理）
+ *   toplevel_state.c  窗口元信息（标题/app_id/tag/parent）、
  *                     foreign-toplevel 句柄生命周期及事件监听
  *   interactive.c     交互式 move/resize、拖动吸附与松手铺满
  *   cursor.c          光标事件分发、SSD 按钮 hover/pressed
@@ -32,6 +34,8 @@ void shell_view_move_restore_position(struct woodland_view *view, int x, int y);
 void shell_view_restore_to_geometry(struct woodland_view *view,
                                     const struct wlr_box *content_box);
 void shell_view_sync_foreign_toplevel_presentation(struct woodland_view *view);
+/** 视图从桌面卸载时静默清理易失瞬时标志（attention / pending_snap_edges）。 */
+void shell_view_reset_detached_state(struct woodland_view *view);
 
 /* ---- toplevel_state.c ---- */
 
