@@ -235,8 +235,15 @@ int main(void) {
      * 自己的不变量判红。
      */
     b.view.presentation.minimized = true;
+    wlr_scene_node_set_enabled(&b.view.scene_tree->node, false);
     assert_all_ok(&server, "a minimized candidate is still valid");
     b.view.presentation.minimized = false;
+    wlr_scene_node_set_enabled(&b.view.scene_tree->node, true);
+
+    /* 切换器正在预览的窗口即使处于最小化，scene 仍启用以显示预览 */
+    a.view.presentation.minimized = true;
+    assert_all_ok(&server, "minimized preview view remains valid");
+    a.view.presentation.minimized = false;
 
     b.view.mapped = false;
     n = run(&server, out);
@@ -312,7 +319,7 @@ int main(void) {
     b.toplevel.scheduled.activated = false;
     assert_all_ok(&server, "xdg configure synced");
 
-    /* ---------- 呈现状态不变量：非普通态缺恢复几何 / 非法枚举 ---------- */
+    /* ---------- 呈现状态不变量：非普通态缺恢复几何 / 协议-场景脱节 / 非法枚举 ---------- */
     b.view.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
     b.view.presentation.restore_geometry_valid = false;
     n = run(&server, out);
@@ -321,8 +328,26 @@ int main(void) {
     assert(strstr(pres->actual, "without restore_geometry"));
 
     b.view.presentation.restore_geometry_valid = true;
-    assert_all_ok(&server, "maximized with valid restore_geometry");
+    n = run(&server, out);
+    pres = find(out, n, "presentation_state_valid");
+    assert(!pres->ok);
+    assert(strstr(pres->actual, "xdg mismatch"));
 
+    woodland_view_sync_presentation(&b.view);
+    assert(b.toplevel.scheduled.maximized);
+    assert_all_ok(&server, "maximized synced via projection");
+
+    b.view.presentation.minimized = true;
+    n = run(&server, out);
+    pres = find(out, n, "presentation_state_valid");
+    assert(!pres->ok);
+    assert(strstr(pres->actual, "scene visibility mismatch"));
+
+    woodland_view_sync_presentation(&b.view);
+    assert(!b.view.scene_tree->node.enabled);
+    assert_all_ok(&server, "minimized synced via projection");
+
+    b.view.presentation.minimized = false;
     b.view.presentation.mode = (enum woodland_view_mode)99;
     n = run(&server, out);
     pres = find(out, n, "presentation_state_valid");
@@ -331,6 +356,9 @@ int main(void) {
 
     b.view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
     b.view.presentation.restore_geometry_valid = false;
+    woodland_view_sync_presentation(&b.view);
+    assert(b.view.scene_tree->node.enabled);
+    assert(!b.toplevel.scheduled.maximized && !b.toplevel.scheduled.fullscreen);
     assert_all_ok(&server, "presentation state restored to normal");
 
     /* ---------- JSON 输出：ok/failures 与失败项字段 ---------- */

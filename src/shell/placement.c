@@ -24,6 +24,7 @@
 
 #include "output.h"
 #include "placement.h"
+#include "shell_internal.h"
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
@@ -958,7 +959,7 @@ bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
     if (!view || !view->mapped || edges == 0) {
         return false;
     }
-    if (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL) {
+    if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
         return false;
     }
     if (!output) {
@@ -975,7 +976,7 @@ bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
 
     /* 只有上边贴住 = 最大化：走状态机，客户端也能收到 maximized */
     if (edges == WLR_EDGE_TOP) {
-        woodland_view_set_maximized(view, true);
+        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_MAXIMIZED, output->wlr_output);
         view->snapped_edges = WLR_EDGE_TOP;
         woodland_trace_add("snap", view->id, "apply output=%s edges=top (maximize)",
                            output->wlr_output ? output->wlr_output->name : "-");
@@ -991,10 +992,7 @@ bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
     view->snapped_edges = edges;
     woodland_view_set_tiled(view, edges);
     woodland_view_apply_outer_geometry(view, &tile);
-    woodland_ssd_update(view);
-    if (!view->ssd) {
-        woodland_effect_update(view);
-    }
+    woodland_view_sync_visuals(view);
     woodland_trace_add("snap", view->id, "apply output=%s edges=%u tile=%dx%d at %d,%d",
                        output->wlr_output ? output->wlr_output->name : "-",
                        edges, tile.width, tile.height, tile.x, tile.y);
@@ -1175,6 +1173,8 @@ void woodland_shell_handle_output_workarea_change(struct woodland_server *server
 
         if (action == WOODLAND_WORKAREA_RESIZE) {
             woodland_view_apply_outer_geometry(view, &target);
+            shell_view_schedule_configure(view);
+            woodland_view_sync_visuals(view);
         } else if (action == WOODLAND_WORKAREA_MOVE) {
             wlr_scene_node_set_position(&view->scene_tree->node,
                                         view->scene_tree->node.x + (target.x - outer.x),

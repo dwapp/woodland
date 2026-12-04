@@ -31,7 +31,9 @@
 #include "selfcheck.h"
 #include "ssd.h"
 #include "view.h"
+#include "window_switcher.h"
 #include "woodland.h"
+#include "woodland_config.h"
 #include "workspace.h"
 
 struct test_xdg_view {
@@ -197,7 +199,8 @@ int main(void)
     assert(wo1 != NULL && wo2 != NULL);
     wo1->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 1920, .height = 1040};
     wo1->usable_area_valid = true;
-    wo2->usable_area = (struct wlr_box){.x = 1920, .y = 0, .width = 1280, .height = 680};
+    /* usable_area 是输出局部坐标，layout 偏移由 woodland_output_workarea 自动叠加 */
+    wo2->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 1280, .height = 680};
     wo2->usable_area_valid = true;
 
     uint32_t top = ZWLR_LAYER_SHELL_V1_LAYER_TOP;
@@ -483,11 +486,212 @@ int main(void)
     assert(!xv.presentation.restore_geometry_valid);
     assert_selfcheck_all_ok(&server, "xwayland normal");
 
+    /* 9b. XWayland 最小化投影与自检漂移修复 */
+    woodland_view_set_minimized(&xv, true);
+    assert(xs.minimized);
+    assert(!xv.scene_tree->node.enabled);
+    assert_selfcheck_all_ok(&server, "xwayland minimized");
+
+    xs.fullscreen = true;
+    struct woodland_check xwl_checks[WOODLAND_SELFCHECK_MAX];
+    int xwl_n = woodland_selfcheck_collect(&server, xwl_checks, WOODLAND_SELFCHECK_MAX);
+    bool xwl_caught = false;
+    for (int i = 0; i < xwl_n; i++) {
+        if (strcmp(xwl_checks[i].name, "presentation_state_valid") == 0) {
+            assert(!xwl_checks[i].ok);
+            assert(strstr(xwl_checks[i].actual, "xwl mismatch"));
+            xwl_caught = true;
+            break;
+        }
+    }
+    assert(xwl_caught);
+    woodland_view_sync_presentation(&xv);
+    assert(!xs.fullscreen && xs.minimized);
+    assert_selfcheck_all_ok(&server, "xwayland projection healed");
+
+    woodland_view_set_minimized(&xv, false);
+    assert(!xs.minimized);
+    assert_selfcheck_all_ok(&server, "xwayland unminimized");
+
     woodland_view_finish_handles(&xv);
     wl_list_remove(&xv.link);
     wlr_scene_node_destroy(&xv.scene_tree->node);
     wlr_addon_set_finish(&xs_surf.addons);
 #endif
+
+    /* 10. PR 2：统一投影自愈（协议 / FT / Scene 可见性 / 顶层可见性） */
+    wlr_scene_node_set_position(&v.view.scene_tree->node, 100, 100);
+    v.xdg_surface.geometry = (struct wlr_box){.width = 800, .height = 600};
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_FULLSCREEN, out1);
+    assert(wo1->layer_tree[top]->node.enabled == false);
+
+    v.toplevel.scheduled.fullscreen = false;
+    v.toplevel.scheduled.maximized = true;
+    wlr_foreign_toplevel_handle_v1_set_fullscreen(v.view.toplevel_handle, false);
+    wlr_foreign_toplevel_handle_v1_set_minimized(v.view.toplevel_handle, true);
+    wlr_scene_node_set_enabled(&v.view.scene_tree->node, false);
+    wlr_scene_node_set_enabled(&wo1->layer_tree[top]->node, true);
+
+    struct woodland_check heal_checks[WOODLAND_SELFCHECK_MAX];
+    int heal_n = woodland_selfcheck_collect(&server, heal_checks, WOODLAND_SELFCHECK_MAX);
+    bool heal_caught = false;
+    for (int i = 0; i < heal_n; i++) {
+        if (strcmp(heal_checks[i].name, "presentation_state_valid") == 0) {
+            assert(!heal_checks[i].ok);
+            heal_caught = true;
+            break;
+        }
+    }
+    assert(heal_caught);
+
+    woodland_view_sync_presentation(&v.view);
+    assert(v.toplevel.scheduled.fullscreen && !v.toplevel.scheduled.maximized);
+    assert((v.view.toplevel_handle->state & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN) != 0);
+    assert((v.view.toplevel_handle->state &
+            (WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED |
+             WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED)) == 0);
+    assert(v.view.scene_tree->node.enabled);
+    assert(wo1->layer_tree[top]->node.enabled == false);
+    assert_selfcheck_all_ok(&server, "sync_presentation healing");
+
+    /* 11. PR 2：同模式跨输出重投影（保留 restore_geometry，严格同输出幂等） */
+    prev_changes = view_changed_count;
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_FULLSCREEN, out1);
+    assert(view_changed_count == prev_changes);
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_FULLSCREEN, NULL);
+    assert(view_changed_count == prev_changes);
+
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_FULLSCREEN, out2);
+    assert(v.view.scene_tree->node.x == 1920 && v.view.scene_tree->node.y == 0);
+    assert(v.toplevel.scheduled.width == 1280 && v.toplevel.scheduled.height == 720);
+    assert(wo1->layer_tree[top]->node.enabled == true);
+    assert(wo2->layer_tree[top]->node.enabled == false);
+    assert(v.view.presentation.restore_geometry_valid);
+    assert_box_eq(v.view.presentation.restore_geometry, 100, 100, 800, 600);
+    assert_selfcheck_all_ok(&server, "cross-output fullscreen out1->out2");
+
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+    assert(v.view.scene_tree->node.x == 100 && v.view.scene_tree->node.y == 100);
+    assert(v.toplevel.scheduled.width == 800 && v.toplevel.scheduled.height == 600);
+    assert(wo1->layer_tree[top]->node.enabled == true);
+    assert(wo2->layer_tree[top]->node.enabled == true);
+    assert_selfcheck_all_ok(&server, "cross-output fullscreen->normal");
+
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_MAXIMIZED, out1);
+    assert(v.view.scene_tree->node.x == 0 && v.view.scene_tree->node.y == 0);
+    assert(v.toplevel.scheduled.width == 1920 && v.toplevel.scheduled.height == 1040);
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_MAXIMIZED, out2);
+    assert(v.view.scene_tree->node.x == 1920 && v.view.scene_tree->node.y == 0);
+    assert(v.toplevel.scheduled.width == 1280 && v.toplevel.scheduled.height == 680);
+    assert_box_eq(v.view.presentation.restore_geometry, 100, 100, 800, 600);
+    assert_selfcheck_all_ok(&server, "cross-output maximized out1->out2");
+
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+    assert(v.view.scene_tree->node.x == 100 && v.view.scene_tree->node.y == 100);
+    assert(v.toplevel.scheduled.width == 800 && v.toplevel.scheduled.height == 600);
+    assert_selfcheck_all_ok(&server, "cross-output maximized->normal");
+
+    /* 12. PR 2：map 前请求全屏，woodland_view_map() 时统一投影到各子系统 */
+    struct test_xdg_view pre = {0};
+    pre.view.id = 5;
+    pre.view.server = &server;
+    pre.view.type = WOODLAND_VIEW_XDG;
+    pre.view.xdg_toplevel = &pre.toplevel;
+    pre.view.deco_csd = true;
+    pre.toplevel.base = &pre.xdg_surface;
+    pre.xdg_surface.surface = &pre.surface;
+    pre.xdg_surface.role = WLR_XDG_SURFACE_ROLE_TOPLEVEL;
+    pre.xdg_surface.toplevel = &pre.toplevel;
+    pre.xdg_surface.geometry = (struct wlr_box){.width = 640, .height = 480};
+    wl_list_init(&pre.xdg_surface.popups);
+    wlr_addon_set_init(&pre.surface.addons);
+    wl_list_init(&pre.surface.current.subsurfaces_below);
+    wl_list_init(&pre.surface.current.subsurfaces_above);
+    pre.view.scene_tree = wlr_scene_tree_create(&server.scene->tree);
+    assert(pre.view.scene_tree != NULL);
+    pre.view.scene_tree->node.data = &pre.view;
+    pre.xdg_surface.data = pre.view.scene_tree;
+
+    woodland_view_set_fullscreen(&pre.view, true, out1);
+    assert(woodland_view_is_fullscreen(&pre.view));
+    assert(wo1->layer_tree[top]->node.enabled == true);
+
+    woodland_view_map(&pre.view);
+    assert(pre.view.mapped);
+    assert(pre.view.toplevel_handle != NULL);
+    assert(pre.view.scene_tree->node.enabled);
+    assert(pre.toplevel.scheduled.fullscreen && !pre.toplevel.scheduled.maximized);
+    assert((pre.view.toplevel_handle->state & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN) != 0);
+    assert(wo1->layer_tree[top]->node.enabled == false);
+    assert_selfcheck_all_ok(&server, "pre-map fullscreen mapped");
+
+    woodland_view_unmap(&pre.view);
+    assert(wo1->layer_tree[top]->node.enabled == true);
+    assert_selfcheck_all_ok(&server, "pre-map fullscreen unmapped");
+    fini_xdg_view(&pre);
+
+    /* 13. PR 2：拖动最大化窗口原子退回 NORMAL（无双次 configure，状态与自检一致） */
+    struct woodland_config cfg = {
+        .general = {
+            .placement_policy = WOODLAND_PLACE_CASCADE,
+            .workspace_count = 10,
+            .snap_distance = 0,
+        },
+        .ssd = {
+            .enabled = true,
+            .titlebar_height = WOODLAND_SSD_TITLEBAR_H,
+            .border_width = WOODLAND_SSD_BORDER_W,
+            .button_width = WOODLAND_SSD_BUTTON_W,
+        },
+    };
+    server.config = &cfg;
+
+    wlr_scene_node_set_position(&v.view.scene_tree->node, 100, 100);
+    v.xdg_surface.geometry = (struct wlr_box){.width = 800, .height = 600};
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_MAXIMIZED, out1);
+    v.xdg_surface.geometry = (struct wlr_box){.width = 1920, .height = 1040};
+    server.grab_context.active = true;
+    server.grab_context.view = &v.view;
+    server.grab_context.cursor_x = 960;
+    server.grab_context.cursor_y = 20;
+    server.grab_context.node_x = 0;
+    server.grab_context.node_y = 0;
+
+    prev_changes = view_changed_count;
+    woodland_view_begin_interactive(&v.view, WOODLAND_CURSOR_MOVE, 0);
+    assert(woodland_view_mode(&v.view) == WOODLAND_VIEW_MODE_NORMAL);
+    assert(!v.view.presentation.restore_geometry_valid);
+    assert(v.view.scene_tree->node.x > 0 && v.view.scene_tree->node.x < 960);
+    assert(v.toplevel.scheduled.width == 800 && v.toplevel.scheduled.height == 600);
+    assert(!v.toplevel.scheduled.maximized && !v.toplevel.scheduled.fullscreen);
+    assert((v.view.toplevel_handle->state & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) == 0);
+    assert(view_changed_count >= prev_changes + 1);
+    v.xdg_surface.geometry = (struct wlr_box){.width = 800, .height = 600};
+    assert_selfcheck_all_ok(&server, "drag unmaximize atomic");
+    woodland_cursor_reset_mode(&server);
+    server.config = NULL;
+
+    /* 14. PR 2：切换器临时预览最小化窗口时，sync_presentation 与自检不得隐藏它 */
+    assert(woodland_window_switcher_init(&server));
+    struct test_xdg_view v3;
+    init_xdg_view(&v3, &server, &ws1, 6, 300, 200, 400, 300, true);
+    woodland_focus_view(&v3.view, true);
+    woodland_view_set_minimized(&v.view, true);
+    assert(!v.view.scene_tree->node.enabled);
+
+    assert(woodland_window_switcher_begin(&server, true));
+    assert(woodland_window_switcher_preview_view(&server, NULL) == &v.view);
+    assert(v.view.scene_tree->node.enabled);
+
+    woodland_view_sync_presentation(&v.view);
+    assert(v.view.scene_tree->node.enabled);
+    assert_selfcheck_all_ok(&server, "switcher preview protected");
+
+    woodland_window_switcher_cancel(&server);
+    assert(!v.view.scene_tree->node.enabled);
+    woodland_window_switcher_finish(&server);
+    woodland_view_set_minimized(&v.view, false);
+    fini_xdg_view(&v3);
 
     wl_list_remove(&view_changed_listener.link);
     fini_xdg_view(&v);

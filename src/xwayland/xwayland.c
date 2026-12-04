@@ -484,10 +484,7 @@ static void xwl_commit(struct wl_listener *listener, void *data) {
     struct woodland_view *view = wl_container_of(listener, view, commit);
     /* 注册在 wlr_scene_surface 的 commit 监听之后：它刚把显示尺寸重置成像素尺寸 */
     xwl_rescale_view(view);
-    woodland_ssd_update(view);
-    if (!view->ssd) {
-        woodland_effect_update(view);
-    }
+    woodland_view_sync_visuals(view);
     (void)data;
 }
 static void xwl_update_deco(struct woodland_view *view);
@@ -760,15 +757,24 @@ static void xwl_request_maximize(struct wl_listener *listener, void *data) {
     struct woodland_view *view = wl_container_of(listener, view,
                                                  request_maximize);
     struct wlr_xwayland_surface *xsurface = view->xwayland_surface;
-    woodland_view_set_maximized(view,
-        xsurface->maximized_horz || xsurface->maximized_vert);
+    bool want = xsurface->maximized_horz || xsurface->maximized_vert;
+    woodland_view_set_maximized(view, want);
+    /* wlroots 在触发事件前已改写 _NET_WM_STATE：若模式未变（如仅取消单轴最大化），回刷为真值 */
+    bool is_max = woodland_view_is_maximized(view);
+    if (xsurface->maximized_horz != is_max || xsurface->maximized_vert != is_max) {
+        woodland_view_sync_presentation(view);
+    }
     (void)data;
 }
 
 static void xwl_request_fullscreen(struct wl_listener *listener, void *data) {
     struct woodland_view *view = wl_container_of(listener, view,
                                                  request_fullscreen);
-    woodland_view_set_fullscreen(view, view->xwayland_surface->fullscreen, NULL);
+    struct wlr_xwayland_surface *xsurface = view->xwayland_surface;
+    woodland_view_set_fullscreen(view, xsurface->fullscreen, NULL);
+    if (xsurface->fullscreen != woodland_view_is_fullscreen(view)) {
+        woodland_view_sync_presentation(view);
+    }
     (void)data;
 }
 
@@ -1188,11 +1194,7 @@ void woodland_xwayland_view_update_scale_filter(struct woodland_view *view) {
     }
     /* 视图换了输出（缩放不同）时显示尺寸要跟着变，并同步 SSD / 特效外框 */
     if (xwl_rescale_view(view) && view->mapped) {
-        if (view->ssd) {
-            woodland_ssd_update(view);
-        } else {
-            woodland_effect_update(view);
-        }
+        woodland_view_sync_visuals(view);
     }
     /* 拖动结束或 wctl move 挪动窗口后，把最终布局坐标同步给 X11 侧，
      * 防止应用内右键菜单 / 下拉列表仍按旧位置弹出。 */

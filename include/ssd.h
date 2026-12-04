@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "view_state.h"
+
 struct woodland_view;
 struct woodland_server;
 struct wlr_scene_tree;
@@ -110,6 +112,13 @@ void woodland_ssd_get_palette(const struct woodland_view *view,
 
 /** 创建 SSD 并挂到 view->scene_tree（lower_to_bottom）。 */
 void woodland_ssd_create(struct woodland_view *view);
+
+/**
+ * 指定呈现模式下 SSD 占用的外边距（不修改当前视图模式）。
+ */
+void woodland_ssd_get_margins_for_mode(struct woodland_view *view,
+                                       enum woodland_view_mode mode,
+                                       struct woodland_ssd_margins *margins);
 
 /**
  * 当前状态下 SSD 占用的外边距。

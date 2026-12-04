@@ -4,8 +4,9 @@
 
 `src/shell` 是窗口管理（Window Management）的核心子系统：
 - `src/shell/shell.c`：xdg-shell 协议对接、`struct woodland_view` 生命周期（创建、map、unmap、destroy）、跨层信号分发（`view_mapped`、`view_unmapped`、`view_changed`）。
+- `src/shell/view_state.c`：窗口呈现状态转换（`mode` 与 `minimized` 维度、`restore_geometry` 记忆）与统一投影（Scene 可见性/几何、XDG/XWayland 协议、Foreign Toplevel、SSD/Effects 视觉刷新、输出归属、`view_changed` 信号与顶层 Layer Shell 遮挡可见性）。
 - `src/shell/focus.c`：键盘与指针焦点管理、激活状态维护与视图提层（raise）。
-- `src/shell/toplevel_state.c`：最大化、全屏、最小化状态切换与几何状态记忆。
+- `src/shell/toplevel_state.c`：窗口元信息（`title`/`app_id`/`tag`/`parent`/`attention`）、协议请求监听器、foreign-toplevel 句柄生命周期与输出归属跟踪。
 - `src/shell/placement.c`：新窗口初始摆位策略（级联、居中等）。
 - `src/shell/interactive.c`：交互式移动与缩放状态机。
 - `src/shell/snap_preview.c`：半屏与四角贴边预览矩形、防抖定时器与吸附应用。

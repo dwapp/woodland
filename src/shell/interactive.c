@@ -99,7 +99,7 @@ static int max_move_scale(double pos_cursor, double pos_old, double size_old, do
  */
 static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, double cur_y)
 {
-    bool is_special = (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL);
+    bool is_special = (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL);
     if (!is_special && view->snapped_edges == 0) {
         return;
     }
@@ -128,17 +128,13 @@ static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, doubl
     view->pending_snap_edges = 0;
     woodland_view_set_tiled(view, 0);
 
-    if (is_special) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
-    }
-
     if (restore.width <= 0 || restore.height <= 0) {
         restore.width = 640;
         restore.height = 480;
     }
 
     struct woodland_ssd_margins m;
-    woodland_ssd_get_margins(view, &m);
+    woodland_ssd_get_margins_for_mode(view, WOODLAND_VIEW_MODE_NORMAL, &m);
 
     int new_outer_w = restore.width + m.left + m.right;
     int new_outer_h = restore.height + m.top + m.bottom;
@@ -164,11 +160,12 @@ static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, doubl
         .width = restore.width,
         .height = restore.height,
     };
-    shell_view_apply_geometry(view, &target);
-    shell_view_schedule_configure(view);
-    woodland_ssd_update(view);
-    if (!view->ssd) {
-        woodland_effect_update(view);
+    if (is_special) {
+        shell_view_restore_to_geometry(view, &target);
+    } else {
+        shell_view_apply_geometry(view, &target);
+        shell_view_schedule_configure(view);
+        woodland_view_sync_visuals(view);
     }
 }
 
@@ -245,7 +242,7 @@ void woodland_view_begin_interactive(struct woodland_view *view, enum woodland_c
         woodland_cursor_set(server, "grabbing");
     } else {
         /* 手动缩放即退出特殊模式并放弃贴边状态（尺寸由用户接管） */
-        if (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL) {
+        if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
             woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
             if (view->scene_tree) {
                 node_x = view->scene_tree->node.x;
@@ -255,10 +252,7 @@ void woodland_view_begin_interactive(struct woodland_view *view, enum woodland_c
         view->snapped_edges = 0;
         view->pending_snap_edges = 0;
         woodland_view_set_tiled(view, 0);
-        woodland_ssd_update(view);
-        if (!view->ssd) {
-            woodland_effect_update(view);
-        }
+        woodland_view_sync_visuals(view);
         struct wlr_box geo_box;
         woodland_view_content_box(view, &geo_box);
         double border_x =
