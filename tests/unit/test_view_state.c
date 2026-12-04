@@ -87,6 +87,32 @@ static void assert_selfcheck_all_ok(struct woodland_server *server, const char *
     }
 }
 
+/*
+ * 只断言呈现状态不变量。用于那些**别的检查项本来就红**的阶段：前面的用例
+ * （如切换器那段）用 fini_xdg_view() 直接摘链，没有走焦点回退，focused_view
+ * 会留在已摘链的视图上，focused_view_valid 因此恒红——那是测试脚手架的既有
+ * 状态，与被测的呈现状态无关，不能让它挡住本节的断言。
+ */
+static void assert_presentation_ok(struct woodland_server *server, const char *stage)
+{
+    struct woodland_check checks[WOODLAND_SELFCHECK_MAX];
+    int n = woodland_selfcheck_collect(server, checks, WOODLAND_SELFCHECK_MAX);
+    assert(n > 0);
+    bool found = false;
+    for (int i = 0; i < n; i++) {
+        if (strcmp(checks[i].name, "presentation_state_valid") != 0) {
+            continue;
+        }
+        found = true;
+        if (!checks[i].ok) {
+            fprintf(stderr, "presentation_state_valid failed at %s: expected %s, got %s\n",
+                    stage, checks[i].expected, checks[i].actual);
+            assert(0);
+        }
+    }
+    assert(found);
+}
+
 static void init_xdg_view(struct test_xdg_view *tv, struct woodland_server *server,
                           struct woodland_workspace *ws, uint32_t id,
                           int x, int y, int w, int h, bool deco_csd)
@@ -513,6 +539,45 @@ int main(void)
     assert(!xs.minimized);
     assert_selfcheck_all_ok(&server, "xwayland unminimized");
 
+    /* 9c. 单轴最大化回刷：wlroots 在 emit request_maximize 之前就已改写
+     * _NET_WM_STATE（xwm.c 的 xsurface_update_net_wm_state），客户端只请求单轴时
+     * 合成器仍判为「最大化」，此时 set_mode 幂等早退、不会投影，必须靠
+     * xwl_request_maximize() 末尾那次回刷把两轴拉齐。
+     * handler 是 static 没法直接调，这里逐行复刻它的判定与回刷。 */
+    woodland_view_set_mode(&xv, WOODLAND_VIEW_MODE_MAXIMIZED, NULL);
+    assert(xs.maximized_horz && xs.maximized_vert);
+    assert_selfcheck_all_ok(&server, "xwayland max before single-axis drift");
+
+    xs.maximized_horz = true;
+    xs.maximized_vert = false; /* 客户端只取消了竖轴 */
+
+    struct woodland_check ax_checks[WOODLAND_SELFCHECK_MAX];
+    int ax_n = woodland_selfcheck_collect(&server, ax_checks, WOODLAND_SELFCHECK_MAX);
+    bool ax_caught = false;
+    for (int i = 0; i < ax_n; i++) {
+        if (strcmp(ax_checks[i].name, "presentation_state_valid") == 0) {
+            assert(!ax_checks[i].ok);
+            assert(strstr(ax_checks[i].actual, "xwl mismatch"));
+            ax_caught = true;
+            break;
+        }
+    }
+    assert(ax_caught);
+
+    bool want = xs.maximized_horz || xs.maximized_vert;
+    woodland_view_set_maximized(&xv, want);
+    assert(woodland_view_is_maximized(&xv));
+    /* 模式没变 → set_mode 早退，字段仍是漂移态，只能靠回刷 */
+    assert(xs.maximized_horz != woodland_view_is_maximized(&xv) ||
+           xs.maximized_vert != woodland_view_is_maximized(&xv));
+    woodland_view_sync_presentation(&xv);
+    assert(xs.maximized_horz && xs.maximized_vert && !xs.fullscreen);
+    assert_selfcheck_all_ok(&server, "xwayland single-axis maximize healed");
+
+    woodland_view_set_mode(&xv, WOODLAND_VIEW_MODE_NORMAL, NULL);
+    assert(!xs.maximized_horz && !xs.maximized_vert);
+    assert_selfcheck_all_ok(&server, "xwayland back to normal");
+
     woodland_view_finish_handles(&xv);
     wl_list_remove(&xv.link);
     wlr_scene_node_destroy(&xv.scene_tree->node);
@@ -692,6 +757,81 @@ int main(void)
     woodland_window_switcher_finish(&server);
     woodland_view_set_minimized(&v.view, false);
     fini_xdg_view(&v3);
+
+#if WOODLAND_HAVE_XWAYLAND
+    /* 15. 工作区变化触发 RESIZE 时必须补一次视觉同步
+     * （placement.c 的 woodland_shell_handle_output_workarea_change）。
+     * 选 XWayland 视图来验：它的 woodland_view_request_size() 会**就地**改写
+     * xsurface->width/height，而 SSD 缓存的 ssd->width/height 来自
+     * woodland_view_content_box()（X11 分支直接读这两个字段）。所以少调那一次
+     * sync_visuals，SSD 缓存就会停在旧尺寸 —— 标题栏按钮留在旧位置，
+     * 正是 woodland_ssd_content_size() 注释里说的那种漏 update。
+     * XDG 视图验不了：它的 content_box 读的是客户端已 commit 的 geometry，
+     * apply_outer_geometry 只写 scheduled，两者之间天然不一致。 */
+    struct wlr_surface ws_surf = {0};
+    wlr_addon_set_init(&ws_surf.addons);
+    wl_list_init(&ws_surf.current.subsurfaces_below);
+    wl_list_init(&ws_surf.current.subsurfaces_above);
+    struct wlr_xwayland_surface wxs = {
+        .surface = &ws_surf,
+        .x = 0,
+        .y = 0,
+        .width = 800,
+        .height = 600,
+    };
+    struct woodland_view wv = {
+        .id = 7,
+        .server = &server,
+        .type = WOODLAND_VIEW_XWAYLAND,
+        .xwayland_surface = &wxs,
+        .workspace = &ws1,
+        .mapped = true,
+        .placed = true,
+        .deco_csd = false,
+        .scene_tree = wlr_scene_tree_create(ws1.tree),
+    };
+    assert(wv.scene_tree != NULL);
+    wv.scene_tree->node.data = &wv;
+    wxs.data = &wv;
+    wl_list_insert(&server.views, &wv.link);
+    woodland_view_init_handles(&wv);
+    assert(wv.toplevel_handle != NULL);
+    woodland_ssd_create(&wv);
+    assert(wv.ssd != NULL);
+
+    woodland_view_set_mode(&wv, WOODLAND_VIEW_MODE_MAXIMIZED, out1);
+    /* 最大化保留标题栏、去掉边框：内容高度 = 工作区高度 - 标题栏 */
+    assert(wxs.width == 1920 && wxs.height == (uint16_t)(1040 - WOODLAND_SSD_TITLEBAR_H));
+    int ssd_w = 0;
+    int ssd_h = 0;
+    assert(woodland_ssd_content_size(&wv, &ssd_w, &ssd_h));
+    assert(ssd_w == 1920 && ssd_h == 1040 - WOODLAND_SSD_TITLEBAR_H);
+    assert_presentation_ok(&server, "workarea xwayland maximized");
+
+    struct wlr_box saved_area = wo1->usable_area;
+    bool saved_area_valid = wo1->usable_area_valid;
+    wo1->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 1920, .height = 900};
+    wo1->usable_area_valid = true;
+
+    woodland_shell_handle_output_workarea_change(&server, wo1);
+
+    assert(wxs.width == 1920 && wxs.height == (uint16_t)(900 - WOODLAND_SSD_TITLEBAR_H));
+    assert(woodland_ssd_content_size(&wv, &ssd_w, &ssd_h));
+    /* 关键断言：少了 placement.c 里那次 sync_visuals，ssd_h 会停在 1008 */
+    assert(ssd_w == 1920 && ssd_h == 900 - WOODLAND_SSD_TITLEBAR_H);
+    assert_presentation_ok(&server, "workarea resize synced visuals");
+
+    wo1->usable_area = saved_area;
+    wo1->usable_area_valid = saved_area_valid;
+
+    if (wv.ssd) {
+        woodland_ssd_destroy(&wv);
+    }
+    woodland_view_finish_handles(&wv);
+    wl_list_remove(&wv.link);
+    wlr_scene_node_destroy(&wv.scene_tree->node);
+    wlr_addon_set_finish(&ws_surf.addons);
+#endif
 
     wl_list_remove(&view_changed_listener.link);
     fini_xdg_view(&v);
