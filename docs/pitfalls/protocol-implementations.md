@@ -20,7 +20,7 @@
 ### 全局快捷键管理器（`treeland-shortcut-manager-v3`）
 - **独占性（Acquire）**：协议规定全局仅允许一个客户端持有 manager。若非 DDE 环境由 Woodland 自带的 `woodland-shortcutd` 抢占；DDE 环境下必须留给 `dde-daemon`。
 - **未生效动作与手势**：
-  - 动作编号 0..24、32..39 真实联动窗口操作、工作区与显示桌面；21、25..31、40..45 号动作当前置空。
+  - 动作编号 0..27、32..39 真实联动窗口操作、工作区、显示桌面与多任务视图；28..31、40..45 号动作当前置空。
   - **手势绑定（Gesture）只登记不触发**：Woodland 当前无触摸手势识别状态机，注册手势时记录 `gesture_unwired` 轨迹，切勿当成已支持。
 - **跨层接线**：键盘事件由 seat 模块转发至 `woodland_protocol_shortcuts_key()`；指针点击与滚轮事件通过 `server->shortcut_pointer_hook` 函数指针跨层分发，避免 shell/cursor 模块反向链接 protocol 库。
 

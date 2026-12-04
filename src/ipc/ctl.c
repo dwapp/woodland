@@ -29,6 +29,7 @@
 #include "focus.h"
 #include "ipc.h"
 #include "seat.h"
+#include "session_lock.h"
 #include "show_desktop.h"
 #include "ssd.h"
 #include "trace.h"
@@ -288,11 +289,16 @@ static bool ctl_show_desktop(struct woodland_server *server, const char *args,
     }
 
     if (!changed) {
-        /* 没东西可藏/可还原时如实报错，不返回一个"成功但什么都没发生" */
-        respond(out, "show_desktop", false,
-                woodland_show_desktop_is_active(server)
-                    ? "show-desktop is already active with no hidden window"
-                    : "no window to hide on this workspace");
+        /* 没东西可藏/可还原或条件不满足时如实报错，不返回一个"成功但什么都没发生" */
+        const char *reason = "no window to hide on this workspace";
+        if (woodland_session_lock_is_locked(server)) {
+            reason = "session is locked";
+        } else if (strcmp(mode, "on") == 0 && woodland_show_desktop_is_active(server)) {
+            reason = "show-desktop is already active";
+        } else if (strcmp(mode, "off") == 0 && !woodland_show_desktop_is_active(server)) {
+            reason = "show-desktop is not active";
+        }
+        respond(out, "show_desktop", false, reason);
         return false;
     }
     woodland_trace_add("action", 0, "debug-ctl show_desktop %s", mode);

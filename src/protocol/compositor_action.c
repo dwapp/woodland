@@ -391,7 +391,7 @@ bool woodland_proto_compositor_action_init(struct woodland_proto *proto)
         return false;
     }
     wlr_log(WLR_INFO,
-            "treeland-compositor-action-v1: workspace actions wired, 15-30 ignored");
+            "treeland-compositor-action-v1: workspace/show_desktop/multitask actions wired, 19-30 ignored");
     return true;
 }
 

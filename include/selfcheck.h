@@ -49,6 +49,8 @@ struct woodland_check {
  *   ssd_geometry_matches     SSD 缓存的内容尺寸与当前内容尺寸一致
  *   presentation_state_valid 呈现模式合法、非普通态具备恢复几何、与任务栏位同步
  *   dnd_icon                 拖拽图标树：拖拽中启用且置顶，空闲时关闭
+ *   switcher_snapshot        Alt+Tab 切换器快照一致性
+ *   show_desktop_state       显示桌面状态与逐窗口标记自洽
  *
  * 刻意不检查"窗口几何 == 期望几何"：configure 是否被客户端 ack 是异步的，
  * 刚发出去时几何必然还是旧的，那种断言只会制造假警报。

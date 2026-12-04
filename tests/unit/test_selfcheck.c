@@ -20,6 +20,7 @@
 #include <wlr/types/wlr_xdg_shell.h>
 
 #include "selfcheck.h"
+#include "show_desktop.h"
 #include "ssd.h"
 #include "util/json.h"
 #include "view.h"
@@ -88,7 +89,8 @@ int main(void) {
     wl_list_init(&server.views);
     wl_list_init(&server.workspaces);
     wl_list_init(&server.outputs);
-    /* 切换器 init 会订阅这三个信号（零初始化的 wl_signal 不能插链） */
+    /* 切换器 / 显示桌面 init 会订阅这些信号（零初始化的 wl_signal 不能插链） */
+    wl_signal_init(&server.view_mapped);
     wl_signal_init(&server.view_unmapped);
     wl_signal_init(&server.view_changed);
     server.scene = wlr_scene_create();
@@ -104,7 +106,7 @@ int main(void) {
     /* ---------- 空状态：全部通过 ---------- */
     struct woodland_check out[WOODLAND_SELFCHECK_MAX];
     int n = run(&server, out);
-    assert(n == 12);
+    assert(n == 13);
     assert_all_ok(&server, "empty");
 
     /* ---------- 壁纸树必须在 scene 最底层 ---------- */
@@ -258,6 +260,46 @@ int main(void) {
     assert_all_ok(&server, "switcher cancelled");
     woodland_window_switcher_finish(&server);
     assert(server.window_switcher == NULL);
+
+    /* ---------- show_desktop 状态一致性 ---------- */
+    assert(woodland_show_desktop_init(&server));
+    assert_all_ok(&server, "show_desktop initialized");
+
+    /* 未激活却残留隐藏标记 */
+    b.view.show_desktop_hidden = true;
+    n = run(&server, out);
+    const struct woodland_check *sd_chk = find(out, n, "show_desktop_state");
+    assert(!sd_chk->ok);
+    assert(strstr(sd_chk->actual, "inactive but flagged=1"));
+    b.view.show_desktop_hidden = false;
+    assert_all_ok(&server, "show_desktop clean again");
+
+    /* 正常进入显示桌面 */
+    assert(woodland_show_desktop_show(&server));
+    assert_all_ok(&server, "show_desktop active");
+
+    /* 激活态下被标记窗口没最小化 */
+    b.view.presentation.minimized = false;
+    n = run(&server, out);
+    sd_chk = find(out, n, "show_desktop_state");
+    assert(!sd_chk->ok);
+    assert(strstr(sd_chk->actual, "first view#2"));
+    b.view.presentation.minimized = true;
+    assert_all_ok(&server, "show_desktop minimized restored");
+
+    /* 激活态下被标记窗口跨到非当前工作区 */
+    b.view.workspace = &ws2;
+    n = run(&server, out);
+    sd_chk = find(out, n, "show_desktop_state");
+    assert(!sd_chk->ok);
+    assert(strstr(sd_chk->actual, "same_ws=0"));
+    b.view.workspace = &ws1;
+    assert_all_ok(&server, "show_desktop workspace restored");
+
+    assert(woodland_show_desktop_hide(&server));
+    assert_all_ok(&server, "show_desktop hidden restored");
+    woodland_show_desktop_finish(&server);
+    assert(server.show_desktop == NULL);
 
     /* ---------- xdg configure 的 activated 与状态不符 ---------- */
     fake_set_activated(&b, false);

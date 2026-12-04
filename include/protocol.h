@@ -85,8 +85,8 @@ struct wlr_surface;
  *             fullscreen 这些**语义**部分是完整的。
  *   treeland-shortcut-manager-v3：acquire 独占、bind/unbind 的四种
  *             bind_failure、capture 的 busy/not_active/aborted/interrupted
- *             与 activated 事件语义完整；动作 0..20、22..24、32..39 真接
- *             窗口/工作区/贴边/显示桌面逻辑，21 与 25..31、40..45 置空但可观测。
+ *             与 activated 事件语义完整；动作 0..27、32..39 真接
+ *             窗口/工作区/贴边/显示桌面/多任务视图逻辑，28..31、40..45 置空但可观测。
  *             swipe/hold 绑定能注册、查重、unbind，但 woodland 没有触摸
  *             手势识别状态机，只登记不触发（trace 明写 gesture_unwired）。
  *             多用户 session 的延迟 bind 与真正的特权判定同样未做（bind 只
