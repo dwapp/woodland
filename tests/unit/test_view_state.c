@@ -87,32 +87,6 @@ static void assert_selfcheck_all_ok(struct woodland_server *server, const char *
     }
 }
 
-/*
- * 只断言呈现状态不变量。用于那些**别的检查项本来就红**的阶段：前面的用例
- * （如切换器那段）用 fini_xdg_view() 直接摘链，没有走焦点回退，focused_view
- * 会留在已摘链的视图上，focused_view_valid 因此恒红——那是测试脚手架的既有
- * 状态，与被测的呈现状态无关，不能让它挡住本节的断言。
- */
-static void assert_presentation_ok(struct woodland_server *server, const char *stage)
-{
-    struct woodland_check checks[WOODLAND_SELFCHECK_MAX];
-    int n = woodland_selfcheck_collect(server, checks, WOODLAND_SELFCHECK_MAX);
-    assert(n > 0);
-    bool found = false;
-    for (int i = 0; i < n; i++) {
-        if (strcmp(checks[i].name, "presentation_state_valid") != 0) {
-            continue;
-        }
-        found = true;
-        if (!checks[i].ok) {
-            fprintf(stderr, "presentation_state_valid failed at %s: expected %s, got %s\n",
-                    stage, checks[i].expected, checks[i].actual);
-            assert(0);
-        }
-    }
-    assert(found);
-}
-
 static void init_xdg_view(struct test_xdg_view *tv, struct woodland_server *server,
                           struct woodland_workspace *ws, uint32_t id,
                           int x, int y, int w, int h, bool deco_csd)
@@ -151,6 +125,9 @@ static void init_xdg_view(struct test_xdg_view *tv, struct woodland_server *serv
 
 static void fini_xdg_view(struct test_xdg_view *tv)
 {
+    if (tv->view.server && tv->view.server->focused_view == &tv->view) {
+        woodland_focus_none(tv->view.server);
+    }
     if (tv->view.ssd) {
         woodland_ssd_destroy(&tv->view);
     }
@@ -806,7 +783,7 @@ int main(void)
     int ssd_h = 0;
     assert(woodland_ssd_content_size(&wv, &ssd_w, &ssd_h));
     assert(ssd_w == 1920 && ssd_h == 1040 - WOODLAND_SSD_TITLEBAR_H);
-    assert_presentation_ok(&server, "workarea xwayland maximized");
+    assert_selfcheck_all_ok(&server, "workarea xwayland maximized");
 
     struct wlr_box saved_area = wo1->usable_area;
     bool saved_area_valid = wo1->usable_area_valid;
@@ -819,7 +796,7 @@ int main(void)
     assert(woodland_ssd_content_size(&wv, &ssd_w, &ssd_h));
     /* 关键断言：少了 placement.c 里那次 sync_visuals，ssd_h 会停在 1008 */
     assert(ssd_w == 1920 && ssd_h == 900 - WOODLAND_SSD_TITLEBAR_H);
-    assert_presentation_ok(&server, "workarea resize synced visuals");
+    assert_selfcheck_all_ok(&server, "workarea resize synced visuals");
 
     wo1->usable_area = saved_area;
     wo1->usable_area_valid = saved_area_valid;
