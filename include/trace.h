@@ -46,7 +46,7 @@ bool woodland_trace_enabled(void);
  *   map / unmap / destroy / focus / focus_none / layer_focus / place /
  *   workspace / output_add / output_remove / cfg_apply / deco / bg_effect /
  *   action / appearance / shortcut / ftl / tearing / vt / snap / dnd /
- *   sec_ctx / xwindow / menu / multitask / switcher / spawn /
+ *   sec_ctx / xwindow / menu / multitask / switcher / show_desktop / spawn /
  *   remote_subsurface / dde_shell
  *
  * spawn 专指"合成器要不要 / 有没有拉起外部进程"（startup_cmd、

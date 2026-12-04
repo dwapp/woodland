@@ -31,6 +31,7 @@
 #include "placement.h"
 #include "protocol.h"
 #include "selfcheck.h"
+#include "show_desktop.h"
 #include "ssd.h"
 #include "trace.h"
 #include "util/json.h"
@@ -149,6 +150,10 @@ static const struct ipc_field_doc get_tree_fields[] = {
      "Alt+Tab switcher: active (bool), count (int: candidates in the "
      "snapshot), index (int: highlighted position, -1 = none), "
      "selected (int: view id under the highlight, 0 = none)"},
+    {"show_desktop", "obj",
+     "show-desktop state: available (bool), active (bool), "
+     "hidden_count (int: windows this feature hid), "
+     "restore_focus (int: view id that had focus before hiding, 0 = none)"},
     {"views", "obj[]",
      "per view: id, kind, z, title, app_id, tag, workspace, "
      "output, mapped, placed, mode, minimized, maximized, "
@@ -772,6 +777,8 @@ static void ipc_get_tree(struct woodland_server *server, struct woodland_json *o
     woodland_multitask_view_status(server, out);
     woodland_json_obj_key(&obj, "window_switcher");
     woodland_window_switcher_status(server, out);
+    woodland_json_obj_key(&obj, "show_desktop");
+    woodland_show_desktop_status(server, out);
 
 
     woodland_json_obj_key(&obj, "views");

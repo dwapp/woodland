@@ -29,6 +29,7 @@
 #include "focus.h"
 #include "ipc.h"
 #include "seat.h"
+#include "show_desktop.h"
 #include "ssd.h"
 #include "trace.h"
 #include "util/json.h"
@@ -56,6 +57,8 @@ static const struct ctl_cmd_doc ctl_docs[] = {
     {"always_on_top", "always_on_top <view_id> <0|1>", "set always-on-top state"},
     {"pin", "pin <view_id> <0|1>", "alias for always_on_top"},
     {"workspace", "workspace <name>", "switch to workspace by name (\"1\"..\"10\")"},
+    {"show_desktop", "show_desktop [on|off|toggle]",
+     "hide every normal window of the current workspace, restore the ones it hid, or toggle"},
     {"pointer_move", "pointer_move <x> <y>",
      "warp the cursor to layout coords and run the normal motion path"},
     {"pointer_button", "pointer_button <left|right|middle> <press|release|click>",
@@ -260,6 +263,43 @@ static bool ctl_workspace(struct woodland_server *server, const char *args,
     return true;
 }
 
+static bool ctl_show_desktop(struct woodland_server *server, const char *args,
+                             struct woodland_json *out)
+{
+    char mode[16] = "toggle";
+    char extra[8];
+    /* 参数可省略：省略就是 toggle，与协议里的 show_desktop 语义一致 */
+    const char *rest = next_token(args, mode, sizeof(mode));
+    if (rest && next_token(rest, extra, sizeof(extra))) {
+        respond(out, "show_desktop", false, "usage: show_desktop [on|off|toggle]");
+        return false;
+    }
+
+    bool changed = false;
+    if (strcmp(mode, "on") == 0) {
+        changed = woodland_show_desktop_show(server);
+    } else if (strcmp(mode, "off") == 0) {
+        changed = woodland_show_desktop_hide(server);
+    } else if (strcmp(mode, "toggle") == 0) {
+        changed = woodland_show_desktop_toggle(server);
+    } else {
+        respond(out, "show_desktop", false, "mode must be on|off|toggle");
+        return false;
+    }
+
+    if (!changed) {
+        /* 没东西可藏/可还原时如实报错，不返回一个"成功但什么都没发生" */
+        respond(out, "show_desktop", false,
+                woodland_show_desktop_is_active(server)
+                    ? "show-desktop is already active with no hidden window"
+                    : "no window to hide on this workspace");
+        return false;
+    }
+    woodland_trace_add("action", 0, "debug-ctl show_desktop %s", mode);
+    respond(out, "show_desktop", true, NULL);
+    return true;
+}
+
 static bool ctl_pointer_move(struct woodland_server *server, const char *args,
                              struct woodland_json *out)
 {
@@ -418,6 +458,8 @@ bool woodland_ipc_ctl_dispatch(struct woodland_server *server, const char *cmd, 
 
     if (strcmp(cmd, "workspace") == 0) {
         *ok = ctl_workspace(server, args, out);
+    } else if (strcmp(cmd, "show_desktop") == 0) {
+        *ok = ctl_show_desktop(server, args, out);
     } else if (strcmp(cmd, "pointer_move") == 0) {
         *ok = ctl_pointer_move(server, args, out);
     } else if (strcmp(cmd, "pointer_button") == 0) {

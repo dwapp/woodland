@@ -69,8 +69,9 @@ struct wlr_surface;
  *             —— 配置、场景托管、播放控制都在合成器里，但**解码不在**：
  *             图片/视频由外部 treeland-wallpaper-factory 渲染（见设计规格）。
  *   部分实现：treeland-compositor-action 的 workspace_1..12 / prev / next
- *             —— 真接 woodland_workspace_switch()；其余 15..30 号动作
- *             （show-desktop、多任务、缩放、FPS、锁屏、关机菜单、用户切换）
+ *             —— 真接 woodland_workspace_switch()；show_desktop(15) 接
+ *             显示桌面状态机；16..18 多任务视图；其余 19..30 号动作
+ *             （缩放、FPS、锁屏、关机菜单、用户切换）
  *             置空但可观测（trace / wctl / 日志），不假装生效。bind 的
  *             "非特权客户端"判定只挡沙箱连接：用户 socket 本身限同 uid，
  *             特权边界统一交给 wp_security_context_manager_v1，woodland 不
@@ -84,8 +85,8 @@ struct wlr_surface;
  *             fullscreen 这些**语义**部分是完整的。
  *   treeland-shortcut-manager-v3：acquire 独占、bind/unbind 的四种
  *             bind_failure、capture 的 busy/not_active/aborted/interrupted
- *             与 activated 事件语义完整；动作 0..20、22..23、32..39 真接
- *             窗口/工作区/贴边逻辑，21 与 24..31、40..45 置空但可观测。
+ *             与 activated 事件语义完整；动作 0..20、22..24、32..39 真接
+ *             窗口/工作区/贴边/显示桌面逻辑，21 与 25..31、40..45 置空但可观测。
  *             swipe/hold 绑定能注册、查重、unbind，但 woodland 没有触摸
  *             手势识别状态机，只登记不触发（trace 明写 gesture_unwired）。
  *             多用户 session 的延迟 bind 与真正的特权判定同样未做（bind 只
@@ -168,7 +169,8 @@ enum woodland_protocol_action_class {
     WOODLAND_PROTO_ACTION_WORKSPACE_PREV,
     WOODLAND_PROTO_ACTION_WORKSPACE_NEXT,
     WOODLAND_PROTO_ACTION_MULTITASK,    /* open/close/toggle_multitask_view (16..18) */
-    WOODLAND_PROTO_ACTION_UNSUPPORTED,  /* 15, 19..30：woodland 暂无对应状态机 */
+    WOODLAND_PROTO_ACTION_SHOW_DESKTOP, /* show_desktop (15) */
+    WOODLAND_PROTO_ACTION_UNSUPPORTED,  /* 19..30：woodland 暂无对应状态机 */
 };
 
 enum woodland_protocol_action_class
@@ -250,6 +252,7 @@ enum woodland_shortcut_action_class {
     WOODLAND_SC_ACTION_VIEW,          /* 最大化/最小化/关闭/移动/缩放 */
     WOODLAND_SC_ACTION_MOVE_WORKSPACE,
     WOODLAND_SC_ACTION_MULTITASK,     /* open/close/toggle_multitask_view (25..27) */
+    WOODLAND_SC_ACTION_SHOW_DESKTOP,  /* show_desktop (24) */
     WOODLAND_SC_ACTION_TILE,
     WOODLAND_SC_ACTION_UNSUPPORTED,    /* woodland 暂无对应 shell 状态机 */
 };

@@ -103,6 +103,13 @@ struct woodland_view {
     bool mapped;
     bool placed; // 是否已做过首次放置（remap 不再重摆）
     struct woodland_view_presentation presentation;
+    /*
+     * 这个窗口是被"显示桌面"藏起来的（presentation.minimized 只是结果）。
+     *
+     * 有了它，还原时只拉起自己藏的那些，用户先前手动最小化的窗口不受影响。
+     * 窗口被用户/客户端单独恢复时由 woodland_view_set_minimized() 清掉。
+     */
+    bool show_desktop_hidden;
     bool always_on_top;
     bool attention;
     /*

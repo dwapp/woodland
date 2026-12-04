@@ -47,6 +47,8 @@ struct wlr_pointer_constraint_v1;
 struct woodland_window_menu;
 struct woodland_multitask_view;
 struct woodland_window_switcher;
+/* 显示桌面：不透明状态，接口见 show_desktop.h */
+struct woodland_show_desktop;
 
 /**
  * treeland-appearance 的持久化写入口（由 server 层实现，协议层经
@@ -212,6 +214,12 @@ struct woodland_server {
      * shell 私有状态更好查（wctl get_tree 直接读，不用树外挂账）。
      */
     struct woodland_window_switcher *window_switcher;
+    /*
+     * 显示桌面（show-desktop）的会话级状态：是否处于该模式、藏起来之前的
+     * 焦点 id。逐窗口的归属标记在 view->show_desktop_hidden 上，窗口销毁
+     * 时随结构体消失，这里不另存窗口指针。
+     */
+    struct woodland_show_desktop *show_desktop;
     /* 前置抓取上下文（按下时记录，避免客户端 request_move 的 RPC 往返丢失初速度） */
     struct {
         struct woodland_view *view;

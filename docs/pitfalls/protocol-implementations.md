@@ -13,14 +13,14 @@
 - **跨层通知**：工作区切换或输出插拔时，需触发 `server->workspace_changed` 钩子通知壁纸子系统重新裁决可见性。
 
 ### 合成器动作（`treeland-compositor-action-v1`）
-- **实现范围**：工作区切换动作（`workspace_1..12`、`prev`、`next`）真实联动 `woodland_workspace_switch()`。
-- **置空动作（No-op）**：15..30 号动作（包括 show-desktop、多任务视图、缩放、FPS 显示、锁屏、关机菜单、用户切换等）暂未接入具体实现——仅记录 `action` 轨迹并更新 `wctl get_tree` 的状态，不发事件也不改状态。排查时切勿将“请求未报错”误当成“动作已生效”。
+- **实现范围**：工作区切换动作（`workspace_1..12`、`prev`、`next`）真实联动 `woodland_workspace_switch()`；15（show_desktop）接 `woodland_show_desktop_toggle()`；16..18 接多任务视图。
+- **置空动作（No-op）**：19..30 号动作（缩放、FPS 显示、锁屏、关机菜单、用户切换等）暂未接入具体实现——仅记录 `action` 轨迹并更新 `wctl get_tree` 的状态，不发事件也不改状态。排查时切勿将“请求未报错”误当成“动作已生效”。
 - **权限边界**：bind 校验仅针对沙箱客户端进行拦截（基于 `wp_security_context_manager_v1`），同 UID 用户直接放行。Woodland 不依赖 DDE 的 privilege 外部鉴权服务。
 
 ### 全局快捷键管理器（`treeland-shortcut-manager-v3`）
 - **独占性（Acquire）**：协议规定全局仅允许一个客户端持有 manager。若非 DDE 环境由 Woodland 自带的 `woodland-shortcutd` 抢占；DDE 环境下必须留给 `dde-daemon`。
 - **未生效动作与手势**：
-  - 动作编号 0..20、22..23、32..39 真实联动窗口操作与工作区；21、24..31、40..45 号动作当前置空。
+  - 动作编号 0..24、32..39 真实联动窗口操作、工作区与显示桌面；21、25..31、40..45 号动作当前置空。
   - **手势绑定（Gesture）只登记不触发**：Woodland 当前无触摸手势识别状态机，注册手势时记录 `gesture_unwired` 轨迹，切勿当成已支持。
 - **跨层接线**：键盘事件由 seat 模块转发至 `woodland_protocol_shortcuts_key()`；指针点击与滚轮事件通过 `server->shortcut_pointer_hook` 函数指针跨层分发，避免 shell/cursor 模块反向链接 protocol 库。
 
