@@ -1,3 +1,7 @@
+# headless 合成器骨架：多个 UI/状态机测试共用同一套初始化与逆序销毁。
+# 各测试仍可以在这个骨架上加自己的工作区/视图，不改变 harness 的职责。
+test_harness_src = files('harness.c')
+
 test_log = executable('test_log', 'test_log.c',
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,
@@ -352,13 +356,14 @@ test_dnd = executable('test_dnd', 'test_dnd.c',
   include_directories: woodland_inc,
   link_with: [dnd_lib, trace_lib, util_lib])
 test('dnd', test_dnd, suite: ['unit', 'quick'])
-test_window_menu = executable('test_window_menu', 'test_window_menu.c',
+test_window_menu = executable('test_window_menu', ['test_window_menu.c', test_harness_src],
   dependencies: [scene_deps, wayland_server, pangocairo, cairo, xkbcommon],
   include_directories: woodland_inc,
   link_with: [shell_lib, output_lib, cursor_lib, workspace_lib, ssd_lib, effect_lib, layer_lib, session_lock_lib, capture_lib, util_lib, trace_lib, dnd_lib] + xwayland_libs)
 test('window_menu', test_window_menu, suite: ['unit', 'quick'])
 
-test_multitask_view = executable('test_multitask_view', 'test_multitask_view.c',
+test_multitask_view = executable('test_multitask_view',
+  ['test_multitask_view.c', test_harness_src],
   dependencies: [scene_deps, wayland_server, pangocairo, cairo, xkbcommon],
   include_directories: woodland_inc,
   link_with: [shell_lib, output_lib, cursor_lib, workspace_lib, ssd_lib, effect_lib, layer_lib, session_lock_lib, capture_lib, util_lib, trace_lib, dnd_lib] + xwayland_libs)
@@ -366,7 +371,8 @@ test('multitask_view', test_multitask_view, suite: ['unit', 'quick'])
 
 # Alt+Tab 切换器：下标轮转、候选快照、中途掉窗口。要真 scene（面板是 cairo
 # 画的 buffer），所以依赖列表跟 test_window_menu 一样。
-test_window_switcher = executable('test_window_switcher', 'test_window_switcher.c',
+test_window_switcher = executable('test_window_switcher',
+  ['test_window_switcher.c', test_harness_src],
   dependencies: [scene_deps, wayland_server, pangocairo, cairo, xkbcommon],
   include_directories: woodland_inc,
   link_with: [shell_lib, output_lib, cursor_lib, workspace_lib, ssd_lib, effect_lib, layer_lib, session_lock_lib, capture_lib, util_lib, trace_lib, dnd_lib] + xwayland_libs)
