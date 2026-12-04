@@ -61,11 +61,17 @@ struct ipc_field_doc {
     const char *desc;
 };
 
-struct ipc_cmd_doc {
-    const char *name;
+/*
+ * 命令表同时承担三件事：匹配命令名（含别名）、生成 help、决定调用哪个
+ * handler。三处不再各维护一份，新增命令只改这张表。
+ */
+struct ipc_command {
+    const char *const *names;   /* 第一个是规范名，其余为别名，NULL 结尾 */
     const char *desc;
     const struct ipc_field_doc *fields;
     size_t nfields;
+    bool (*handler)(struct woodland_server *server, const char *args,
+                    struct woodland_json *out);
 };
 
 /* 字段数从数组大小算，不手数——手数迟早数错 */
@@ -264,46 +270,78 @@ static const struct ipc_field_doc wait_fields[] = {
 static const struct ipc_field_doc help_fields[] = {
     {"commands", "obj[]", "this list: name, desc, fields[{name,type,desc}]"},
 };
-static const struct ipc_cmd_doc ipc_cmd_docs[] = {
-    {"ping", "liveness probe", ping_fields, IPC_FIELDS_LEN(ping_fields)},
-    {"get_tree", "full compositor state", get_tree_fields, IPC_FIELDS_LEN(get_tree_fields)},
-    {"get_focus", "who has focus and why (recorded vs keyboard)", get_focus_fields_doc,
-     IPC_FIELDS_LEN(get_focus_fields_doc)},
-    {"get_trace", "recent state-change decisions (needs --trace)", get_trace_fields,
-     IPC_FIELDS_LEN(get_trace_fields)},
-    {"get_listeners",
+/* handler 原型：表在上面，实现在后面；新增命令时两边一起补 */
+static bool ipc_cmd_help(struct woodland_server *server, const char *args,
+                         struct woodland_json *out);
+static bool ipc_cmd_ping(struct woodland_server *server, const char *args,
+                         struct woodland_json *out);
+static bool ipc_cmd_get_tree(struct woodland_server *server, const char *args,
+                             struct woodland_json *out);
+static bool ipc_cmd_get_focus(struct woodland_server *server, const char *args,
+                              struct woodland_json *out);
+static bool ipc_cmd_get_trace(struct woodland_server *server, const char *args,
+                              struct woodland_json *out);
+static bool ipc_cmd_get_listeners(struct woodland_server *server, const char *args,
+                                  struct woodland_json *out);
+static bool ipc_cmd_dump_scene(struct woodland_server *server, const char *args,
+                               struct woodland_json *out);
+static bool ipc_cmd_self_check(struct woodland_server *server, const char *args,
+                               struct woodland_json *out);
+static bool ipc_cmd_get_config(struct woodland_server *server, const char *args,
+                               struct woodland_json *out);
+static bool ipc_cmd_reload_config(struct woodland_server *server, const char *args,
+                                  struct woodland_json *out);
+static bool ipc_cmd_pixel(struct woodland_server *server, const char *args,
+                          struct woodland_json *out);
+static bool ipc_cmd_screenshot(struct woodland_server *server, const char *args,
+                               struct woodland_json *out);
+static bool ipc_cmd_wait(struct woodland_server *server, const char *args,
+                         struct woodland_json *out);
+
+static const char *const ping_names[] = {"ping", NULL};
+static const char *const get_tree_names[] = {"get_tree", NULL};
+static const char *const get_focus_names[] = {"get_focus", NULL};
+static const char *const get_trace_names[] = {"get_trace", NULL};
+static const char *const get_listeners_names[] = {"get_listeners", NULL};
+static const char *const dump_scene_names[] = {"dump_scene", NULL};
+static const char *const self_check_names[] = {"self_check", "self-check", NULL};
+static const char *const get_config_names[] = {"get_config", "get-config", "config", NULL};
+static const char *const reload_config_names[] = {"reload_config", "reload-config", "reload",
+                                                  NULL};
+static const char *const pixel_names[] = {"pixel", NULL};
+static const char *const screenshot_names[] = {"screenshot", NULL};
+static const char *const wait_names[] = {"wait", NULL};
+static const char *const help_names[] = {"help", NULL};
+
+static const struct ipc_command ipc_commands[] = {
+    {ping_names, "liveness probe", ping_fields, IPC_FIELDS_LEN(ping_fields), ipc_cmd_ping},
+    {get_tree_names, "full compositor state", get_tree_fields,
+     IPC_FIELDS_LEN(get_tree_fields), ipc_cmd_get_tree},
+    {get_focus_names, "who has focus and why (recorded vs keyboard)", get_focus_fields_doc,
+     IPC_FIELDS_LEN(get_focus_fields_doc), ipc_cmd_get_focus},
+    {get_trace_names, "recent state-change decisions (needs --trace)", get_trace_fields,
+     IPC_FIELDS_LEN(get_trace_fields), ipc_cmd_get_trace},
+    {get_listeners_names,
      "wl_listener registry: registration order is "
      "call order (see AGENTS.md pitfall 2)",
-     get_listeners_fields, IPC_FIELDS_LEN(get_listeners_fields)},
-    {"dump_scene", "wlr_scene graph as JSON (for drawn-but-invisible bugs)", dump_scene_fields,
-     IPC_FIELDS_LEN(dump_scene_fields)},
-    {"self_check", "invariant assertions (alias: self-check)", self_check_fields,
-     IPC_FIELDS_LEN(self_check_fields)},
-    {"get_config", "runtime configuration as JSON", get_config_fields,
-     IPC_FIELDS_LEN(get_config_fields)},
-    {"reload_config", "hot-reload configuration from file", reload_config_fields,
-     IPC_FIELDS_LEN(reload_config_fields)},
-    {"pixel", "sample one rendered pixel at layout coords with scene attribution",
-     pixel_fields, IPC_FIELDS_LEN(pixel_fields)},
-    {"screenshot", "sample a region (or output) with dominant colors and expected match",
-     screenshot_fields, IPC_FIELDS_LEN(screenshot_fields)},
-    {"wait", "block until condition holds or timeout=<ms> expires",
-     wait_fields, IPC_FIELDS_LEN(wait_fields)},
-    {"help", "this response", help_fields, IPC_FIELDS_LEN(help_fields)},
+     get_listeners_fields, IPC_FIELDS_LEN(get_listeners_fields), ipc_cmd_get_listeners},
+    {dump_scene_names, "wlr_scene graph as JSON (for drawn-but-invisible bugs)",
+     dump_scene_fields, IPC_FIELDS_LEN(dump_scene_fields), ipc_cmd_dump_scene},
+    {self_check_names, "invariant assertions (alias: self-check)", self_check_fields,
+     IPC_FIELDS_LEN(self_check_fields), ipc_cmd_self_check},
+    {get_config_names, "runtime configuration as JSON", get_config_fields,
+     IPC_FIELDS_LEN(get_config_fields), ipc_cmd_get_config},
+    {reload_config_names, "hot-reload configuration from file", reload_config_fields,
+     IPC_FIELDS_LEN(reload_config_fields), ipc_cmd_reload_config},
+    {pixel_names, "sample one rendered pixel at layout coords with scene attribution",
+     pixel_fields, IPC_FIELDS_LEN(pixel_fields), ipc_cmd_pixel},
+    {screenshot_names,
+     "sample a region (or output) with dominant colors and expected match",
+     screenshot_fields, IPC_FIELDS_LEN(screenshot_fields), ipc_cmd_screenshot},
+    {wait_names, "block until condition holds or timeout=<ms> expires", wait_fields,
+     IPC_FIELDS_LEN(wait_fields), ipc_cmd_wait},
+    {help_names, "this response", help_fields, IPC_FIELDS_LEN(help_fields), ipc_cmd_help},
 };
-
-/*
- * 和 dispatch() 的同步哨兵。dispatch 是手写的 if-else 链，docs 是这张
- * 表，两边没有编译期的绑定——加命令时只改 docs 不改 dispatch（或反之）
- * 不会有任何报错。这行断言把命令数钉死在 IPC_CMD_COUNT：改了 docs 的
- * 条目数而忘了碰计数（或反过来），编译立刻失败，逼着添加命令的人
- * 把 dispatch、docs、计数三处一起过一遍。dispatch 单边新增依然没有
- * 编译期防护——那条靠评审兜底。
- */
-#define IPC_CMD_COUNT 13
-_Static_assert(sizeof(ipc_cmd_docs) / sizeof(ipc_cmd_docs[0]) == IPC_CMD_COUNT,
-               "ipc_cmd_docs changed: update dispatch() and IPC_CMD_COUNT "
-               "together (add one, bump the other)");
 
 /* ==================== JSON 拼装小工具 ==================== */
 
@@ -1032,7 +1070,7 @@ static bool ipc_reload_config(struct woodland_server *server, struct woodland_js
 
 /* ==================== 分发 ==================== */
 
-/* help 的输出从 ipc_cmd_docs 生成：表是唯一事实源，不会和实现漂移 */
+/* help 的输出从 ipc_commands 生成：表是唯一事实源，不会和实现漂移 */
 static void ipc_help(const struct woodland_server *server, struct woodland_json *out)
 {
     struct woodland_json_obj obj;
@@ -1043,13 +1081,13 @@ static void ipc_help(const struct woodland_server *server, struct woodland_json 
     woodland_json_obj_key(&obj, "commands");
     struct woodland_json_arr cmds;
     woodland_json_arr_open(&cmds, out);
-    for (size_t i = 0; i < sizeof(ipc_cmd_docs) / sizeof(ipc_cmd_docs[0]); i++) {
-        const struct ipc_cmd_doc *doc = &ipc_cmd_docs[i];
+    for (size_t i = 0; i < sizeof(ipc_commands) / sizeof(ipc_commands[0]); i++) {
+        const struct ipc_command *doc = &ipc_commands[i];
         woodland_json_arr_sep(&cmds);
 
         struct woodland_json_obj cmd_obj;
         woodland_json_obj_open(&cmd_obj, out);
-        woodland_json_obj_str(&cmd_obj, "name", doc->name);
+        woodland_json_obj_str(&cmd_obj, "name", doc->names[0]);
         woodland_json_obj_str(&cmd_obj, "desc", doc->desc);
 
         woodland_json_obj_key(&cmd_obj, "fields");
@@ -1082,6 +1120,119 @@ static void respond_error(struct woodland_json *out, const char *cmd, const char
     woodland_json_obj_close(&obj);
 }
 
+/* ==================== 命令 handler ==================== */
+
+static bool ipc_cmd_help(struct woodland_server *server, const char *args,
+                         struct woodland_json *out)
+{
+    (void)args;
+    ipc_help(server, out);
+    return true;
+}
+
+static bool ipc_cmd_ping(struct woodland_server *server, const char *args,
+                         struct woodland_json *out)
+{
+    (void)server;
+    (void)args;
+    struct woodland_json_obj obj;
+    woodland_json_obj_open(&obj, out);
+    woodland_json_obj_bool(&obj, "ok", true);
+    woodland_json_obj_str(&obj, "cmd", "ping");
+    woodland_json_obj_int(&obj, "pid", (long long)getpid());
+    woodland_json_obj_close(&obj);
+    return true;
+}
+
+static bool ipc_cmd_get_tree(struct woodland_server *server, const char *args,
+                             struct woodland_json *out)
+{
+    (void)args;
+    ipc_get_tree(server, out);
+    return true;
+}
+
+static bool ipc_cmd_get_focus(struct woodland_server *server, const char *args,
+                              struct woodland_json *out)
+{
+    (void)args;
+    ipc_get_focus(server, out);
+    return true;
+}
+
+static bool ipc_cmd_get_trace(struct woodland_server *server, const char *args,
+                              struct woodland_json *out)
+{
+    (void)server;
+    (void)args;
+    /* 未开 --trace 时也回 200：是一份 enabled=false 的完整响应，
+     * 脚本不用为"有没有开"分叉 */
+    woodland_trace_dump(out);
+    return true;
+}
+
+static bool ipc_cmd_get_listeners(struct woodland_server *server, const char *args,
+                                  struct woodland_json *out)
+{
+    (void)server;
+    (void)args;
+    /* 注册序号即调用顺序：一眼看出漏注册/顺序反了 */
+    woodland_listener_dump(out);
+    return true;
+}
+
+static bool ipc_cmd_dump_scene(struct woodland_server *server, const char *args,
+                               struct woodland_json *out)
+{
+    (void)args;
+    ipc_dump_scene(server, out);
+    return true;
+}
+
+static bool ipc_cmd_self_check(struct woodland_server *server, const char *args,
+                               struct woodland_json *out)
+{
+    (void)args;
+    /* selfcheck_run 用 first=false 接着这个写了一半的对象继续 */
+    woodland_json_raw(out, "{\"cmd\":\"self_check\"");
+    int failures = woodland_selfcheck_run(server, out);
+    woodland_json_raw(out, "}");
+    return failures == 0;
+}
+
+static bool ipc_cmd_get_config(struct woodland_server *server, const char *args,
+                               struct woodland_json *out)
+{
+    (void)args;
+    ipc_get_config(server, out);
+    return true;
+}
+
+static bool ipc_cmd_reload_config(struct woodland_server *server, const char *args,
+                                  struct woodland_json *out)
+{
+    (void)args;
+    return ipc_reload_config(server, out);
+}
+
+static bool ipc_cmd_pixel(struct woodland_server *server, const char *args,
+                          struct woodland_json *out)
+{
+    return woodland_ipc_cmd_pixel(server, args, out);
+}
+
+static bool ipc_cmd_screenshot(struct woodland_server *server, const char *args,
+                               struct woodland_json *out)
+{
+    return woodland_ipc_cmd_screenshot(server, args, out);
+}
+
+static bool ipc_cmd_wait(struct woodland_server *server, const char *args,
+                         struct woodland_json *out)
+{
+    return woodland_ipc_cmd_wait_sync(server, args, out);
+}
+
 static bool dispatch(struct woodland_server *server, const char *line, struct woodland_json *out)
 {
     /* 取第一个空白分隔的词作为命令名 */
@@ -1107,66 +1258,13 @@ static bool dispatch(struct woodland_server *server, const char *line, struct wo
             return ctl_ok;
         }
     }
-    if (strcmp(cmd, "help") == 0) {
-        ipc_help(server, out);
-        return true;
-    }
-    if (strcmp(cmd, "ping") == 0) {
-        struct woodland_json_obj obj;
-        woodland_json_obj_open(&obj, out);
-        woodland_json_obj_bool(&obj, "ok", true);
-        woodland_json_obj_str(&obj, "cmd", "ping");
-        woodland_json_obj_int(&obj, "pid", (long long)getpid());
-        woodland_json_obj_close(&obj);
-        return true;
-    }
-    if (strcmp(cmd, "get_tree") == 0) {
-        ipc_get_tree(server, out);
-        return true;
-    }
-    if (strcmp(cmd, "get_focus") == 0) {
-        ipc_get_focus(server, out);
-        return true;
-    }
-    if (strcmp(cmd, "get_trace") == 0) {
-        /* 未开 --trace 时也回 200：是一份 enabled=false 的完整响应，
-         * 脚本不用为"有没有开"分叉 */
-        woodland_trace_dump(out);
-        return true;
-    }
-    if (strcmp(cmd, "get_listeners") == 0) {
-        /* 注册序号即调用顺序：一眼看出漏注册/顺序反了 */
-        woodland_listener_dump(out);
-        return true;
-    }
-    if (strcmp(cmd, "dump_scene") == 0) {
-        ipc_dump_scene(server, out);
-        return true;
-    }
-    if (strcmp(cmd, "self_check") == 0 || strcmp(cmd, "self-check") == 0) {
-        /* selfcheck_run 用 first=false 接着这个写了一半的对象继续 */
-        woodland_json_raw(out, "{\"cmd\":\"self_check\"");
-        int failures = woodland_selfcheck_run(server, out);
-        woodland_json_raw(out, "}");
-        return failures == 0;
-    }
-    if (strcmp(cmd, "get_config") == 0 || strcmp(cmd, "get-config") == 0 ||
-        strcmp(cmd, "config") == 0) {
-        ipc_get_config(server, out);
-        return true;
-    }
-    if (strcmp(cmd, "reload_config") == 0 || strcmp(cmd, "reload-config") == 0 ||
-        strcmp(cmd, "reload") == 0) {
-        return ipc_reload_config(server, out);
-    }
-    if (strcmp(cmd, "pixel") == 0) {
-        return woodland_ipc_cmd_pixel(server, p + n, out);
-    }
-    if (strcmp(cmd, "screenshot") == 0) {
-        return woodland_ipc_cmd_screenshot(server, p + n, out);
-    }
-    if (strcmp(cmd, "wait") == 0) {
-        return woodland_ipc_cmd_wait_sync(server, p + n, out);
+    for (size_t i = 0; i < sizeof(ipc_commands) / sizeof(ipc_commands[0]); i++) {
+        const struct ipc_command *command = &ipc_commands[i];
+        for (const char *const *name = command->names; *name; name++) {
+            if (strcmp(cmd, *name) == 0) {
+                return command->handler(server, p + n, out);
+            }
+        }
     }
 
     respond_error(out, cmd, "unknown command, try 'help'");
