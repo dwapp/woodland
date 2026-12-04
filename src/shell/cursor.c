@@ -13,6 +13,7 @@
 #include <wlr/xwayland.h>
 #endif
 #include "util/listener.h"
+#include "util/surface.h"
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
@@ -27,7 +28,6 @@
 #include "focus.h"
 #include "ime.h"
 #include "layer.h"
-#include "protocol.h"
 #include "session_lock.h"
 #include "shell_internal.h"
 #include "ssd.h"

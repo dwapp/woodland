@@ -32,6 +32,8 @@ jobs:
             weston imagemagick file xterm \
             openbsd-netcat scdoc
       - uses: actions/checkout@v4
+      - name: Check layering
+        run: ./tools/check-layering.sh
       - name: Check dependencies
         run: ./tools/check-deps.sh
       - name: Build & Test (no-effects)

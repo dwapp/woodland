@@ -25,6 +25,7 @@
 #include "protocol.h"
 #include "ssd.h"
 #include "util/json.h"
+#include "util/surface.h"
 #include "view.h"
 #include "window_menu.h"
 #include "woodland.h"

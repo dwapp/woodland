@@ -36,6 +36,7 @@
 #include "seat.h"
 #include "session_lock.h"
 #include "util/json.h"
+#include "util/surface.h"
 #include "view.h"
 #include "woodland.h"
 #include "woodland_config.h"

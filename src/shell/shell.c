@@ -16,6 +16,7 @@
  * 分工的边界是"谁拥有状态、谁只读它"，不是按行数切。
  */
 #include "util/listener.h"
+#include "util/surface.h"
 #include <stdlib.h>
 
 #include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
@@ -38,7 +39,6 @@
 #include "layer.h"
 #include "output.h"
 #include "placement.h"
-#include "protocol.h"
 #include "selfcheck.h"
 #include "session_lock.h"
 #include "shell_internal.h"

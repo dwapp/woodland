@@ -24,6 +24,7 @@ meson test -C build --suite quick       # 子集分层：quick | unit | smoke | 
 ./tools/verify.sh --quick               # 仅快速子集（compile + --suite quick）
 ./tools/verify.sh --json                # 输出机器可读 JSON 摘要（支持 --fail-on-skip）
 ./tools/check-deps.sh                   # 检查构建/冒烟依赖（支持 --json / --strict）
+./tools/check-layering.sh               # 检查 shell/protocol/下层模块的 include 与链接方向
 ```
 
 - **特性开关**（`meson_options.txt`）：`effects`（默认 true）、`xwayland`（默认 true）、`tiling-layout`（默认 false）、`test`（默认 false）。由 `build/config.h` 导出 `WOODLAND_HAVE_*` 宏。
@@ -64,6 +65,7 @@ wctl wait <cond> [key=val...]  # 等待事件/状态/像素就绪（替代脚本
    - 每个新源文件顶部必须带单行 `// SPDX-License-Identifier: GPL-2.0-only`。
    - 保持 diff 最小，禁止无关联代码格式化。
    - **禁止直接 push 到 `main`**：必须通过分支和 PR 合入，保持线性提交历史。
+   - **依赖方向**：`shell_lib` 不得反向链接 `protocol_lib`；下层模块不直接 include `protocol.h`。CI 用 `./tools/check-layering.sh` 强制这些边界。
 3. **资源释放纪律**：各子模块 `finish` 必须与初始化严格逆序释放，遵循“先判空、再销毁、置 NULL”的幂等原则。
 4. **调试红线**：**绝不要用 gdb/lldb 的 `run` 或 `r` 调试合成器**（主循环正常阻塞于 `ep_poll`，永不返回）。验证靠自动化测试、运行时状态查 `wctl`、前台日志看 `wlr_log`。
 5. **scenefx 核心硬约束**（特效构建）：

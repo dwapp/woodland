@@ -6,7 +6,7 @@
  * 而它们决定的却是"要不要在别人家里接管全局快捷键"这种有后果的事。
  */
 #include "util/env.h"
-#include "protocol.h"
+#include "util/surface.h"
 
 #include <stdlib.h>
 #include <string.h>
