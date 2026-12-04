@@ -547,6 +547,10 @@ static void shortcut_binding_free(struct shortcut_binding *binding)
     free(binding);
 }
 
+static bool shortcut_hint_label(struct woodland_server *server,
+                                enum woodland_shortcut_hint hint,
+                                char *buf, size_t len);
+
 static struct shortcut_binding *find_binding_by_name(struct woodland_proto_shortcut *sc,
                                                       const char *name)
 {
@@ -1441,6 +1445,8 @@ bool woodland_proto_shortcut_init(struct woodland_proto *proto)
                                shortcut_handle_focus_change, "shortcut.focus_change");
     /* 指针事件从 shell/cursor.c 进来，用 server 上的钩子跨层，不反向链接 */
     sc->server->shortcut_pointer_hook = woodland_protocol_shortcuts_pointer;
+    /* 窗口菜单的键位提示查同一张 binding 表（同样不反向链接 protocol_lib） */
+    sc->server->shortcut_hint_hook = shortcut_hint_label;
 
     sc->global = wl_global_create(sc->server->display,
                                   &treeland_shortcut_manager_v3_interface,
@@ -1465,6 +1471,9 @@ void woodland_proto_shortcut_finish(struct woodland_proto *proto)
         sc->global = NULL;
     }
     sc->server->shortcut_pointer_hook = NULL;
+    if (sc->server->shortcut_hint_hook == shortcut_hint_label) {
+        sc->server->shortcut_hint_hook = NULL;
+    }
     wl_list_remove(&sc->focus_change.link);
     /*
      * global 销毁不会带走已 bind 的 resource。先销毁所有 capture / manager
@@ -1488,6 +1497,61 @@ void woodland_proto_shortcut_finish(struct woodland_proto *proto)
     }
     free(sc);
     proto->shortcut = NULL;
+}
+
+/* hint 是窗口菜单的语义分类，协议动作号只在这里出现一次 */
+static bool shortcut_hint_action(enum woodland_shortcut_hint hint, uint32_t *action)
+{
+    switch (hint) {
+    case WOODLAND_SC_HINT_MAXIMIZE:
+        *action = TREELAND_SHORTCUT_MANAGER_V3_ACTION_MAXIMIZE;
+        return true;
+    case WOODLAND_SC_HINT_RESTORE:
+        *action = TREELAND_SHORTCUT_MANAGER_V3_ACTION_CANCEL_MAXIMIZE;
+        return true;
+    case WOODLAND_SC_HINT_MINIMIZE:
+        *action = TREELAND_SHORTCUT_MANAGER_V3_ACTION_MINIMIZE;
+        return true;
+    case WOODLAND_SC_HINT_CLOSE:
+        *action = TREELAND_SHORTCUT_MANAGER_V3_ACTION_CLOSE_WINDOW;
+        return true;
+    default:
+        return false;
+    }
+}
+
+static bool shortcut_hint_label(struct woodland_server *server,
+                                enum woodland_shortcut_hint hint,
+                                char *buf, size_t len)
+{
+    if (!buf || len == 0) {
+        return false;
+    }
+    buf[0] = '\0';
+    struct woodland_proto_shortcut *sc =
+        (server && server->proto) ? server->proto->shortcut : NULL;
+    if (!sc) {
+        return false;
+    }
+    uint32_t action = 0;
+    if (!shortcut_hint_action(hint, &action)) {
+        return false;
+    }
+    /*
+     * binding 表按注册顺序倒排（wl_list_insert 到头部）。多个键绑到同一
+     * 动作时展示最近注册的那个；这就是当前按下会先命中的那条。
+     */
+    struct shortcut_binding *binding;
+    wl_list_for_each(binding, &sc->bindings, link)
+    {
+        if (binding->kind != SC_KIND_KEY || binding->action != action ||
+            binding->key.text[0] == '\0') {
+            continue;
+        }
+        snprintf(buf, len, "%s", binding->key.text);
+        return true;
+    }
+    return false;
 }
 
 void woodland_protocol_shortcut_status(struct woodland_server *server,

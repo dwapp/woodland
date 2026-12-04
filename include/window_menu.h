@@ -38,7 +38,8 @@ enum window_menu_action {
 
 struct window_menu_item {
     char text[64];
-    char shortcut[16];
+    /* 与 shortcut 协议的 PortableText 同宽，避免长组合被静默截断 */
+    char shortcut[64];
     bool is_separator;
     bool enabled;
     bool checked;

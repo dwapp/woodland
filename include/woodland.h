@@ -88,6 +88,19 @@ struct woodland_snap_preview {
     struct woodland_view *pending_view;
 };
 
+/*
+ * 窗口菜单要展示的「这个动作当前绑了什么键」。
+ *
+ * 全屏没有对应动作：treeland-shortcut-manager-v3 的 action 枚举到
+ * shutdown_menu(45) 为止，没有 fullscreen，因此窗口菜单不显示全屏快捷键。
+ */
+enum woodland_shortcut_hint {
+    WOODLAND_SC_HINT_MAXIMIZE = 0,
+    WOODLAND_SC_HINT_RESTORE,
+    WOODLAND_SC_HINT_MINIMIZE,
+    WOODLAND_SC_HINT_CLOSE,
+};
+
 struct woodland_server {
     struct wl_display *display;
     struct wl_event_loop *event_loop;
@@ -309,6 +322,14 @@ struct woodland_server {
      * NULL 表示协议层没建起来或已经回收。
      */
     bool (*shortcut_pointer_hook)(struct woodland_server *server);
+    /*
+     * 窗口菜单的快捷键提示：查协议层真实注册的 binding，而不是在 shell 里
+     * 写死一套键位。走钩子的理由同 shortcut_pointer_hook：只链 shell_lib 的
+     * 单元测试不该被迫链接 protocol_lib。没有绑定 / 没有协议层时返回 false。
+     */
+    bool (*shortcut_hint_hook)(struct woodland_server *server,
+                               enum woodland_shortcut_hint hint,
+                               char *buf, size_t len);
     void (*xwayland_cursor_hook)(struct woodland_server *server);
     void (*xwayland_scale_filter_hook)(struct woodland_view *view);
     void (*xwayland_refresh_hook)(struct woodland_server *server);
