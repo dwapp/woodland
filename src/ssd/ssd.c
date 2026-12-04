@@ -386,7 +386,9 @@ static const char *ssd_font(const struct woodland_view *view)
     return cfg ? cfg->ssd.font : NULL;
 }
 
-void woodland_ssd_get_margins(struct woodland_view *view, struct woodland_ssd_margins *margins)
+void woodland_ssd_get_margins_for_mode(struct woodland_view *view,
+                                       enum woodland_view_mode mode,
+                                       struct woodland_ssd_margins *margins)
 {
     margins->left = margins->top = margins->right = margins->bottom = 0;
     if (!view) {
@@ -394,18 +396,23 @@ void woodland_ssd_get_margins(struct woodland_view *view, struct woodland_ssd_ma
     }
     /* CSD（客户端自绘）与 fullscreen 以及配置关闭都没有服务端装饰占用空间 */
     if ((view->server && view->server->config && !view->server->config->ssd.enabled) ||
-        view->deco_csd || woodland_view_is_fullscreen(view)) {
+        view->deco_csd || mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
         return;
     }
     int th = ssd_titlebar_height(view);
     int b = ssd_border_width(view);
-    if (woodland_view_is_maximized(view)) {
+    if (mode == WOODLAND_VIEW_MODE_MAXIMIZED) {
         /* 最大化隐藏边框、保留标题栏（见 ssd_apply_state） */
         margins->top = th;
         return;
     }
     margins->left = margins->right = margins->bottom = b;
     margins->top = th + b;
+}
+
+void woodland_ssd_get_margins(struct woodland_view *view, struct woodland_ssd_margins *margins)
+{
+    woodland_ssd_get_margins_for_mode(view, woodland_view_mode(view), margins);
 }
 
 int woodland_ssd_approx_titlebar_height(struct woodland_view *view)

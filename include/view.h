@@ -280,6 +280,14 @@ void woodland_view_set_maximized(struct woodland_view *view, bool maximized);
 void woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen,
                                   struct wlr_output *output);
 void woodland_view_set_minimized(struct woodland_view *view, bool minimized);
+/** 同步视图的视觉装饰投影（SSD 布局/边框/按钮与 scenefx 圆角/模糊/阴影）。 */
+void woodland_view_sync_visuals(struct woodland_view *view);
+/**
+ * 将窗口呈现状态（view->presentation）统一投影到 Scene 可见性、
+ * XDG/XWayland 协议、Foreign Toplevel、SSD/Effects、输出归属、
+ * view_changed 信号与顶层 Layer Shell 可见性。
+ */
+void woodland_view_sync_presentation(struct woodland_view *view);
 void woodland_view_set_always_on_top(struct woodland_view *view, bool always_on_top);
 void woodland_view_set_attention(struct woodland_view *view, bool attention);
 enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *view);

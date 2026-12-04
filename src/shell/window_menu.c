@@ -778,18 +778,9 @@ static void window_menu_execute_action(struct woodland_server *server,
                                target_out->wlr_output ? target_out->wlr_output->name : "");
             struct wlr_box workarea = {0};
             woodland_output_workarea(target_out, &workarea);
-            if (woodland_view_is_maximized(view)) {
+            if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
                 shell_view_move_restore_position(view, workarea.x + 50, workarea.y + 50);
-                struct wlr_box max_box =
-                    woodland_view_maximized_geometry_on(server, target_out);
-                woodland_view_apply_outer_geometry(view, &max_box);
-            } else if (woodland_view_is_fullscreen(view)) {
-                shell_view_move_restore_position(view, workarea.x + 50, workarea.y + 50);
-                struct wlr_box full_box =
-                    woodland_view_fullscreen_geometry(server, target_out->wlr_output);
-                if (full_box.width > 0 && full_box.height > 0) {
-                    woodland_view_apply_outer_geometry(view, &full_box);
-                }
+                woodland_view_set_mode(view, woodland_view_mode(view), target_out->wlr_output);
             } else {
                 struct woodland_ssd_margins margins;
                 woodland_ssd_get_margins(view, &margins);
@@ -804,6 +795,8 @@ static void window_menu_execute_action(struct woodland_server *server,
                     .height = outer_h,
                 };
                 woodland_view_apply_outer_geometry(view, &new_box);
+                shell_view_schedule_configure(view);
+                woodland_view_sync_visuals(view);
             }
             woodland_view_update_outputs(view);
             woodland_focus_view(view, true);

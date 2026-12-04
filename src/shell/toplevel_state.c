@@ -1,339 +1,37 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * 窗口状态：最大化、全屏、最小化、标题、app_id、parent，以及
- * foreign-toplevel / ext-foreign-toplevel-list 句柄。
+ * 窗口元信息与协议句柄适配：标题、app_id、tag、parent、attention，
+ * XDG / foreign-toplevel 的请求事件分发，以及句柄生命周期与输出归属同步。
  *
- * 这些是同一件事的三层：
- *   1. 状态标志写在 view 上（合成器自己认的那份真值）；
- *   2. 同步给客户端（xdg 走 configure，X11 走 _NET_WM_STATE）；
- *   3. 同步给任务栏（foreign-toplevel 句柄的 set_*）。
- * 任何一处漏掉，都会出现"窗口铺满了但任务栏还显示普通尺寸"这类割裂。
- *
- * 几何只从 placement.c 取（最大化框、全屏框），这里负责落位与状态广播。
+ * 呈现状态转换（mode/minimized）与统一投影见 view_state.c。
  */
-#include "util/listener.h"
+#include "config.h"
+
 #include <stdlib.h>
+#include <string.h>
 
 #include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_output_layout.h>
-#include "scene.h"
 #include <wlr/types/wlr_xdg_shell.h>
-#include <wlr/util/log.h>
 
-#include "config.h"
+#include "scene.h"
+
 #if WOODLAND_HAVE_XWAYLAND
 #include <wlr/xwayland.h>
 #endif
 
-#include "effect.h"
 #include "focus.h"
-#include "output.h"
 #include "layer.h"
-#include "placement.h"
-#include "selfcheck.h"
+#include "output.h"
 #include "shell_internal.h"
-#include "show_desktop.h"
 #include "ssd.h"
+#include "util/listener.h"
 #include "view.h"
 #include "window_menu.h"
 #include "woodland.h"
 
-/* ==================== 几何落位 ==================== */
-
-static struct woodland_output *output_for_wlr_output(struct woodland_server *server,
-                                                    struct wlr_output *wlr_output)
-{
-    if (!server || !wlr_output || !server->outputs.next) {
-        return NULL;
-    }
-    struct woodland_output *wo;
-    wl_list_for_each(wo, &server->outputs, link)
-    {
-        if (wo->wlr_output == wlr_output) {
-            return wo;
-        }
-    }
-    return NULL;
-}
-
-static struct wlr_output *resolve_fullscreen_output(struct woodland_view *view,
-                                                  struct wlr_output *output)
-{
-    if (output) {
-        return output;
-    }
-    /* 无指定输出：落到窗口当前所在的输出（多输出下不能固定主屏） */
-    struct woodland_output *wo = woodland_output_for_view(view);
-    if (!wo) {
-        wo = woodland_output_first(view->server);
-    }
-    return wo ? wo->wlr_output : NULL;
-}
-
-static void view_save_restore_geometry(struct woodland_view *view)
-{
-    struct woodland_view_presentation *state = &view->presentation;
-    struct wlr_box content;
-    woodland_view_content_box(view, &content);
-    if (!view->mapped && content.width <= 0 && content.height <= 0) {
-        struct woodland_output *wo = woodland_output_for_view(view);
-        if (!wo) {
-            wo = woodland_output_first(view->server);
-        }
-        struct wlr_box area = {0};
-        if (wo) {
-            woodland_output_workarea(wo, &area);
-        }
-        struct woodland_ssd_margins margins = {0};
-        woodland_ssd_get_margins(view, &margins);
-        state->restore_geometry = (struct wlr_box){
-            .x = area.x + margins.left,
-            .y = area.y + margins.top,
-            .width = 0,
-            .height = 0,
-        };
-    } else {
-        state->restore_geometry.x = view->scene_tree ? view->scene_tree->node.x : 0;
-        state->restore_geometry.y = view->scene_tree ? view->scene_tree->node.y : 0;
-        state->restore_geometry.width = content.width;
-        state->restore_geometry.height = content.height;
-    }
-    state->restore_geometry_valid = true;
-}
-
-void shell_view_apply_geometry(struct woodland_view *view, const struct wlr_box *box)
-{
-    if (!view || !box) {
-        return;
-    }
-    /* 先落位置再改尺寸：X11 的 configure 会把当前位置一并发给客户端 */
-    if (view->scene_tree) {
-        wlr_scene_node_set_position(&view->scene_tree->node, box->x, box->y);
-    }
-    woodland_view_request_size(view, box->width, box->height);
-    woodland_view_update_outputs(view);
-}
-
-void shell_view_move_restore_position(struct woodland_view *view, int x, int y)
-{
-    if (!view || !view->presentation.restore_geometry_valid) {
-        return;
-    }
-    view->presentation.restore_geometry.x = x;
-    view->presentation.restore_geometry.y = y;
-}
-
-/* X11 的 configure 已由 woodland_view_request_size 直接发出，无需再排程 */
-void shell_view_schedule_configure(struct woodland_view *view)
-{
-    if (view->type == WOODLAND_VIEW_XWAYLAND) {
-        return;
-    }
-    if (view->xdg_toplevel && view->xdg_toplevel->base && view->xdg_toplevel->base->client) {
-        wlr_xdg_surface_schedule_configure(view->xdg_toplevel->base);
-    }
-}
-
-/* ==================== 状态标志的协议侧同步 ==================== */
-
-static void view_apply_maximized_state(struct woodland_view *view, bool maximized)
-{
-#if WOODLAND_HAVE_XWAYLAND
-    if (view->type == WOODLAND_VIEW_XWAYLAND) {
-        if (view->xwayland_surface) {
-            if (view->xwayland_surface->xwm) {
-                wlr_xwayland_surface_set_maximized(view->xwayland_surface, maximized, maximized);
-            } else {
-                view->xwayland_surface->maximized_horz = maximized;
-                view->xwayland_surface->maximized_vert = maximized;
-            }
-        }
-        return;
-    }
-#endif
-    if (view->xdg_toplevel && view->xdg_toplevel->base) {
-        if (view->xdg_toplevel->base->client) {
-            wlr_xdg_toplevel_set_maximized(view->xdg_toplevel, maximized);
-        } else {
-            view->xdg_toplevel->scheduled.maximized = maximized;
-        }
-    }
-}
-
-static void view_apply_fullscreen_state(struct woodland_view *view, bool fullscreen)
-{
-#if WOODLAND_HAVE_XWAYLAND
-    if (view->type == WOODLAND_VIEW_XWAYLAND) {
-        if (view->xwayland_surface) {
-            if (view->xwayland_surface->xwm) {
-                wlr_xwayland_surface_set_fullscreen(view->xwayland_surface, fullscreen);
-            } else {
-                view->xwayland_surface->fullscreen = fullscreen;
-            }
-        }
-        return;
-    }
-#endif
-    if (view->xdg_toplevel && view->xdg_toplevel->base) {
-        if (view->xdg_toplevel->base->client) {
-            wlr_xdg_toplevel_set_fullscreen(view->xdg_toplevel, fullscreen);
-        } else {
-            view->xdg_toplevel->scheduled.fullscreen = fullscreen;
-        }
-    }
-}
-
-/* ==================== 窗口呈现状态转换 ==================== */
-
-void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
-                            struct wlr_output *output)
-{
-    if (!view || !view->server) {
-        return;
-    }
-    if (mode != WOODLAND_VIEW_MODE_NORMAL && mode != WOODLAND_VIEW_MODE_MAXIMIZED &&
-        mode != WOODLAND_VIEW_MODE_FULLSCREEN) {
-        return;
-    }
-
-    struct woodland_view_presentation *state = &view->presentation;
-    enum woodland_view_mode old_mode = state->mode;
-    if (old_mode == mode) {
-        return;
-    }
-
-    struct woodland_server *server = view->server;
-    struct wlr_box target_box = {0};
-    bool is_outer_box = false;
-
-    if (mode == WOODLAND_VIEW_MODE_NORMAL) {
-        if (state->restore_geometry_valid) {
-            target_box = state->restore_geometry;
-        } else {
-            target_box.x = view->scene_tree ? view->scene_tree->node.x : 0;
-            target_box.y = view->scene_tree ? view->scene_tree->node.y : 0;
-            if (view->type == WOODLAND_VIEW_XWAYLAND) {
-                struct wlr_box content;
-                woodland_view_content_box(view, &content);
-                target_box.width = content.width > 0 ? content.width : 640;
-                target_box.height = content.height > 0 ? content.height : 480;
-            }
-        }
-    } else if (mode == WOODLAND_VIEW_MODE_MAXIMIZED) {
-        struct woodland_output *wo = output_for_wlr_output(server, output);
-        if (!wo) {
-            wo = woodland_output_for_view(view);
-        }
-        target_box = woodland_view_maximized_geometry_on(server, wo);
-        if (target_box.width <= 0 || target_box.height <= 0) {
-            shell_view_schedule_configure(view);
-            return;
-        }
-        is_outer_box = true;
-    } else {
-        struct wlr_output *target_output = resolve_fullscreen_output(view, output);
-        target_box = woodland_view_fullscreen_geometry(server, target_output);
-        if (target_box.width <= 0 || target_box.height <= 0) {
-            shell_view_schedule_configure(view);
-            return;
-        }
-        is_outer_box = true;
-    }
-
-    /* 从普通状态进入特殊模式时保存原始几何；MAXIMIZED <-> FULLSCREEN 保留最初的普通几何 */
-    if (old_mode == WOODLAND_VIEW_MODE_NORMAL && mode != WOODLAND_VIEW_MODE_NORMAL) {
-        view_save_restore_geometry(view);
-    }
-
-    /* 先更新模型，再落位和同步外部状态（apply_outer_geometry 依赖新模式的 SSD 边距） */
-    state->mode = mode;
-    if (mode == WOODLAND_VIEW_MODE_NORMAL) {
-        state->restore_geometry_valid = false;
-    }
-
-    if (is_outer_box) {
-        woodland_view_apply_outer_geometry(view, &target_box);
-    } else {
-        shell_view_apply_geometry(view, &target_box);
-    }
-
-    bool is_max = (mode == WOODLAND_VIEW_MODE_MAXIMIZED);
-    bool is_full = (mode == WOODLAND_VIEW_MODE_FULLSCREEN);
-    view_apply_maximized_state(view, is_max);
-    view_apply_fullscreen_state(view, is_full);
-    shell_view_schedule_configure(view);
-
-    if (view->toplevel_handle) {
-        wlr_foreign_toplevel_handle_v1_set_maximized(view->toplevel_handle, is_max);
-        wlr_foreign_toplevel_handle_v1_set_fullscreen(view->toplevel_handle, is_full);
-    }
-    if (view->ssd) {
-        woodland_ssd_update(view);
-    } else {
-        woodland_effect_update(view);
-    }
-    woodland_view_update_outputs(view);
-    woodland_signal_emit(&server->view_changed, view);
-    if (old_mode == WOODLAND_VIEW_MODE_FULLSCREEN || is_full) {
-        woodland_layer_update_top_layer_visibility(server);
-    }
-    woodland_selfcheck_schedule(server, "view_mode");
-}
-
-void woodland_view_set_maximized(struct woodland_view *view, bool maximized)
-{
-    if (!view) {
-        return;
-    }
-    if (maximized) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_MAXIMIZED, NULL);
-    } else if (view->presentation.mode == WOODLAND_VIEW_MODE_MAXIMIZED) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
-    }
-}
-
-void woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen,
-                                  struct wlr_output *output)
-{
-    if (!view) {
-        return;
-    }
-    if (fullscreen) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_FULLSCREEN, output);
-    } else if (view->presentation.mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
-    }
-}
-
-void woodland_view_set_minimized(struct woodland_view *view, bool minimized)
-{
-    if (!view || !view->server || minimized == view->presentation.minimized) {
-        return;
-    }
-    /* 先于置 minimized 判定是否为当前焦点：置位后 focusable 变假，无键盘下 focus_current 会返回 NULL */
-    bool was_focused = (view->server->focused_view == view) ||
-                       (woodland_focus_current(view->server) == view);
-    view->presentation.minimized = minimized;
-    if (view->scene_tree) {
-        wlr_scene_node_set_enabled(&view->scene_tree->node, !minimized);
-    }
-    /* 单独恢复某个"被显示桌面藏起来"的窗口：清归属标记，全还原完就收模式 */
-    if (!minimized) {
-        woodland_show_desktop_note_restored(view);
-    }
-    if (minimized && was_focused) {
-        /* 最小化掉焦点视图：交给焦点回退（挑同工作区下一个窗口），
-         * 否则键盘焦点会悬空，用户必须先点一下才能继续输入 */
-        woodland_focus_fallback(view->server);
-    }
-    if (view->toplevel_handle) {
-        wlr_foreign_toplevel_handle_v1_set_minimized(view->toplevel_handle, minimized);
-    }
-    woodland_signal_emit(&view->server->view_changed, view);
-    woodland_layer_update_top_layer_visibility(view->server);
-    woodland_selfcheck_schedule(view->server, "view_minimized");
-}
+/* ==================== 协议请求与注意标志 ==================== */
 
 void woodland_view_set_attention(struct woodland_view *view, bool attention)
 {
@@ -644,15 +342,7 @@ void woodland_view_init_handles(struct woodland_view *view)
             if (view->app_id) {
                 wlr_foreign_toplevel_handle_v1_set_app_id(view->toplevel_handle, view->app_id);
             }
-            if (woodland_view_is_maximized(view)) {
-                wlr_foreign_toplevel_handle_v1_set_maximized(view->toplevel_handle, true);
-            }
-            if (woodland_view_is_fullscreen(view)) {
-                wlr_foreign_toplevel_handle_v1_set_fullscreen(view->toplevel_handle, true);
-            }
-            if (woodland_view_is_minimized(view)) {
-                wlr_foreign_toplevel_handle_v1_set_minimized(view->toplevel_handle, true);
-            }
+            shell_view_sync_foreign_toplevel_presentation(view);
             if (view->activated) {
                 wlr_foreign_toplevel_handle_v1_set_activated(view->toplevel_handle, true);
             }
@@ -679,6 +369,7 @@ void woodland_view_init_handles(struct woodland_view *view)
                                       ext_toplevel_handle_destroy, "toplevel_state.destroy");
         }
     }
+    view->outputs_initialized = false;
     woodland_view_update_outputs(view);
 }
 

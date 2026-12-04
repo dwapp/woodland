@@ -12,15 +12,26 @@ struct wlr_box;
  * shell 内部的分工（不进 include/，对外仍是 include/view.h 那一套）：
  *
  *   shell.c           xdg toplevel 生命周期、popup、decoration、双后端访问器
- *   toplevel_state.c  窗口状态（最大化/全屏/最小化/标题/app_id/parent）与
- *                     foreign-toplevel 句柄及请求
+ *   view_state.c      窗口呈现状态转换与统一投影（Scene/协议/FT/SSD/Effects/图层）
+ *   toplevel_state.c  窗口元信息（标题/app_id/tag/parent/attention）、
+ *                     foreign-toplevel 句柄生命周期及事件监听
  *   interactive.c     交互式 move/resize、拖动吸附与松手铺满
  *   cursor.c          光标事件分发、SSD 按钮 hover/pressed
  *
- * 四个文件编进同一个 shell_lib，所以这里只放"确实需要跨文件"的少数符号，
- * 其余一律 static。方向是单向的：cursor → interactive → toplevel_state，
+ * 几个文件编进同一个 shell_lib，所以这里只放"确实需要跨文件"的少数符号，
+ * 其余一律 static。方向是单向的：cursor → interactive → view_state / toplevel_state，
  * 反过来不依赖，避免回到互引用。
  */
+
+/* ---- view_state.c ---- */
+
+/* 下面函数给 interactive.c / window_menu.c / toplevel_state.c 用：拖动恢复、贴边恢复、松手铺满、跨屏移动、句柄同步 */
+void shell_view_apply_geometry(struct woodland_view *view, const struct wlr_box *box);
+void shell_view_schedule_configure(struct woodland_view *view);
+void shell_view_move_restore_position(struct woodland_view *view, int x, int y);
+void shell_view_restore_to_geometry(struct woodland_view *view,
+                                    const struct wlr_box *content_box);
+void shell_view_sync_foreign_toplevel_presentation(struct woodland_view *view);
 
 /* ---- toplevel_state.c ---- */
 
@@ -30,11 +41,6 @@ struct wlr_box;
  * 由 shell.c 在建视图时统一调用，免得注册逻辑散在三个文件里。
  */
 void shell_toplevel_state_attach(struct woodland_view *view);
-
-/* 下面三个给 interactive.c / window_menu.c 用：拖动恢复、贴边恢复、松手铺满、跨屏移动都要落几何 */
-void shell_view_apply_geometry(struct woodland_view *view, const struct wlr_box *box);
-void shell_view_schedule_configure(struct woodland_view *view);
-void shell_view_move_restore_position(struct woodland_view *view, int x, int y);
 
 /* ---- interactive.c ---- */
 

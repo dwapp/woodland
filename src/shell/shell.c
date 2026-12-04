@@ -321,14 +321,13 @@ void woodland_view_map(struct woodland_view *view)
         woodland_view_place_initial(view);
     }
     woodland_focus_view(view, true);
-    woodland_view_update_outputs(view);
-    /* CSD 视图没有 SSD，map 之后补一次圆角/模糊（SSD 视图由 ssd_create 覆盖） */
-    woodland_effect_update(view);
-    woodland_selfcheck_schedule(server, "map");
     /* 若尚未创建 handles 且属于 toplevel，按需初始化任务栏句柄（针对 Xwayland 视图） */
     if (!view->toplevel_handle && woodland_view_wants_foreign_toplevel(view)) {
         woodland_view_init_handles(view);
     }
+    /* 将 map 前请求的全屏/最大化/最小化等呈现状态统一投影到各子系统 */
+    woodland_view_sync_presentation(view);
+    woodland_selfcheck_schedule(server, "map");
     /* 协议层在这里拿"窗口出现了"的第一手通知（foreign-toplevel 类） */
     woodland_signal_emit(&server->view_mapped, view);
 }
@@ -497,11 +496,8 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
             woodland_view_set_maximized(view, true);
         }
     }
-    /* 内容尺寸/状态变化后同步 SSD 几何；SSD 内部已更新特效，CSD 视图无 SSD 才在此补一次 */
-    woodland_ssd_update(view);
-    if (!view->ssd) {
-        woodland_effect_update(view);
-    }
+    /* 内容尺寸/状态变化后同步视觉装饰（SSD / 圆角 / 模糊 / 阴影） */
+    woodland_view_sync_visuals(view);
     (void)data;
 }
 

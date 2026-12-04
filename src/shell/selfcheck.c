@@ -21,6 +21,9 @@
 #include "scene.h"
 #include <wlr/types/wlr_seat.h>
 #include <wlr/util/log.h>
+#if WOODLAND_HAVE_XWAYLAND
+#include <wlr/xwayland.h>
+#endif
 
 #include "selfcheck.h"
 #include "show_desktop.h"
@@ -694,13 +697,16 @@ static void check_show_desktop(struct woodland_server *server,
  * 呈现状态不变量：
  *   1. mode 必须落在合法枚举内；
  *   2. 已映射且处于 MAXIMIZED / FULLSCREEN 的视图必须有有效 restore_geometry；
- *   3. foreign-toplevel 的 max/fullscreen/minimized 位与 presentation 一致。
+ *   3. 后端协议状态（XDG scheduled / XWayland _NET_WM_STATE）与 presentation 一致；
+ *   4. foreign-toplevel 的 max/fullscreen/minimized 位与 presentation 一致；
+ *   5. 场景树节点启用状态与 !minimized 一致（跳过切换器正在预览的临时托管视图）。
  */
 static void check_presentation_state(struct woodland_server *server,
                                      struct woodland_check *check) {
     int bad = 0;
     unsigned bad_id = 0;
-    char what[64] = "ok";
+    char what[96] = "ok";
+    struct woodland_view *preview = woodland_window_switcher_preview_view(server, NULL);
 
     struct woodland_view *view;
     wl_list_for_each(view, &server->views, link) {
@@ -725,30 +731,77 @@ static void check_presentation_state(struct woodland_server *server,
             bad++;
             continue;
         }
+        bool is_max = woodland_view_is_maximized(view);
+        bool is_full = woodland_view_is_fullscreen(view);
+        bool is_min = woodland_view_is_minimized(view);
+
+        if (view->type == WOODLAND_VIEW_XDG && view->xdg_toplevel) {
+            bool sched_max = view->xdg_toplevel->scheduled.maximized;
+            bool sched_full = view->xdg_toplevel->scheduled.fullscreen;
+            if (sched_max != is_max || sched_full != is_full) {
+                if (bad == 0) {
+                    bad_id = view->id;
+                    snprintf(what, sizeof(what),
+                             "xdg mismatch (max=%d/%d full=%d/%d)",
+                             sched_max, is_max, sched_full, is_full);
+                }
+                bad++;
+                continue;
+            }
+        }
+#if WOODLAND_HAVE_XWAYLAND
+        else if (view->type == WOODLAND_VIEW_XWAYLAND && view->xwayland_surface) {
+            struct wlr_xwayland_surface *xs = view->xwayland_surface;
+            if (xs->maximized_horz != is_max || xs->maximized_vert != is_max ||
+                xs->fullscreen != is_full || xs->minimized != is_min) {
+                if (bad == 0) {
+                    bad_id = view->id;
+                    snprintf(what, sizeof(what),
+                             "xwl mismatch (max=%d,%d/%d full=%d/%d min=%d/%d)",
+                             xs->maximized_horz, xs->maximized_vert, is_max,
+                             xs->fullscreen, is_full, xs->minimized, is_min);
+                }
+                bad++;
+                continue;
+            }
+        }
+#endif
+
         if (view->toplevel_handle) {
             int st = ft_state(view);
             bool ft_max = (st & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MAXIMIZED) != 0;
             bool ft_full = (st & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_FULLSCREEN) != 0;
             bool ft_min = (st & WLR_FOREIGN_TOPLEVEL_HANDLE_V1_STATE_MINIMIZED) != 0;
-            if (ft_max != woodland_view_is_maximized(view) ||
-                ft_full != woodland_view_is_fullscreen(view) ||
-                ft_min != woodland_view_is_minimized(view)) {
+            if (ft_max != is_max || ft_full != is_full || ft_min != is_min) {
                 if (bad == 0) {
                     bad_id = view->id;
                     snprintf(what, sizeof(what),
                              "ft mismatch (max=%d/%d full=%d/%d min=%d/%d)",
-                             ft_max, woodland_view_is_maximized(view),
-                             ft_full, woodland_view_is_fullscreen(view),
-                             ft_min, woodland_view_is_minimized(view));
+                             ft_max, is_max, ft_full, is_full, ft_min, is_min);
                 }
                 bad++;
+                continue;
+            }
+        }
+
+        if (view->scene_tree && view != preview) {
+            bool enabled = view->scene_tree->node.enabled;
+            if (enabled != !is_min) {
+                if (bad == 0) {
+                    bad_id = view->id;
+                    snprintf(what, sizeof(what),
+                             "scene visibility mismatch (enabled=%d min=%d)",
+                             enabled, is_min);
+                }
+                bad++;
+                continue;
             }
         }
     }
 
     check->ok = (bad == 0);
     set_text(check->expected, sizeof(check->expected),
-             "presentation mode valid, restore_geometry valid when non-normal, ft synced");
+             "presentation mode, restore_geometry, protocol, ft, and scene visibility synced");
     if (bad == 0) {
         set_text(check->actual, sizeof(check->actual), "0 presentation mismatches");
     } else {
