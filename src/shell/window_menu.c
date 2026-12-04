@@ -461,6 +461,20 @@ static void window_menu_render_level(struct woodland_window_menu *menu,
 
 /* ==================== 菜单内容构建 ==================== */
 
+/*
+ * 快捷键提示只来自 shortcut 协议层真实注册的 binding（经 server 钩子查询）。
+ * 没有协议层或该动作没有绑定就保持为空，绝不回退到写死的键位。
+ */
+static void window_menu_set_shortcut(struct woodland_server *server,
+                                     struct window_menu_item *it,
+                                     enum woodland_shortcut_hint hint)
+{
+    it->shortcut[0] = '\0';
+    if (server->shortcut_hint_hook) {
+        server->shortcut_hint_hook(server, hint, it->shortcut, sizeof(it->shortcut));
+    }
+}
+
 static void populate_workspace_submenu(struct woodland_window_menu *menu)
 {
     bool zh = is_zh_locale();
@@ -533,7 +547,10 @@ static void populate_root_menu(struct woodland_window_menu *menu)
         snprintf(it->text, sizeof(it->text), "%s", zh ? "最大化(_X)" : "Maximize(_X)");
         it->accel_key = 'x';
     }
-    snprintf(it->shortcut, sizeof(it->shortcut), "Alt+F10");
+    /* 提示只来自 shortcut 协议里真实注册的绑定；DDE/shortcutd 绑哪个就显示哪个 */
+    window_menu_set_shortcut(menu->server, it,
+                             is_max ? WOODLAND_SC_HINT_RESTORE
+                                    : WOODLAND_SC_HINT_MAXIMIZE);
     it->enabled = maximizable && !is_full;
     it->action = WINDOW_MENU_ACTION_MAXIMIZE;
 
@@ -541,7 +558,7 @@ static void populate_root_menu(struct woodland_window_menu *menu)
     it = &menu->root.items[menu->root.item_count++];
     memset(it, 0, sizeof(*it));
     snprintf(it->text, sizeof(it->text), "%s", zh ? "最小化(_N)" : "Minimize(_N)");
-    snprintf(it->shortcut, sizeof(it->shortcut), "Alt+F9");
+    window_menu_set_shortcut(menu->server, it, WOODLAND_SC_HINT_MINIMIZE);
     it->accel_key = 'n';
     it->enabled = true;
     it->action = WINDOW_MENU_ACTION_MINIMIZE;
@@ -570,7 +587,11 @@ static void populate_root_menu(struct woodland_window_menu *menu)
     } else {
         snprintf(it->text, sizeof(it->text), "%s", zh ? "全屏(_F)" : "Fullscreen(_F)");
     }
-    snprintf(it->shortcut, sizeof(it->shortcut), "F11");
+    /*
+     * treeland-shortcut-manager-v3 没有 fullscreen 动作（枚举到
+     * shutdown_menu 为止），全屏也没有通用键位，所以这里不显示快捷键。
+     * 不要为了"看起来完整"再写死 F11：它和协议里真实的绑定无关。
+     */
     it->accel_key = 'f';
     it->enabled = true;
     it->action = WINDOW_MENU_ACTION_FULLSCREEN;
@@ -616,7 +637,7 @@ static void populate_root_menu(struct woodland_window_menu *menu)
     it = &menu->root.items[menu->root.item_count++];
     memset(it, 0, sizeof(*it));
     snprintf(it->text, sizeof(it->text), "%s", zh ? "关闭(_C)" : "Close(_C)");
-    snprintf(it->shortcut, sizeof(it->shortcut), "Alt+F4");
+    window_menu_set_shortcut(menu->server, it, WOODLAND_SC_HINT_CLOSE);
     it->accel_key = 'c';
     it->enabled = true;
     it->action = WINDOW_MENU_ACTION_CLOSE;

@@ -12,6 +12,7 @@
 
 #include <assert.h>
 #include <linux/input-event-codes.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wayland-server-core.h>
@@ -49,6 +50,49 @@ static unsigned menu_corner_alpha(const struct woodland_window_menu *menu)
     memcpy(&px, (const char *)data + 5 * stride + 5 * 4, sizeof(px));
     wlr_buffer_end_data_ptr_access(buf);
     return px >> 24; /* ARGB8888 小端：alpha 在高字节 */
+}
+
+
+/*
+ * 单测不建 shortcut 协议层，所以菜单里不应出现任何快捷键提示。
+ * 这条同时守着一个具体回归：不要把 Alt+F9/F10/F4、F11 之类写死在菜单里，
+ * 提示必须查 treeland-shortcut-manager-v3 的 binding 表。
+ */
+static void assert_no_shortcut_hints(const struct woodland_window_menu *menu)
+{
+    assert(menu);
+    for (int i = 0; i < menu->root.item_count; i++) {
+        assert(menu->root.items[i].shortcut[0] == '\0');
+    }
+}
+
+/* 模拟 shortcut 协议层：每类提示给一个可区分的文本 */
+static bool fake_shortcut_hint(struct woodland_server *server,
+                               enum woodland_shortcut_hint hint,
+                               char *buf, size_t len)
+{
+    (void)server;
+    const char *text = "";
+    switch (hint) {
+    case WOODLAND_SC_HINT_MAXIMIZE: text = "MAX"; break;
+    case WOODLAND_SC_HINT_RESTORE: text = "RESTORE"; break;
+    case WOODLAND_SC_HINT_MINIMIZE: text = "MIN"; break;
+    case WOODLAND_SC_HINT_CLOSE: text = "CLOSE"; break;
+    }
+    snprintf(buf, len, "%s", text);
+    return true;
+}
+
+static const char *shortcut_for_action(const struct woodland_window_menu *menu,
+                                       enum window_menu_action action)
+{
+    assert(menu);
+    for (int i = 0; i < menu->root.item_count; i++) {
+        if (menu->root.items[i].action == action) {
+            return menu->root.items[i].shortcut;
+        }
+    }
+    return "";
 }
 
 
@@ -121,6 +165,25 @@ int main(void)
     /* 1. 弹出菜单测试 */
     woodland_window_menu_show(&view, 150, 80);
     assert(woodland_window_menu_is_active(&server));
+    assert_no_shortcut_hints(server.window_menu);
+
+    /* 接上协议钩子后，各项提示应按动作取到真实绑定文本 */
+    server.shortcut_hint_hook = fake_shortcut_hint;
+    woodland_window_menu_show(&view, 150, 80);
+    assert(strcmp(shortcut_for_action(server.window_menu,
+                                      WINDOW_MENU_ACTION_MAXIMIZE), "MAX") == 0);
+    assert(strcmp(shortcut_for_action(server.window_menu,
+                                      WINDOW_MENU_ACTION_MINIMIZE), "MIN") == 0);
+    assert(strcmp(shortcut_for_action(server.window_menu,
+                                      WINDOW_MENU_ACTION_CLOSE), "CLOSE") == 0);
+    /* 全屏没有协议动作，移动/缩放没有全局键位，三处都必须为空 */
+    assert(shortcut_for_action(server.window_menu,
+                               WINDOW_MENU_ACTION_FULLSCREEN)[0] == '\0');
+    assert(shortcut_for_action(server.window_menu,
+                               WINDOW_MENU_ACTION_MOVE)[0] == '\0');
+    assert(shortcut_for_action(server.window_menu,
+                               WINDOW_MENU_ACTION_RESIZE)[0] == '\0');
+    server.shortcut_hint_hook = NULL;
 
     /* 状态序列化测试 */
     struct woodland_json json;
