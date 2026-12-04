@@ -36,6 +36,8 @@
 #include "woodland.h"
 #include "workspace.h"
 
+#include "harness.h"
+
 /* 把 status 序列化出来做子串断言：struct 对测试是不透明的，这是它唯一的读口 */
 static void expect_status(struct woodland_server *server, const char *active,
                           const char *count, const char *index)
@@ -79,31 +81,8 @@ int main(void)
 
     /* ---------- 3. 真状态机（要 scene：面板要画出来） ---------- */
     struct woodland_server server = {0};
-    server.display = wl_display_create();
-    assert(server.display);
-    server.event_loop = wl_display_get_event_loop(server.display);
-    server.backend = wlr_headless_backend_create(server.event_loop);
-    assert(server.backend);
-    server.renderer = wlr_renderer_autocreate(server.backend);
-    assert(server.renderer);
-    server.allocator = wlr_allocator_autocreate(server.backend, server.renderer);
-    assert(server.allocator);
-    server.scene = wlr_scene_create();
-    assert(server.scene);
-    assert(woodland_output_init(&server));
-
-    struct wlr_output *out = wlr_headless_add_output(server.backend, 800, 600);
-    assert(out != NULL);
-    wl_signal_emit_mutable(&server.backend->events.new_output, out);
-
-    server.cursor = wlr_cursor_create();
-    assert(server.cursor);
-    wlr_cursor_attach_output_layout(server.cursor, server.output_layout);
-    wl_list_init(&server.workspaces);
-    wl_list_init(&server.views);
-    wl_signal_init(&server.view_mapped);
-    wl_signal_init(&server.view_unmapped);
-    wl_signal_init(&server.view_changed);
+    struct wlr_output *out = test_server_init(&server, 800, 600);
+    (void)out;
 
     struct woodland_workspace ws1 = {0};
     ws1.name = "1";
@@ -532,12 +511,6 @@ int main(void)
     assert(server.window_switcher == NULL);
     server.session_lock = NULL;
 
-    wlr_cursor_destroy(server.cursor);
-    woodland_output_finish(&server);
-    wlr_scene_node_destroy(&server.scene->tree.node);
-    wlr_allocator_destroy(server.allocator);
-    wlr_renderer_destroy(server.renderer);
-    wlr_backend_destroy(server.backend);
-    wl_display_destroy(server.display);
+    test_server_finish(&server);
     return 0;
 }

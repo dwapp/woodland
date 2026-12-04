@@ -26,6 +26,8 @@
 #include <wlr/types/wlr_buffer.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include "harness.h"
+
 /*
  * 取菜单浮层 (5,5) 处的 alpha。
  *
@@ -99,32 +101,8 @@ static const char *shortcut_for_action(const struct woodland_window_menu *menu,
 int main(void)
 {
     struct woodland_server server = {0};
-    server.display = wl_display_create();
-    assert(server.display);
-    server.event_loop = wl_display_get_event_loop(server.display);
-    server.backend = wlr_headless_backend_create(server.event_loop);
-    assert(server.backend);
-    server.renderer = wlr_renderer_autocreate(server.backend);
-    assert(server.renderer);
-    server.allocator = wlr_allocator_autocreate(server.backend, server.renderer);
-    assert(server.allocator);
-    server.scene = wlr_scene_create();
-    assert(server.scene);
-
-    assert(woodland_output_init(&server));
-
-    struct wlr_output *out = wlr_headless_add_output(server.backend, 800, 600);
-    assert(out != NULL);
-    wl_signal_emit_mutable(&server.backend->events.new_output, out);
-
-    server.cursor = wlr_cursor_create();
-    assert(server.cursor);
-    wlr_cursor_attach_output_layout(server.cursor, server.output_layout);
-    wl_list_init(&server.workspaces);
-    wl_list_init(&server.views);
-    wl_signal_init(&server.view_unmapped);
-    wl_signal_init(&server.view_changed);
-    wl_signal_init(&server.workspace_changed);
+    struct wlr_output *out = test_server_init(&server, 800, 600);
+    (void)out;
 
     /* 模拟两个工作区 */
     struct woodland_workspace ws1 = {0};
@@ -389,9 +367,6 @@ int main(void)
 
     free(ws1.name);
     free(ws2.name);
-    wlr_scene_node_destroy(&server.scene->tree.node);
-    wlr_cursor_destroy(server.cursor);
-    woodland_output_finish(&server);
-    wl_display_destroy(server.display);
+    test_server_finish(&server);
     return 0;
 }
