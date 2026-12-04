@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "util/listener.h"
+#include "util/surface.h"
 #include <stdlib.h>
 
 #include <wlr/types/wlr_layer_shell_v1.h>
@@ -11,7 +12,6 @@
 #include "layer.h"
 #include "output.h"
 #include "placement.h"
-#include "protocol.h"
 #include "session_lock.h"
 #include "view.h"
 #include "woodland.h"

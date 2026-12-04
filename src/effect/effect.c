@@ -26,12 +26,12 @@
 #include "effect.h"
 #include "layer.h"
 #include "output.h"
-#include "protocol.h"
 #include "scene.h"
 #include "ssd.h"
 #include "view.h"
 #include "woodland.h"
 #include "woodland_config.h"
+#include "util/surface.h"
 
 /* ==================== 运行期开关 ==================== */
 
