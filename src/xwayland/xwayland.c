@@ -782,7 +782,14 @@ static void xwl_request_minimize(struct wl_listener *listener, void *data) {
     struct wlr_xwayland_minimize_event *event = data;
     struct woodland_view *view = wl_container_of(listener, view,
                                                  request_minimize);
+    struct wlr_xwayland_surface *xsurface = view->xwayland_surface;
     woodland_view_set_minimized(view, event->minimize);
+    /* 与 maximize / fullscreen 对称：WM_CHANGE_STATE 路径（xwm.c 的
+     * xwm_handle_wm_change_state）不会先改写 surface->minimized，若合成器
+     * 判定后状态与 X11 侧不一致就回刷为真值，避免自检的 xwl 不变量变红后无自愈路径。 */
+    if (xsurface && xsurface->minimized != woodland_view_is_minimized(view)) {
+        woodland_view_sync_presentation(view);
+    }
 }
 
 static void xwl_request_activate(struct wl_listener *listener, void *data) {

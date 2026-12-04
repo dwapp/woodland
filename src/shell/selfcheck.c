@@ -700,6 +700,14 @@ static void check_show_desktop(struct woodland_server *server,
  *   3. 后端协议状态（XDG scheduled / XWayland _NET_WM_STATE）与 presentation 一致；
  *   4. foreign-toplevel 的 max/fullscreen/minimized 位与 presentation 一致；
  *   5. 场景树节点启用状态与 !minimized 一致（跳过切换器正在预览的临时托管视图）。
+ *
+ * 第 3 条对 XDG 读的是 `scheduled.*`，它成立的前提是**只有本仓写这两个字段**：
+ * wlroots 的 xdg_toplevel.set_maximized / unset_maximized 只改 `requested.*` 并
+ * emit 事件，不碰 `scheduled.*`；`scheduled.*` 仅由 wlr_xdg_toplevel_configure()
+ * 与 wlr_xdg_toplevel_set_maximized/set_fullscreen() 写。本仓只用后两者。
+ * 一旦有人改用 wlr_xdg_toplevel_configure()（例如为了同时下发 tiled/bounds），
+ * 这条断言会退化成「最后一次 configure 的值 vs presentation」的伪红，
+ * 届时必须改成读 `current.*` 或换成别的判据。
  */
 static void check_presentation_state(struct woodland_server *server,
                                      struct woodland_check *check) {

@@ -379,13 +379,12 @@ void shell_view_restore_to_geometry(struct woodland_view *view,
         return;
     }
     struct woodland_view_presentation *state = &view->presentation;
-    if (state->mode == WOODLAND_VIEW_MODE_NORMAL) {
-        shell_view_apply_geometry(view, content_box);
-        shell_view_schedule_configure(view);
-        woodland_view_sync_visuals(view);
-        return;
-    }
-
+    /*
+     * 唯一调用点（interactive.c 的 view_unsnap_for_drag）只在 mode != NORMAL 时
+     * 进来，所以这里不做「已是 NORMAL 就只落几何」的短路：那种写法会漏掉
+     * view_changed / 顶层图层可见性 / selfcheck，正是本模块要消灭的「状态与几何脱钩」。
+     * mode 本来就是 NORMAL 时下面的赋值与投影都是幂等的。
+     */
     enum woodland_view_mode old_mode = state->mode;
     state->mode = WOODLAND_VIEW_MODE_NORMAL;
     state->restore_geometry_valid = false;

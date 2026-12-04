@@ -173,7 +173,10 @@ void woodland_view_request_size(struct woodland_view *view, int width, int heigh
     if (view->xdg_toplevel && view->xdg_toplevel->base) {
         int req_w = width < 0 ? 0 : width;
         int req_h = height < 0 ? 0 : height;
-        if (view->xdg_toplevel->base->client) {
+        /* initialized 与 shell_view_schedule_configure() 同款守卫：
+         * wlr_xdg_toplevel_set_size() 会走到 wlr_xdg_surface_schedule_configure()，
+         * 那里有 assert(surface->initialized)。未 initialized 时只能直写 scheduled。 */
+        if (view->xdg_toplevel->base->client && view->xdg_toplevel->base->initialized) {
             wlr_xdg_toplevel_set_size(view->xdg_toplevel, req_w, req_h);
         } else {
             view->xdg_toplevel->scheduled.width = (uint32_t)req_w;
