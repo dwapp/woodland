@@ -189,7 +189,6 @@ static void view_sync_protocol_presentation(struct woodland_view *view,
     }
     bool is_max = woodland_view_is_maximized(view);
     bool is_full = woodland_view_is_fullscreen(view);
-    bool is_min = woodland_view_is_minimized(view);
 
 #if WOODLAND_HAVE_XWAYLAND
     if (view->type == WOODLAND_VIEW_XWAYLAND) {
@@ -197,6 +196,7 @@ static void view_sync_protocol_presentation(struct woodland_view *view,
         if (!xsurface) {
             return;
         }
+        bool is_min = woodland_view_is_minimized(view);
         if (xsurface->xwm) {
             if (force_mode || xsurface->maximized_horz != is_max ||
                 xsurface->maximized_vert != is_max) {
@@ -216,6 +216,8 @@ static void view_sync_protocol_presentation(struct woodland_view *view,
         }
         return;
     }
+#else
+    (void)force_min;
 #endif
 
     if (view->xdg_toplevel && view->xdg_toplevel->base) {
