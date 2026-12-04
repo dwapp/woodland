@@ -18,6 +18,7 @@
 #include <wlr/types/wlr_data_device.h>
 #include "scene.h"
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/util/edges.h>
 
 #include "selfcheck.h"
 #include "show_desktop.h"
@@ -106,7 +107,7 @@ int main(void) {
     /* ---------- 空状态：全部通过 ---------- */
     struct woodland_check out[WOODLAND_SELFCHECK_MAX];
     int n = run(&server, out);
-    assert(n == 13);
+    assert(n == 14);
     assert_all_ok(&server, "empty");
 
     /* ---------- 壁纸树必须在 scene 最底层 ---------- */
@@ -207,7 +208,7 @@ int main(void) {
     wlr_scene_node_reparent(&b.view.scene_tree->node, ws1.tree);
     assert_all_ok(&server, "reparented back");
 
-    /* ---------- 链表里留着已卸载的视图 ---------- */
+    /* 链表里留着已卸载或销毁中的视图 */
     server.focused_view = NULL;
     fake_set_activated(&b, false);
     b.view.mapped = false;
@@ -217,6 +218,14 @@ int main(void) {
     assert(find(out, n, "mapped_in_workspace")->ok);
     b.view.mapped = true;
     assert_all_ok(&server, "remapped");
+
+    b.view.destroying = true;
+    n = run(&server, out);
+    const struct woodland_check *vl = find(out, n, "views_list_intact");
+    assert(!vl->ok);
+    assert(strstr(vl->actual, "1 destroying=1"));
+    b.view.destroying = false;
+    assert_all_ok(&server, "alive again");
 
     /* ---------- 切换器快照：面板开着时每一项都还得是活的、还是合法目标 ---------- */
     /*
@@ -360,6 +369,37 @@ int main(void) {
     assert(b.view.scene_tree->node.enabled);
     assert(!b.toplevel.scheduled.maximized && !b.toplevel.scheduled.fullscreen);
     assert_all_ok(&server, "presentation state restored to normal");
+
+    /* ---------- 放置与交互状态不变量：互斥边界与 DDE role 一致性 ---------- */
+    b.view.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
+    b.view.presentation.restore_geometry_valid = true;
+    woodland_view_sync_presentation(&b.view);
+    b.view.snapped_edges = WLR_EDGE_LEFT;
+    n = run(&server, out);
+    const struct woodland_check *plc = find(out, n, "placement_state_valid");
+    assert(!plc->ok);
+    assert(strstr(plc->actual, "mode=maximized with snapped_edges="));
+
+    b.view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
+    b.view.presentation.restore_geometry_valid = false;
+    woodland_view_sync_presentation(&b.view);
+    b.view.snapped_edges = WLR_EDGE_TOP;
+    n = run(&server, out);
+    plc = find(out, n, "placement_state_valid");
+    assert(!plc->ok);
+    assert(strstr(plc->actual, "snapped_edges=top must be MAXIMIZED"));
+    b.view.snapped_edges = 0;
+
+    b.view.dde_shell.active = true;
+    b.view.dde_shell.role = WOODLAND_DDE_SHELL_ROLE_ALWAYS_ON_TOP;
+    b.view.always_on_top = false;
+    n = run(&server, out);
+    plc = find(out, n, "placement_state_valid");
+    assert(!plc->ok);
+    assert(strstr(plc->actual, "always_on_top=0 disagrees with dde_role=2"));
+    b.view.dde_shell.active = false;
+    b.view.dde_shell.role = WOODLAND_DDE_SHELL_ROLE_NORMAL;
+    assert_all_ok(&server, "placement invariants clean");
 
     /* ---------- JSON 输出：ok/failures 与失败项字段 ---------- */
     struct woodland_json json;

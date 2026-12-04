@@ -1,12 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * 窗口呈现状态与统一投影（Window Presentation State & Projection）。
+ * 窗口状态写入与统一投影（Window State & Projection）。
  *
- * 写入呈现模型（view->presentation）的唯一入口模块：
- *   1. mode（NORMAL / MAXIMIZED / FULLSCREEN）与 minimized 正交管理；
- *   2. 状态变化或显式同步时，统一向 Scene 可见性、XDG / XWayland 协议、
- *      Foreign Toplevel 句柄、SSD/Effects 视觉装饰、输出归属、
- *      view_changed 信号与顶层 Layer Shell 可见性做状态投影。
+ * 收口窗口四维模型除基础生命周期外的主状态写入入口：
+ *   1. Presentation：mode（NORMAL / MAXIMIZED / FULLSCREEN）与 minimized 正交管理；
+ *   2. Focus：activated 与 attention 的状态写入及向客户端/SSD/FT 的统一投影；
+ *   3. Placement / Snap：跨工作区迁移、always_on_top / DDE 角色同步与贴边清理；
+ *   4. 状态变化或显式同步时，向 Scene、XDG / XWayland 协议、Foreign Toplevel、
+ *      SSD/Effects 视觉装饰、输出归属、view_changed 与顶层 Layer Shell 做统一投影。
  */
 #include "config.h"
 
@@ -33,6 +34,7 @@
 #include "view.h"
 #include "window_switcher.h"
 #include "woodland.h"
+#include "workspace.h"
 
 /* ==================== 几何落位与输出辅助 ==================== */
 
@@ -69,6 +71,28 @@ static struct wlr_output *resolve_fullscreen_output(struct woodland_view *view,
 static void view_save_restore_geometry(struct woodland_view *view)
 {
     struct woodland_view_presentation *state = &view->presentation;
+    /* 从已贴边进入最大化/全屏：保留最初的浮动几何而非半屏/四分之一屏矩形 */
+    if (view->snapped_edges != 0 && view->snap_saved_geometry.width > 0 &&
+        view->snap_saved_geometry.height > 0) {
+        struct woodland_ssd_margins margins = {0};
+        woodland_ssd_get_margins_for_mode(view, WOODLAND_VIEW_MODE_NORMAL, &margins);
+        int cw = view->snap_saved_geometry.width - margins.left - margins.right;
+        int ch = view->snap_saved_geometry.height - margins.top - margins.bottom;
+        if (cw < 1) {
+            cw = 1;
+        }
+        if (ch < 1) {
+            ch = 1;
+        }
+        state->restore_geometry = (struct wlr_box){
+            .x = view->snap_saved_geometry.x + margins.left,
+            .y = view->snap_saved_geometry.y + margins.top,
+            .width = cw,
+            .height = ch,
+        };
+        state->restore_geometry_valid = true;
+        return;
+    }
     struct wlr_box content;
     woodland_view_content_box(view, &content);
     if (!view->mapped && content.width <= 0 && content.height <= 0) {
@@ -265,7 +289,7 @@ static void view_project_presentation(struct woodland_view *view,
 
 void woodland_view_sync_presentation(struct woodland_view *view)
 {
-    if (!view || !view->server) {
+    if (!view || !view->server || view->destroying) {
         return;
     }
     const struct view_projection_opts opts = {
@@ -280,12 +304,37 @@ void woodland_view_sync_presentation(struct woodland_view *view)
     view_project_presentation(view, &opts);
 }
 
+void shell_view_reset_detached_state(struct woodland_view *view)
+{
+    if (!view) {
+        return;
+    }
+    view->attention = false;
+    view->pending_snap_edges = 0;
+}
+
+void woodland_view_clear_snap(struct woodland_view *view)
+{
+    if (!view) {
+        return;
+    }
+    bool had_tiled = (view->snapped_edges != 0) ||
+                     (view->type == WOODLAND_VIEW_XDG && view->xdg_toplevel &&
+                      view->xdg_toplevel->scheduled.tiled != 0);
+    view->snapped_edges = 0;
+    view->pending_snap_edges = 0;
+    view->snap_saved_geometry = (struct wlr_box){0};
+    if (had_tiled) {
+        woodland_view_set_tiled(view, 0);
+    }
+}
+
 /* ==================== 窗口呈现状态转换 ==================== */
 
 void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
                             struct wlr_output *output)
 {
-    if (!view || !view->server) {
+    if (!view || !view->server || view->destroying) {
         return;
     }
     if (mode != WOODLAND_VIEW_MODE_NORMAL && mode != WOODLAND_VIEW_MODE_MAXIMIZED &&
@@ -353,6 +402,9 @@ void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode 
     state->mode = mode;
     if (mode == WOODLAND_VIEW_MODE_NORMAL) {
         state->restore_geometry_valid = false;
+    } else {
+        /* MAXIMIZED / FULLSCREEN 与 snapped_edges 严格互斥 */
+        woodland_view_clear_snap(view);
     }
 
     if (is_outer_box) {
@@ -377,7 +429,7 @@ void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode 
 void shell_view_restore_to_geometry(struct woodland_view *view,
                                     const struct wlr_box *content_box)
 {
-    if (!view || !view->server || !content_box) {
+    if (!view || !view->server || !content_box || view->destroying) {
         return;
     }
     struct woodland_view_presentation *state = &view->presentation;
@@ -390,6 +442,7 @@ void shell_view_restore_to_geometry(struct woodland_view *view,
     enum woodland_view_mode old_mode = state->mode;
     state->mode = WOODLAND_VIEW_MODE_NORMAL;
     state->restore_geometry_valid = false;
+    woodland_view_clear_snap(view);
     shell_view_apply_geometry(view, content_box);
 
     const struct view_projection_opts opts = {
@@ -431,7 +484,8 @@ void woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen,
 
 void woodland_view_set_minimized(struct woodland_view *view, bool minimized)
 {
-    if (!view || !view->server || minimized == view->presentation.minimized) {
+    if (!view || !view->server || view->destroying ||
+        minimized == view->presentation.minimized) {
         return;
     }
     /* 先于置 minimized 判定是否为当前焦点：置位后 focusable 变假，无键盘下 focus_current 会返回 NULL */
@@ -459,4 +513,157 @@ void woodland_view_set_minimized(struct woodland_view *view, bool minimized)
         .selfcheck_reason = "view_minimized",
     };
     view_project_presentation(view, &opts);
+}
+
+/* ==================== 焦点与交互放置状态转换 ==================== */
+
+void woodland_view_set_activated(struct woodland_view *view, bool activated)
+{
+    /* 销毁阶段允许 activated=false 完成失焦清理，但禁止重新激活 */
+    if (!view || (view->destroying && activated)) {
+        return;
+    }
+    bool changed = (view->activated != activated) || (activated && view->attention);
+    /* 记下我们要求的状态：X11 后端没有可回读的 activated 字段，
+     * 而三态同步与不变量检查都需要这个真值 */
+    view->activated = activated;
+    if (activated && view->attention) {
+        view->attention = false;
+    }
+
+    woodland_ssd_set_active(view, activated);
+    if (view->toplevel_handle) {
+        wlr_foreign_toplevel_handle_v1_set_activated(view->toplevel_handle, activated);
+    }
+
+#if WOODLAND_HAVE_XWAYLAND
+    if (view->type == WOODLAND_VIEW_XWAYLAND) {
+        if (view->xwayland_surface && view->xwayland_surface->xwm) {
+            wlr_xwayland_surface_activate(view->xwayland_surface, activated);
+        }
+        if (changed && view->server) {
+            woodland_signal_emit(&view->server->view_changed, view);
+        }
+        return;
+    }
+#endif
+    if (view->xdg_toplevel && view->xdg_toplevel->base) {
+        if (view->xdg_toplevel->base->client && view->xdg_toplevel->base->initialized) {
+            if (changed || view->xdg_toplevel->scheduled.activated != activated) {
+                wlr_xdg_toplevel_set_activated(view->xdg_toplevel, activated);
+            }
+        } else {
+            view->xdg_toplevel->scheduled.activated = activated;
+        }
+    }
+    if (changed && view->server) {
+        woodland_signal_emit(&view->server->view_changed, view);
+    }
+}
+
+void woodland_view_set_attention(struct woodland_view *view, bool attention)
+{
+    if (!view || (view->destroying && attention) || view->attention == attention) {
+        return;
+    }
+    /* 允许在已激活窗口上置 attention（Wine 状态协议存在此合法用例） */
+    view->attention = attention;
+    if (view->server) {
+        woodland_signal_emit(&view->server->view_changed, view);
+    }
+}
+
+void woodland_view_set_always_on_top(struct woodland_view *view, bool always_on_top)
+{
+    if (!view || view->destroying || view->always_on_top == always_on_top) {
+        return;
+    }
+    view->always_on_top = always_on_top;
+    if (view->dde_shell.active) {
+        enum woodland_dde_shell_role next_role = view->dde_shell.role;
+        if (always_on_top) {
+            next_role = WOODLAND_DDE_SHELL_ROLE_ALWAYS_ON_TOP;
+        } else if (view->dde_shell.role == WOODLAND_DDE_SHELL_ROLE_ALWAYS_ON_TOP) {
+            /* 仅回退置顶角色：OVERLAY 由 dde_shell 独立控制，取消置顶时不得降级 */
+            next_role = WOODLAND_DDE_SHELL_ROLE_NORMAL;
+        }
+        if (view->dde_shell.role != next_role) {
+            view->dde_shell.role = next_role;
+            if (view->dde_shell.role_notify) {
+                view->dde_shell.role_notify(view, view->dde_shell.user_data);
+            }
+        }
+    }
+    woodland_view_restack(view);
+    if (view->server) {
+        woodland_signal_emit(&view->server->view_changed, view);
+        woodland_selfcheck_schedule(view->server, "always_on_top");
+    }
+}
+
+void woodland_view_sync_dde_role(struct woodland_view *view, enum woodland_dde_shell_role role)
+{
+    if (!view || view->destroying) {
+        return;
+    }
+    bool next_aot = (role == WOODLAND_DDE_SHELL_ROLE_ALWAYS_ON_TOP);
+    bool changed = (view->dde_shell.role != role) || (view->always_on_top != next_aot);
+    view->dde_shell.role = role;
+    view->always_on_top = next_aot;
+    if (!view->mapped) {
+        return;
+    }
+    woodland_view_restack(view);
+    if (changed && view->server) {
+        woodland_signal_emit(&view->server->view_changed, view);
+        woodland_selfcheck_schedule(view->server, "dde_role");
+    }
+}
+
+void woodland_view_move_to_workspace(struct woodland_view *view,
+                                     struct woodland_workspace *target, bool follow)
+{
+    if (!view || !target || view->destroying) {
+        return;
+    }
+    struct woodland_server *server = view->server;
+    /* 未映射时仅记录目标工作区预设，等 woodland_view_map() 统一挂树 */
+    if (!view->mapped) {
+        view->workspace = target;
+        return;
+    }
+    if (view->workspace == target) {
+        if (follow && server && target != server->active_workspace) {
+            woodland_workspace_switch_focus(server, target, false);
+            woodland_focus_view(view, true);
+        }
+        return;
+    }
+
+    bool was_focused = server &&
+                       (server->focused_view == view || woodland_focus_current(server) == view);
+    woodland_workspace_move_view(view, target);
+    woodland_view_restack(view);
+    if (follow && server) {
+        woodland_workspace_switch_focus(server, target, false);
+        woodland_focus_view(view, true);
+    } else if (server && target != server->active_workspace) {
+        if (was_focused) {
+            if (server->seat) {
+                woodland_focus_fallback(server);
+            } else {
+                if (server->focused_view == view) {
+                    server->focused_view = NULL;
+                }
+                woodland_view_set_activated(view, false);
+            }
+        } else if (view->activated) {
+            woodland_view_set_activated(view, false);
+        }
+    }
+    if (server) {
+        woodland_layer_update_top_layer_visibility(server);
+        woodland_signal_emit(&server->view_changed, view);
+        woodland_selfcheck_schedule(server, "move_workspace");
+    }
 }

@@ -5,6 +5,26 @@
 #include <stdbool.h>
 #include <wlr/util/box.h>
 
+/* 窗口生命周期状态（由 mapped / destroying 派生，不重复存储真值） */
+enum woodland_view_lifecycle {
+    WOODLAND_VIEW_UNMAPPED = 0,
+    WOODLAND_VIEW_MAPPED,
+    WOODLAND_VIEW_DESTROYING,
+};
+
+static inline const char *woodland_view_lifecycle_name(enum woodland_view_lifecycle state)
+{
+    switch (state) {
+    case WOODLAND_VIEW_MAPPED:
+        return "mapped";
+    case WOODLAND_VIEW_DESTROYING:
+        return "destroying";
+    case WOODLAND_VIEW_UNMAPPED:
+    default:
+        return "unmapped";
+    }
+}
+
 /* 互斥的窗口呈现模式 */
 enum woodland_view_mode {
     WOODLAND_VIEW_MODE_NORMAL = 0,

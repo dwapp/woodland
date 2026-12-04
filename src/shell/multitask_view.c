@@ -1645,30 +1645,8 @@ static void mv_move_view_to_workspace(struct woodland_multitask_view *mv,
     if (!mv || !mv->server || !view || !target_ws || view->workspace == target_ws) {
         return;
     }
-    struct woodland_server *server = mv->server;
     mv_cancel_drag(mv);
-
-    bool was_focused = (server->focused_view == view || woodland_focus_current(server) == view);
-    woodland_workspace_move_view(view, target_ws);
-    if (was_focused) {
-        if (server->seat) {
-            woodland_focus_fallback(server);
-        } else {
-            if (server->focused_view == view) {
-                server->focused_view = NULL;
-            }
-            if (view->activated &&
-                (view->type != WOODLAND_VIEW_XDG ||
-                 (view->xdg_toplevel && view->xdg_toplevel->base &&
-                  view->xdg_toplevel->base->initialized))) {
-                woodland_view_set_activated(view, false);
-            } else {
-                view->activated = false;
-            }
-        }
-    }
-    woodland_layer_update_top_layer_visibility(server);
-    woodland_signal_emit(&server->view_changed, view);
+    woodland_view_move_to_workspace(view, target_ws, false);
     woodland_trace_add("multitask", view->id, "move_workspace target=%s",
                        target_ws->name ? target_ws->name : "-");
 

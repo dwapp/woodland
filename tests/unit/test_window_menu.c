@@ -78,6 +78,9 @@ int main(void)
     wlr_cursor_attach_output_layout(server.cursor, server.output_layout);
     wl_list_init(&server.workspaces);
     wl_list_init(&server.views);
+    wl_signal_init(&server.view_unmapped);
+    wl_signal_init(&server.view_changed);
+    wl_signal_init(&server.workspace_changed);
 
     /* 模拟两个工作区 */
     struct woodland_workspace ws1 = {0};
@@ -112,6 +115,8 @@ int main(void)
     view.scene_tree = wlr_scene_tree_create(ws1.tree);
     assert(view.scene_tree);
     wlr_scene_node_set_position(&view.scene_tree->node, 100, 100);
+    view.mapped = true;
+    wl_list_insert(&server.views, &view.link);
 
     /* 1. 弹出菜单测试 */
     woodland_window_menu_show(&view, 150, 80);
@@ -300,11 +305,7 @@ int main(void)
      * 两块面板并存时面板盖住菜单，提交后焦点换了、菜单还挂在原来那个窗口
      * 上——接下来一个 Enter 就作用到旧窗口（"切换完莫名其妙关掉一个窗口"）。
      */
-    view.mapped = true;
     server.focused_view = &view;
-    wl_list_insert(&server.views, &view.link); /* 切换器的候选集来自这条链表 */
-    wl_signal_init(&server.view_unmapped);
-    wl_signal_init(&server.view_changed);
     assert(woodland_window_switcher_init(&server));
 
     woodland_window_menu_show(&view, 200, 100);

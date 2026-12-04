@@ -20,6 +20,7 @@
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include "scene.h"
 #include <wlr/types/wlr_seat.h>
+#include <wlr/util/edges.h>
 #include <wlr/util/log.h>
 #if WOODLAND_HAVE_XWAYLAND
 #include <wlr/xwayland.h>
@@ -86,6 +87,7 @@ static void check_views_list(struct woodland_server *server,
     bool ok = true;
     int count = 0;
     int mismatched_mapped = 0;
+    int destroying_in_list = 0;
     char actual[WOODLAND_SELFCHECK_TEXT];
 
     if (!server->views.next) {
@@ -106,6 +108,10 @@ static void check_views_list(struct woodland_server *server,
             mismatched_mapped++;
             ok = false;
         }
+        if (view->destroying) {
+            destroying_in_list++;
+            ok = false;
+        }
         if (!view->scene_tree) {
             ok = false;
         }
@@ -124,11 +130,11 @@ static void check_views_list(struct woodland_server *server,
         return;
     }
 
-    set_text(actual, sizeof(actual), "%d views, %d mapped=0 in list",
-             count, mismatched_mapped);
+    set_text(actual, sizeof(actual), "%d views, %d mapped=0, %d destroying=1 in list",
+             count, mismatched_mapped, destroying_in_list);
     check->ok = ok;
     set_text(check->expected, sizeof(check->expected),
-             "all listed views mapped and with scene_tree");
+             "all listed views mapped, alive, and with scene_tree");
     set_text(check->actual, sizeof(check->actual), "%s", actual);
 }
 
@@ -818,6 +824,64 @@ static void check_presentation_state(struct woodland_server *server,
     }
 }
 
+/*
+ * 放置与交互状态不变量：
+ *   1. MAXIMIZED / FULLSCREEN 与 snapped_edges 互斥；
+ *   2. WLR_EDGE_TOP 上边贴边归为 MAXIMIZED，不允许单独留在 snapped_edges；
+ *   3. 启用 dde_shell 时 always_on_top 与 role == ALWAYS_ON_TOP 严格一致。
+ */
+static void check_placement_state(struct woodland_server *server,
+                                  struct woodland_check *check) {
+    int bad = 0;
+    unsigned bad_id = 0;
+    char what[96] = "ok";
+
+    struct woodland_view *view;
+    wl_list_for_each(view, &server->views, link) {
+        enum woodland_view_mode mode = view->presentation.mode;
+        if (mode != WOODLAND_VIEW_MODE_NORMAL && view->snapped_edges != 0) {
+            if (bad == 0) {
+                bad_id = view->id;
+                snprintf(what, sizeof(what), "mode=%s with snapped_edges=%u",
+                         woodland_view_mode_name(mode), view->snapped_edges);
+            }
+            bad++;
+            continue;
+        }
+        if (view->snapped_edges == WLR_EDGE_TOP) {
+            if (bad == 0) {
+                bad_id = view->id;
+                snprintf(what, sizeof(what), "snapped_edges=top must be MAXIMIZED");
+            }
+            bad++;
+            continue;
+        }
+        if (view->dde_shell.active) {
+            bool role_aot = (view->dde_shell.role == WOODLAND_DDE_SHELL_ROLE_ALWAYS_ON_TOP);
+            if (view->always_on_top != role_aot) {
+                if (bad == 0) {
+                    bad_id = view->id;
+                    snprintf(what, sizeof(what),
+                             "always_on_top=%d disagrees with dde_role=%u",
+                             view->always_on_top ? 1 : 0, (unsigned)view->dde_shell.role);
+                }
+                bad++;
+                continue;
+            }
+        }
+    }
+
+    check->ok = (bad == 0);
+    set_text(check->expected, sizeof(check->expected),
+             "snap exclusive of max/fullscreen, no snapped=top, always_on_top matches dde_role");
+    if (bad == 0) {
+        set_text(check->actual, sizeof(check->actual), "0 placement mismatches");
+    } else {
+        set_text(check->actual, sizeof(check->actual),
+                 "%d mismatched, first view#%u: %s", bad, bad_id, what);
+    }
+}
+
 /* ==================== 汇总 ==================== */
 
 int woodland_selfcheck_collect(struct woodland_server *server,
@@ -841,6 +905,7 @@ int woodland_selfcheck_collect(struct woodland_server *server,
         {"xdg_activated_matches", check_xdg_activated},
         {"ssd_geometry_matches", check_ssd_geometry},
         {"presentation_state_valid", check_presentation_state},
+        {"placement_state_valid", check_placement_state},
         {"wallpaper_below_layers", check_wallpaper_z_order},
         {"dnd_icon", check_dnd_icon},
         {"switcher_snapshot", check_switcher},

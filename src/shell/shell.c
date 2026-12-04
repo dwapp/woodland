@@ -185,36 +185,6 @@ void woodland_view_request_size(struct woodland_view *view, int width, int heigh
     }
 }
 
-void woodland_view_set_activated(struct woodland_view *view, bool activated)
-{
-    if (!view) {
-        return;
-    }
-    /* 记下我们要求的状态：X11 后端没有可回读的 activated 字段，
-     * 而三态同步与不变量检查都需要这个真值 */
-    view->activated = activated;
-    if (activated && view->attention) {
-        view->attention = false;
-    }
-    /* 激活态是协议里 state 数组的一项，变化要广播（协议层按差量决定发不发） */
-    woodland_signal_emit(&view->server->view_changed, view);
-#if WOODLAND_HAVE_XWAYLAND
-    if (view->type == WOODLAND_VIEW_XWAYLAND) {
-        if (view->xwayland_surface && view->xwayland_surface->xwm) {
-            wlr_xwayland_surface_activate(view->xwayland_surface, activated);
-        }
-        return;
-    }
-#endif
-    if (view->xdg_toplevel && view->xdg_toplevel->base) {
-        if (view->xdg_toplevel->base->client) {
-            wlr_xdg_toplevel_set_activated(view->xdg_toplevel, activated);
-        } else {
-            view->xdg_toplevel->scheduled.activated = activated;
-        }
-    }
-}
-
 void woodland_view_close(struct woodland_view *view)
 {
     if (!view) {
@@ -292,20 +262,30 @@ view_decoration_mode(const struct woodland_view *view)
                           : WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
 }
 
+void woodland_view_mark_placed(struct woodland_view *view)
+{
+    if (!view || view->destroying) {
+        return;
+    }
+    view->placed = true;
+}
+
 void woodland_view_map(struct woodland_view *view)
 {
-    if (view->mapped) {
+    if (!view || !view->server || view->mapped || view->destroying) {
         return;
     }
     struct woodland_server *server = view->server;
     view->mapped = true;
-    /* 有已映射父视图则 inherit 其工作区，否则进当前活动工作区 */
-    if (view->parent && view->parent->mapped) {
+    /* 有已映射父视图则继承其工作区；其次保留首次 map 前预设的目标工作区；否则进活动工作区 */
+    if (view->parent && view->parent->mapped && view->parent->workspace) {
         view->workspace = view->parent->workspace;
-    } else {
+    } else if (!(!view->placed && view->workspace)) {
         view->workspace = server->active_workspace;
     }
-    wlr_scene_node_reparent(&view->scene_tree->node, view->workspace->tree);
+    if (view->scene_tree && view->workspace && view->workspace->tree) {
+        wlr_scene_node_reparent(&view->scene_tree->node, view->workspace->tree);
+    }
     wl_list_insert(&server->views, &view->link);
     if (server->dde_shell_init_view_hook) {
         server->dde_shell_init_view_hook(view);
@@ -320,10 +300,13 @@ void woodland_view_map(struct woodland_view *view)
     }
     /* 只在首次 map 放置；remap 保留用户摆好的位置 */
     if (!view->placed) {
-        view->placed = true;
+        woodland_view_mark_placed(view);
         woodland_view_place_initial(view);
     }
-    woodland_focus_view(view, true);
+    /* 仅当窗口落在当前活动工作区时才主动聚焦，避免后台工作区预设窗抢切桌面 */
+    if (view->workspace == server->active_workspace) {
+        woodland_focus_view(view, true);
+    }
     /* 若尚未创建 handles 且属于 toplevel，按需初始化任务栏句柄（针对 Xwayland 视图） */
     if (!view->toplevel_handle && woodland_view_wants_foreign_toplevel(view)) {
         woodland_view_init_handles(view);
@@ -335,52 +318,77 @@ void woodland_view_map(struct woodland_view *view)
     woodland_signal_emit(&server->view_mapped, view);
 }
 
-void woodland_view_unmap(struct woodland_view *view)
+/*
+ * unmap 与 destroy 共用的桌面卸载流程：清交互与悬停指针、失焦当前视图并摘除链表。
+ * 返回调用前是否持有合成器焦点，供外层在句柄/SSD 收尾后执行焦点回退。
+ */
+static bool view_detach_from_desktop(struct woodland_view *view)
 {
-    /* 记在函数开头：后面的 focus_none / fallback 也会各写一条，
-     * 顺序就是真实的因果顺序（先 unmap，再处理焦点） */
-    woodland_trace_add("unmap", view->id, "mapped=%d", view->mapped ? 1 : 0);
-    /* 先告诉协议层窗口要消失了：此时 view 还完整，属性都还读得到 */
-    woodland_signal_emit(&view->server->view_unmapped, view);
-    if (view == view->server->grabbed_view) {
-        woodland_cursor_reset_mode(view->server);
+    struct woodland_server *server = view->server;
+    if (view == server->grabbed_view) {
+        woodland_cursor_reset_mode(server);
     }
     woodland_window_menu_hide_for_view(view);
-    if (view == view->server->grab_context.view) {
-        view->server->grab_context.active = false;
-        view->server->grab_context.view = NULL;
+    if (view == server->grab_context.view) {
+        server->grab_context.active = false;
+        server->grab_context.view = NULL;
     }
     /* SSD 即将销毁：清掉指向它的指针状态，避免悬空 */
-    if (view->server->hover_view == view) {
-        view->server->hover_view = NULL;
-        view->server->hover_part = WOODLAND_SSD_NONE;
+    if (server->hover_view == view) {
+        server->hover_view = NULL;
+        server->hover_part = WOODLAND_SSD_NONE;
     }
-    if (view->server->pressed_view == view) {
-        view->server->pressed_view = NULL;
-        view->server->pressed_part = WOODLAND_SSD_NONE;
+    if (server->pressed_view == view) {
+        server->pressed_view = NULL;
+        server->pressed_part = WOODLAND_SSD_NONE;
     }
-    if (view->server->titlebar_click_view == view) {
-        view->server->titlebar_click_view = NULL;
+    if (server->titlebar_click_view == view) {
+        server->titlebar_click_view = NULL;
     }
-    woodland_session_lock_handle_view_destroy(view->server, view);
+    woodland_session_lock_handle_view_destroy(server, view);
+    view->focused_before_map = false;
+    shell_view_reset_detached_state(view);
     /* 焦点：先按正常卸载路径复位（改 activated / SSD 激活色 / foreign-toplevel，
      * 并清掉键盘焦点），再摘链表。只把 focused_view 置空会留下"句柄还是
      * 激活态"的残影——没有键盘设备时 focus_current() 反查不到旧视图，
      * 回退时就没人负责把它变暗。摘链表放在后面，回退会自然跳过它。 */
-    bool was_focused = (view->server->focused_view == view);
+    bool was_focused = (server->focused_view == view);
     if (was_focused) {
-        woodland_focus_none(view->server);
-        /* 没有 seat 时 focus_none 会提前返回，指针得自己清 */
-        view->server->focused_view = NULL;
+        woodland_focus_none(server);
+        if (server->focused_view == view) {
+            /* 没有 seat 时 focus_none 会提前返回，指针得自己清 */
+            server->focused_view = NULL;
+        }
+    }
+    if (view->activated) {
+        woodland_view_set_activated(view, false);
     }
     /* 只在确实在链表里时摘除：X11 窗口可能没 map 过就 unmap */
     if (view->mapped) {
         wl_list_remove(&view->link);
         view->mapped = false;
+        view->workspace = NULL;
         woodland_view_update_outputs(view);
-        woodland_layer_update_top_layer_visibility(view->server);
+        woodland_layer_update_top_layer_visibility(server);
+    } else {
+        view->workspace = NULL;
     }
     woodland_multitask_view_handle_view_unmap(view);
+    return was_focused;
+}
+
+void woodland_view_unmap(struct woodland_view *view)
+{
+    if (!view || !view->server) {
+        return;
+    }
+    struct woodland_server *server = view->server;
+    /* 记在函数开头：后面的 focus_none / fallback 也会各写一条，
+     * 顺序就是真实的因果顺序（先 unmap，再处理焦点） */
+    woodland_trace_add("unmap", view->id, "mapped=%d", view->mapped ? 1 : 0);
+    /* 先告诉协议层窗口要消失了：此时 view 还完整，属性都还读得到 */
+    woodland_signal_emit(&server->view_unmapped, view);
+    bool was_focused = view_detach_from_desktop(view);
     /* Xwayland 视图在 unmap 时销毁任务栏句柄，避免未映射时残留 */
     if (view->type == WOODLAND_VIEW_XWAYLAND) {
         woodland_view_finish_handles(view);
@@ -391,45 +399,33 @@ void woodland_view_unmap(struct woodland_view *view)
     }
     /* 焦点回退：此时视图已不在链表里，回退不会再选中它 */
     if (was_focused) {
-        woodland_focus_fallback(view->server);
+        woodland_focus_fallback(server);
     }
-    woodland_selfcheck_schedule(view->server, "unmap");
+    woodland_selfcheck_schedule(server, "unmap");
 }
 
 void woodland_view_destroy(struct woodland_view *view)
 {
-    woodland_trace_add("destroy", view->id, "type=%s mapped=%d",
-                       view->type == WOODLAND_VIEW_XWAYLAND ? "x11" : "xdg", view->mapped ? 1 : 0);
-    /*
-     * 这里也要发一次 view_unmapped：xdg 的销毁路径不经过 woodland_view_unmap，
-     * 而客户端随时可能直接 destroy surface。协议层据此发 closed 并收掉句柄；
-     * 重复发是幂等的（entry 已经没了就什么都不做）。
-     * 顺序很关键——必须在 free(view) 之前，回调里 view 还是完整的。
-     */
-    woodland_signal_emit(&view->server->view_unmapped, view);
-    /* 销毁中的视图不能作为回退目标，也不能被 focus_current 反查到：
-     * 先清焦点（只改状态，不挑新目标），等视图摘出链表后再回退 */
-    woodland_session_lock_handle_view_destroy(view->server, view);
-    if (view == view->server->grabbed_view) {
-        woodland_cursor_reset_mode(view->server);
+    if (!view || view->destroying) {
+        return;
     }
-    woodland_window_menu_hide_for_view(view);
-    if (view == view->server->grab_context.view) {
-        view->server->grab_context.active = false;
-        view->server->grab_context.view = NULL;
+    struct woodland_server *server = view->server;
+    /* 先标 destroying，阻止 view_unmapped 回调或焦点流转期间任意重入 */
+    view->destroying = true;
+    bool was_focused = false;
+    if (server) {
+        woodland_trace_add("destroy", view->id, "type=%s mapped=%d",
+                           view->type == WOODLAND_VIEW_XWAYLAND ? "x11" : "xdg",
+                           view->mapped ? 1 : 0);
+        /*
+         * 这里也要发一次 view_unmapped：xdg 的销毁路径不经过 woodland_view_unmap，
+         * 而客户端随时可能直接 destroy surface。协议层据此发 closed 并收掉句柄；
+         * 重复发是幂等的（entry 已经没了就什么都不做）。
+         * 顺序很关键——必须在 free(view) 之前，回调里 view 还是完整的。
+         */
+        woodland_signal_emit(&server->view_unmapped, view);
+        was_focused = view_detach_from_desktop(view);
     }
-    bool was_focused = (view->server->focused_view == view);
-    if (was_focused) {
-        woodland_focus_none(view->server);
-        /* 没有 seat 时 focus_none 会提前返回，指针得自己清 */
-        view->server->focused_view = NULL;
-    }
-    if (view->mapped) {
-        wl_list_remove(&view->link);
-        view->mapped = false;
-        woodland_layer_update_top_layer_visibility(view->server);
-    }
-    woodland_multitask_view_handle_view_unmap(view);
     /* foreign-toplevel 与 ext-foreign-toplevel-list 句柄 */
     woodland_view_finish_handles(view);
     /* 按窗口捕获源：源随 scene 节点释放，这里只摘监听 */
@@ -438,19 +434,8 @@ void woodland_view_destroy(struct woodland_view *view)
     if (view->ssd) {
         woodland_ssd_destroy(view);
     }
-    if (view->server->hover_view == view) {
-        view->server->hover_view = NULL;
-        view->server->hover_part = WOODLAND_SSD_NONE;
-    }
-    if (view->server->pressed_view == view) {
-        view->server->pressed_view = NULL;
-        view->server->pressed_part = WOODLAND_SSD_NONE;
-    }
-    if (view->server->titlebar_click_view == view) {
-        view->server->titlebar_click_view = NULL;
-    }
-    if (was_focused) {
-        woodland_focus_fallback(view->server);
+    if (server && was_focused) {
+        woodland_focus_fallback(server);
     }
     if (view->type == WOODLAND_VIEW_XWAYLAND && view->scene_tree) {
         wlr_scene_node_destroy(&view->scene_tree->node);
@@ -461,7 +446,9 @@ void woodland_view_destroy(struct woodland_view *view)
         view->dde_shell.role_notify = NULL;
         view->dde_shell.user_data = NULL;
     }
-    woodland_selfcheck_schedule(view->server, "destroy");
+    if (server) {
+        woodland_selfcheck_schedule(server, "destroy");
+    }
     free(view->title);
     free(view->app_id);
     free(view->tag);
