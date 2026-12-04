@@ -965,11 +965,11 @@ void woodland_shell_finish(struct woodland_server *server)
     if (server->xdg_decoration_manager) {
         wl_list_remove(&server->new_toplevel_decoration.link);
     }
-    woodland_snap_preview_finish(server);
+    woodland_show_desktop_finish(server);
+    woodland_window_switcher_finish(server);
     woodland_multitask_view_finish(server);
     woodland_window_menu_finish(server);
-    woodland_window_switcher_finish(server);
-    woodland_show_desktop_finish(server);
+    woodland_snap_preview_finish(server);
     server->pointer_constraint_is_focused_hook = NULL;
     server->selfcheck_schedule_hook = NULL;
 }

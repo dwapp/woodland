@@ -23,6 +23,7 @@
 #include <wlr/util/log.h>
 
 #include "selfcheck.h"
+#include "show_desktop.h"
 #include "util/json.h"
 #include "ssd.h"
 #include "view.h"
@@ -623,6 +624,73 @@ static void check_switcher(struct woodland_server *server,
 }
 
 /*
+ * 显示桌面状态一致性：
+ *   1. 非激活态时，不应残留 show_desktop_hidden 标记或 restore_focus_id；
+ *   2. 激活态时，至少有一个带标记的视图，且每个带标记视图都已映射、最小化
+ *      并位于当前工作区。
+ */
+static void check_show_desktop(struct woodland_server *server,
+                               struct woodland_check *check) {
+    check->ok = true;
+    set_text(check->expected, sizeof(check->expected),
+             "inactive => clean flags/focus; active => >=1 hidden view (mapped, minimized, active ws)");
+
+    if (!server->show_desktop) {
+        set_text(check->actual, sizeof(check->actual), "no show_desktop");
+        return;
+    }
+
+    int flagged = 0;
+    int bad = 0;
+    unsigned bad_id = 0;
+    char what[64] = "ok";
+    struct woodland_view *view;
+    wl_list_for_each(view, &server->views, link) {
+        if (!view->show_desktop_hidden) {
+            continue;
+        }
+        flagged++;
+        if (!view->mapped || !woodland_view_is_minimized(view) ||
+            view->workspace != server->active_workspace) {
+            if (bad == 0) {
+                bad_id = view->id;
+                snprintf(what, sizeof(what), "mapped=%d min=%d same_ws=%d",
+                         view->mapped, woodland_view_is_minimized(view),
+                         view->workspace == server->active_workspace);
+            }
+            bad++;
+        }
+    }
+
+    bool active = woodland_show_desktop_is_active(server);
+    uint32_t restore_focus = woodland_show_desktop_restore_focus_id(server);
+    if (!active) {
+        if (flagged > 0 || restore_focus != 0) {
+            check->ok = false;
+            set_text(check->actual, sizeof(check->actual),
+                     "inactive but flagged=%d restore_focus=%u", flagged, restore_focus);
+        } else {
+            set_text(check->actual, sizeof(check->actual), "inactive, clean");
+        }
+        return;
+    }
+
+    if (flagged == 0) {
+        check->ok = false;
+        set_text(check->actual, sizeof(check->actual), "active with 0 hidden views");
+        return;
+    }
+    if (bad > 0) {
+        check->ok = false;
+        set_text(check->actual, sizeof(check->actual),
+                 "%d invalid hidden view(s), first view#%u: %s", bad, bad_id, what);
+        return;
+    }
+    set_text(check->actual, sizeof(check->actual),
+             "active, %d hidden view(s), restore_focus=%u", flagged, restore_focus);
+}
+
+/*
  * 呈现状态不变量：
  *   1. mode 必须落在合法枚举内；
  *   2. 已映射且处于 MAXIMIZED / FULLSCREEN 的视图必须有有效 restore_geometry；
@@ -715,6 +783,7 @@ int woodland_selfcheck_collect(struct woodland_server *server,
         {"wallpaper_below_layers", check_wallpaper_z_order},
         {"dnd_icon", check_dnd_icon},
         {"switcher_snapshot", check_switcher},
+        {"show_desktop_state", check_show_desktop},
     };
 
     int count = 0;

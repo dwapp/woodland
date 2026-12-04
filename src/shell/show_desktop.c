@@ -9,20 +9,25 @@
  *   2. 只认当前工作区。切工作区即退出并还原——否则"藏起来的窗口"会挂在
  *      一个已经不可见的工作区上，状态与画面永远对不上。
  *   3. 只还原自己藏的。用户先前手动最小化的窗口不参与，避免"点一下显示
- *      桌面，回来后所有旧窗口都被拉起"。
+ *      桌面，回来后所有旧窗口都被拉起"。一旦期间有新窗口出现或用户单独
+ *      恢复了某个窗口，显示桌面模式立刻收尾（剩余最小化窗口维持最小化）。
  */
 #include <stdlib.h>
 
 #include <wlr/util/log.h>
 
+#include "cursor.h"
 #include "focus.h"
-#include "layer.h"
+#include "multitask_view.h"
 #include "selfcheck.h"
+#include "session_lock.h"
 #include "show_desktop.h"
 #include "trace.h"
 #include "util/json.h"
 #include "util/listener.h"
 #include "view.h"
+#include "window_menu.h"
+#include "window_switcher.h"
 #include "woodland.h"
 #include "workspace.h"
 
@@ -36,6 +41,7 @@ struct woodland_show_desktop {
     uint32_t restore_focus_id;
     struct wl_listener view_mapped;
     struct wl_listener view_unmapped;
+    struct wl_listener view_changed;
     struct wl_listener workspace_changed;
 };
 
@@ -44,9 +50,10 @@ struct woodland_show_desktop {
 /*
  * 会被"显示桌面"藏起来的窗口：当前工作区里真正的应用窗口。
  *
- * 排除 DDE 壳体：dock / 桌面图标这类 surface 声明为 overlay 或置顶角色，
- * 或者带 skip_flags（不进任务栏预览），它们本身就是"桌面的一部分"，
- * 藏掉会让用户既看不到桌面也无处可点。
+ * 排除 DDE overlay 壳体（通知、OSD、桌面组件等本身属于桌面一部分，
+ * 藏掉会让用户既看不到桌面也无处可点）以及 skip_flags 窗口；用户主动
+ * 置顶的应用窗口（含 DDE_SHELL_ROLE_ALWAYS_ON_TOP 与 always_on_top）
+ * 仍照常隐藏。
  */
 static bool show_desktop_candidate(const struct woodland_view *view,
                                    const struct woodland_workspace *workspace)
@@ -61,7 +68,7 @@ static bool show_desktop_candidate(const struct woodland_view *view,
     if (woodland_view_is_minimized(view)) {
         return false;
     }
-    if (view->dde_shell.active && view->dde_shell.role != WOODLAND_DDE_SHELL_ROLE_NORMAL) {
+    if (view->dde_shell.active && view->dde_shell.role == WOODLAND_DDE_SHELL_ROLE_OVERLAY) {
         return false;
     }
     return woodland_view_wants_foreign_toplevel(view);
@@ -69,6 +76,9 @@ static bool show_desktop_candidate(const struct woodland_view *view,
 
 static int count_flagged(struct woodland_server *server)
 {
+    if (!server || !server->views.next) {
+        return 0;
+    }
     int n = 0;
     struct woodland_view *view;
     wl_list_for_each(view, &server->views, link)
@@ -82,7 +92,7 @@ static int count_flagged(struct woodland_server *server)
 
 static struct woodland_view *view_by_id(struct woodland_server *server, uint32_t id)
 {
-    if (id == 0) {
+    if (!server || !server->views.next || id == 0) {
         return NULL;
     }
     struct woodland_view *view;
@@ -102,12 +112,41 @@ bool woodland_show_desktop_is_active(const struct woodland_server *server)
     return server && server->show_desktop && server->show_desktop->active;
 }
 
+uint32_t woodland_show_desktop_restore_focus_id(const struct woodland_server *server)
+{
+    return (server && server->show_desktop) ? server->show_desktop->restore_focus_id : 0;
+}
+
 int woodland_show_desktop_hidden_count(const struct woodland_server *server)
 {
     if (!server || !server->show_desktop) {
         return 0;
     }
     return count_flagged((struct woodland_server *)server);
+}
+
+/*
+ * 退出 show-desktop 态但保留窗口当前的最小化状态，只摘掉归属标记。
+ * 用于"新窗口出现"和"外部单独恢复某一个窗口"：之后再次触发 show-desktop
+ * 会直接藏起当前桌面上的可见窗口，而不会反过来把旧窗口弹起抢焦点。
+ */
+static void show_desktop_abandon(struct woodland_server *server, const char *reason)
+{
+    struct woodland_show_desktop *sd = server ? server->show_desktop : NULL;
+    if (!sd || !sd->active) {
+        return;
+    }
+    sd->active = false;
+    sd->restore_focus_id = 0;
+    if (server->views.next) {
+        struct woodland_view *view;
+        wl_list_for_each(view, &server->views, link)
+        {
+            view->show_desktop_hidden = false;
+        }
+    }
+    woodland_trace_add("show_desktop", 0, "%s", reason ? reason : "abandon");
+    woodland_selfcheck_schedule(server, "show_desktop");
 }
 
 void woodland_show_desktop_note_restored(struct woodland_view *view)
@@ -119,30 +158,26 @@ void woodland_show_desktop_note_restored(struct woodland_view *view)
 
     struct woodland_server *server = view->server;
     struct woodland_show_desktop *sd = server ? server->show_desktop : NULL;
-    /* 全部还原完了就退出显示桌面态：切换器/任务栏逐个恢复时不留下假状态 */
-    if (sd && sd->active && count_flagged(server) == 0) {
-        sd->active = false;
-        sd->restore_focus_id = 0;
-        woodland_trace_add("show_desktop", 0, "auto-exit: no hidden view left");
-        woodland_selfcheck_schedule(server, "show_desktop");
+    if (sd && sd->active) {
+        show_desktop_abandon(server, "auto-exit: view restored");
     }
 }
 
 /* ==================== 还原 / 隐藏 ==================== */
 
 /*
- * restore_focus=false 用于"新窗口出现"这条路径：桌面要还原，但焦点属于刚
- * 映射的新窗口，不能抢回旧窗口。
+ * restore_focus=false 用于"切工作区"路径：还原旧工作区窗口，但目标工作区
+ * 的焦点交由 woodland_workspace_switch_focus() 及其调用方决定。
  */
 static bool show_desktop_restore(struct woodland_server *server, bool restore_focus)
 {
-    struct woodland_show_desktop *sd = server->show_desktop;
-    if (!sd || !sd->active) {
+    struct woodland_show_desktop *sd = server ? server->show_desktop : NULL;
+    if (!sd || !sd->active || !server->views.next) {
         return false;
     }
 
     /*
-     * 先把要还原的窗口收进快照再动手：还原会触发焦点回退与 z 序变化，
+     * 先把要还原的窗口收进快照再动手：还原会触发焦点切换与 z 序变化，
      * 不边遍历边改。分配失败就原样退出（状态不动），下次触发再试。
      */
     int n = count_flagged(server);
@@ -184,9 +219,12 @@ static bool show_desktop_restore(struct woodland_server *server, bool restore_fo
         }
     }
 
+    if (server->cursor && server->seat && server->scene) {
+        woodland_cursor_process_motion(server, 0);
+    }
+
     woodland_trace_add("show_desktop", 0, "restore n=%d focus=%u%s", n, focus_id,
                        restore_focus ? "" : " (keep-focus)");
-    woodland_layer_update_top_layer_visibility(server);
     woodland_selfcheck_schedule(server, "show_desktop");
     return true;
 }
@@ -194,11 +232,11 @@ static bool show_desktop_restore(struct woodland_server *server, bool restore_fo
 bool woodland_show_desktop_show(struct woodland_server *server)
 {
     struct woodland_show_desktop *sd = server ? server->show_desktop : NULL;
-    if (!sd || sd->active) {
+    if (!sd || sd->active || woodland_session_lock_is_locked(server)) {
         return false;
     }
     struct woodland_workspace *workspace = server->active_workspace;
-    if (!workspace) {
+    if (!workspace || !server->views.next) {
         return false;
     }
 
@@ -230,18 +268,49 @@ bool woodland_show_desktop_show(struct woodland_server *server)
     }
     n = i;
 
+    /* 收起与桌面展示冲突的交互模态/抓取状态（确认有窗口可藏再收，无操作时不打断） */
+    woodland_window_menu_hide(server);
+    woodland_window_switcher_cancel(server);
+    if (woodland_multitask_view_is_active(server)) {
+        woodland_multitask_view_close(server, false);
+    }
+    if (server->cursor_mode != WOODLAND_CURSOR_PASSTHROUGH) {
+        woodland_cursor_reset_mode(server);
+    }
+
     struct woodland_view *focus = woodland_focus_current(server);
-    sd->restore_focus_id = (focus && focus->workspace == workspace) ? focus->id : 0;
+    struct woodland_view *focus_candidate = NULL;
+    for (i = 0; i < n; i++) {
+        if (list[i] == focus) {
+            focus_candidate = list[i];
+            break;
+        }
+    }
+    sd->restore_focus_id = focus_candidate ? focus_candidate->id : 0;
     sd->active = true;
 
+    /*
+     * 先藏非焦点窗口，最后再藏当前焦点窗口：避免按 z 序从顶到底依次把
+     * 焦点推给下一扇待藏窗口、引发 N 次多余焦点切换与 SSD 重绘。
+     */
     for (i = 0; i < n; i++) {
+        if (list[i] == focus_candidate) {
+            continue;
+        }
         list[i]->show_desktop_hidden = true;
         woodland_view_set_minimized(list[i], true);
     }
+    if (focus_candidate) {
+        focus_candidate->show_desktop_hidden = true;
+        woodland_view_set_minimized(focus_candidate, true);
+    }
     free(list);
 
-    /* 最小化自身会触发焦点回退；藏完后再统一收敛一次顶层 layer 可见性 */
-    woodland_layer_update_top_layer_visibility(server);
+    /* 静止光标下原窗口已消失，重算一次指针焦点与 SSD hover，避免点击透给已藏窗口 */
+    if (server->cursor && server->seat && server->scene) {
+        woodland_cursor_process_motion(server, 0);
+    }
+
     woodland_trace_add("show_desktop", 0, "show n=%d focus=%u workspace=%s", n,
                        sd->restore_focus_id, workspace->name);
     woodland_selfcheck_schedule(server, "show_desktop");
@@ -250,7 +319,8 @@ bool woodland_show_desktop_show(struct woodland_server *server)
 
 bool woodland_show_desktop_hide(struct woodland_server *server)
 {
-    if (!server || !woodland_show_desktop_is_active(server)) {
+    if (!server || !woodland_show_desktop_is_active(server) ||
+        woodland_session_lock_is_locked(server)) {
         return false;
     }
     return show_desktop_restore(server, true);
@@ -270,22 +340,28 @@ static void handle_view_mapped(struct wl_listener *listener, void *data)
 {
     struct woodland_show_desktop *sd = wl_container_of(listener, sd, view_mapped);
     struct woodland_view *view = data;
-    if (!sd->active) {
+    if (!sd->active || !view || !sd->server->active_workspace) {
         return;
     }
-    /* 别的输出/工作区冒出来的窗口不影响"当前桌面已显示" */
-    if (view && sd->server->active_workspace && view->workspace != sd->server->active_workspace) {
+    /* 非当前工作区或非普通窗口（DDE overlay、skip_flags、通知弹窗等）不打断显示桌面 */
+    if (!show_desktop_candidate(view, sd->server->active_workspace)) {
         return;
     }
-    /* 用户要看新窗口：先还原桌面，但焦点留给刚映射的窗口 */
-    show_desktop_restore(sd->server, false);
+    /* 用户开新窗口看它即可：退出显示桌面模式，旧窗口维持最小化、焦点留在新窗口 */
+    show_desktop_abandon(sd->server, "auto-exit: new view mapped");
 }
 
 static void handle_view_unmapped(struct wl_listener *listener, void *data)
 {
     struct woodland_show_desktop *sd = wl_container_of(listener, sd, view_unmapped);
     struct woodland_view *view = data;
-    if (!sd->active || !view || !view->show_desktop_hidden) {
+    if (!sd->active || !view) {
+        return;
+    }
+    if (sd->restore_focus_id == view->id) {
+        sd->restore_focus_id = 0;
+    }
+    if (!view->show_desktop_hidden) {
         return;
     }
     /* 这条信号在销毁前发出，此时标记还在，先摘掉再数剩下的 */
@@ -298,6 +374,33 @@ static void handle_view_unmapped(struct wl_listener *listener, void *data)
     }
 }
 
+static void handle_view_changed(struct wl_listener *listener, void *data)
+{
+    struct woodland_show_desktop *sd = wl_container_of(listener, sd, view_changed);
+    struct woodland_view *view = data;
+    if (!sd->active || !view || !view->show_desktop_hidden) {
+        return;
+    }
+    if (view->workspace != sd->server->active_workspace) {
+        /*
+         * 隐藏期间窗口被挪到别的工作区（如多任务视图跨工作区拖拽）：
+         * 脱离当前工作区显示桌面管辖，并在目标工作区取消最小化。
+         * 先摘标记再调用 set_minimized，避免 note_restored 误退出本工作区模式。
+         */
+        view->show_desktop_hidden = false;
+        if (sd->restore_focus_id == view->id) {
+            sd->restore_focus_id = 0;
+        }
+        woodland_view_set_minimized(view, false);
+        if (count_flagged(sd->server) == 0) {
+            sd->active = false;
+            sd->restore_focus_id = 0;
+            woodland_trace_add("show_desktop", 0, "auto-exit: hidden view moved away");
+            woodland_selfcheck_schedule(sd->server, "show_desktop");
+        }
+    }
+}
+
 static void handle_workspace_changed(struct wl_listener *listener, void *data)
 {
     struct woodland_show_desktop *sd = wl_container_of(listener, sd, workspace_changed);
@@ -305,8 +408,8 @@ static void handle_workspace_changed(struct wl_listener *listener, void *data)
     if (!sd->active) {
         return;
     }
-    /* 换工作区：还原旧工作区的窗口。焦点目标已不在新工作区，会走回退 */
-    show_desktop_restore(sd->server, true);
+    /* 换工作区：还原旧工作区窗口，但目标工作区的焦点由 switch_focus 及其调用方决定 */
+    show_desktop_restore(sd->server, false);
 }
 
 /* ==================== 生命周期 ==================== */
@@ -316,6 +419,9 @@ bool woodland_show_desktop_init(struct woodland_server *server)
     if (!server) {
         return false;
     }
+    if (server->show_desktop) {
+        return true;
+    }
     struct woodland_show_desktop *sd = calloc(1, sizeof(*sd));
     if (!sd) {
         return false;
@@ -323,6 +429,16 @@ bool woodland_show_desktop_init(struct woodland_server *server)
     sd->server = server;
     server->show_desktop = sd;
 
+    /* 单测可能绕过 shell_init / workspace_init，缺省信号先按需初始化 */
+    if (!server->view_mapped.listener_list.next) {
+        wl_signal_init(&server->view_mapped);
+    }
+    if (!server->view_unmapped.listener_list.next) {
+        wl_signal_init(&server->view_unmapped);
+    }
+    if (!server->view_changed.listener_list.next) {
+        wl_signal_init(&server->view_changed);
+    }
     /*
      * workspace_init 排在 shell_init 之后：信号还没初始化过就先建，后续
      * workspace_init 会保留这条监听链表（同 window_switcher 的做法）。
@@ -332,13 +448,15 @@ bool woodland_show_desktop_init(struct woodland_server *server)
     }
 
     /*
-     * 三条信号都是"显示桌面态不该继续成立"的外部事件，交给本模块自己收尾，
-     * 省得在 shell.c 的映射路径里到处插判断。
+     * 四条信号维护模式退出与跨工作区迁出的一致性，交给本模块自己收尾，
+     * 省得在 shell.c / workspace.c 的路径里到处插判断。
      */
     woodland_listener_connect(&sd->view_mapped, &server->view_mapped, handle_view_mapped,
                               "show_desktop.view_mapped");
     woodland_listener_connect(&sd->view_unmapped, &server->view_unmapped, handle_view_unmapped,
                               "show_desktop.view_unmapped");
+    woodland_listener_connect(&sd->view_changed, &server->view_changed, handle_view_changed,
+                              "show_desktop.view_changed");
     woodland_listener_connect(&sd->workspace_changed, &server->workspace_changed,
                               handle_workspace_changed, "show_desktop.workspace_changed");
     return true;
@@ -354,6 +472,7 @@ void woodland_show_desktop_finish(struct woodland_server *server)
 
     wl_list_remove(&sd->view_mapped.link);
     wl_list_remove(&sd->view_unmapped.link);
+    wl_list_remove(&sd->view_changed.link);
     wl_list_remove(&sd->workspace_changed.link);
     /* 退出路径不还原窗口：合成器正在销毁，改窗口状态只会制造额外事件 */
     free(sd);

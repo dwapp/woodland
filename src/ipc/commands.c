@@ -89,7 +89,7 @@ static const struct ipc_field_doc get_tree_fields[] = {
     {"compositor_action", "obj",
      "treeland-compositor-action: available (bool), trigger_count (int), "
      "last_action (int, 0 before any trigger), "
-     "last_outcome (str|null: none|switched|no_workspace|multitask|unsupported|invalid)"},
+     "last_outcome (str|null: none|switched|no_workspace|multitask|show_desktop|no_view|unsupported|invalid)"},
     {"shortcut_manager", "obj",
      "treeland-shortcut-manager-v3: available (bool), acquired (bool), "
      "manager_count (int), binding_count (int), capture_count (int), "

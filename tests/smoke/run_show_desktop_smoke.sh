@@ -2,9 +2,10 @@
 # 显示桌面（show-desktop）冒烟：用真实 xdg 客户端验证
 #   1. 只藏当前工作区的普通窗口，藏完屏幕像素确实变回桌面；
 #   2. 还原只拉起"本次藏的"，用户自己最小化的窗口不被顺手恢复；
-#   3. 焦点回到藏之前那个窗口；
-#   4. 新窗口出现 / 切工作区会自动退出该模式；
-#   5. wctl 与 treeland-compositor-action(15) 两个入口都到达同一份状态。
+#   3. 单个恢复会立即退出模式，下次 toggle 藏起已恢复的窗口而不是弹起其余最小化窗口；
+#   4. 焦点回到藏之前那个窗口；
+#   5. 新窗口出现 / 切工作区会自动退出该模式；
+#   6. wctl 与 treeland-compositor-action(15) 两个入口都到达同一份状态。
 #
 # 用法: sh run_show_desktop_smoke.sh <woodland> <simple_ssd> <action_probe> <wctl>
 set -eu
@@ -33,7 +34,9 @@ SMOKE_LOG="$XDG_RUNTIME_DIR/woodland.log"
 
 client1=""
 client2=""
+third=""
 smoke_cleanup() {
+    smoke_stop_pid "$third" 10
     smoke_stop_pid "$client2" 10
     smoke_stop_pid "$client1" 10
     smoke_stop_compositor
@@ -77,6 +80,10 @@ sample() {
     wctl_cmd pixel "$PX" "$PY" | jq -r '.hex' || smoke_fail "pixel sample failed"
 }
 
+# 未处于显示桌面时 off：如实报 not active
+wctl_cmd show_desktop off | jq -e '.ok == false and (.error | contains("not active"))' >/dev/null \
+    || smoke_fail "inactive 'show_desktop off' must report not active"
+
 BEFORE="$(sample)"
 echo "== 显示桌面（wctl 入口）=="
 wctl_cmd show_desktop on | jq -e '.ok == true' >/dev/null || smoke_fail "show_desktop on failed"
@@ -92,8 +99,8 @@ AFTER="$(sample)"
 [ "$AFTER" != "$BEFORE" ] || smoke_fail "desktop still shows the window pixel ($AFTER)"
 
 # 已经处于该模式时再 on：如实报错，不假装成功
-wctl_cmd show_desktop on | jq -e '.ok == false' >/dev/null \
-    || smoke_fail "repeated 'show_desktop on' must report failure"
+wctl_cmd show_desktop on | jq -e '.ok == false and (.error | contains("already active"))' >/dev/null \
+    || smoke_fail "repeated 'show_desktop on' must report already active"
 
 echo "== 还原并回到原焦点 =="
 wctl_cmd show_desktop off | jq -e '.ok == true' >/dev/null || smoke_fail "show_desktop off failed"
@@ -114,13 +121,32 @@ wctl_cmd show_desktop toggle | jq -e '.ok == true' >/dev/null || smoke_fail "tog
 T="$(tree)"
 printf '%s' "$T" | jq -e '.show_desktop.active == true and .show_desktop.hidden_count == 1' >/dev/null \
     || smoke_fail "already-minimized window must not be counted as hidden: $T"
-# 用户单独恢复被藏的那个：归属标记清掉，模式随之收尾
+# 用户单独恢复被藏的那个：模式立刻收尾
 wctl_cmd minimize "$ID2" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "single restore failed"
 T="$(tree)"
 printf '%s' "$T" | jq -e '.show_desktop.active == false and .show_desktop.hidden_count == 0' >/dev/null \
     || smoke_fail "single restore did not finish show-desktop: $T"
 expect_view "$ID1" true
 wctl_cmd minimize "$ID1" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "cleanup restore failed"
+expect_view "$ID1" false
+
+echo "== 多窗口部分恢复：退出模式且其余保持最小化 =="
+wctl_cmd show_desktop on | jq -e '.ok == true' >/dev/null || smoke_fail "show before partial restore failed"
+wctl_cmd minimize "$ID2" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "partial restore failed"
+T="$(tree)"
+printf '%s' "$T" | jq -e '.show_desktop.active == false and .show_desktop.hidden_count == 0' >/dev/null \
+    || smoke_fail "partial restore must end show-desktop: $T"
+expect_view "$ID1" true
+expect_view "$ID2" false
+# 再次 toggle 应藏起桌面上的 ID2，而不把 ID1 拉起
+wctl_cmd show_desktop toggle | jq -e '.ok == true' >/dev/null || smoke_fail "toggle after partial restore failed"
+T="$(tree)"
+printf '%s' "$T" | jq -e '.show_desktop.active == true and .show_desktop.hidden_count == 1' >/dev/null \
+    || smoke_fail "unexpected state on toggle after partial restore: $T"
+wctl_cmd show_desktop off | jq -e '.ok == true' >/dev/null || smoke_fail "restore after partial restore failed"
+expect_view "$ID1" true
+expect_view "$ID2" false
+wctl_cmd minimize "$ID1" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "restore ID1 failed"
 expect_view "$ID1" false
 
 echo "== 新窗口出现自动退出 =="
@@ -134,7 +160,13 @@ printf '%s' "$T" | jq -e '.show_desktop.active == false and .show_desktop.hidden
 ID3="$(printf '%s' "$T" | jq '.views[] | select(.title == "desk-three") | .id')"
 printf '%s' "$T" | jq -e --argjson id3 "$ID3" '.focus.view == $id3' >/dev/null \
     || smoke_fail "new window should keep focus: $T"
+expect_view "$ID1" true
+expect_view "$ID2" true
 smoke_stop_pid "$third" 10
+third=""
+wctl_cmd wait view_count count=2 >/dev/null || smoke_fail "third client did not unmap"
+wctl_cmd minimize "$ID1" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "restore ID1 after new window failed"
+wctl_cmd minimize "$ID2" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "restore ID2 after new window failed"
 
 echo "== 切工作区自动退出 =="
 wctl_cmd show_desktop on | jq -e '.ok == true' >/dev/null || smoke_fail "show before workspace switch failed"
@@ -143,6 +175,7 @@ T="$(tree)"
 printf '%s' "$T" | jq -e '.show_desktop.active == false and .show_desktop.hidden_count == 0' >/dev/null \
     || smoke_fail "workspace switch must end show-desktop: $T"
 expect_view "$ID1" false
+expect_view "$ID2" false
 wctl_cmd workspace 1 | jq -e '.ok == true' >/dev/null || smoke_fail "workspace switch back failed"
 
 echo "== 协议入口（treeland-compositor-action 15）=="

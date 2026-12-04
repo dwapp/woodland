@@ -24,7 +24,7 @@
 4. **跨层信号发射规范**：
    - 发射 `view_mapped`、`view_unmapped`、`view_changed` 信号时必须调用 `woodland_signal_emit()` 辅助函数，防止空指针崩溃。
 5. **显示桌面只借用最小化状态**：
-   - 逐窗口归属记在 `view->show_desktop_hidden`，**不要**另开一套"不可见"标志去动 scene 节点，否则任务栏、切换器与 `self_check` 的不变量会分裂成两份真相。凡把窗口从最小化恢复的地方都必须经过 `woodland_view_set_minimized()`——那里负责清标记并在全部还原后收模式。
+   - 逐窗口归属记在 `view->show_desktop_hidden`，**不要**另开一套"不可见"标志去动 scene 节点，否则任务栏、切换器与 `self_check` 的不变量会分裂成两份真相。凡把窗口从最小化恢复的地方都必须经过 `woodland_view_set_minimized()`——那里负责在单独恢复时摘除归属标记并退出显示桌面模式。
 
 ## 3. 相关文档
 
