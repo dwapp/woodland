@@ -1,4 +1,6 @@
 subdir('util')
+# ui 只依赖 cairo/wlroots，给 menu / switcher / multitask 等自绘浮层共用
+subdir('ui')
 # trace 只依赖 util，要排在所有会写轨迹的模块之前
 subdir('trace')
 subdir('output')

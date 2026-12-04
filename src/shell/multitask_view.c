@@ -36,6 +36,7 @@
 #include "selfcheck.h"
 #include "session_lock.h"
 #include "trace.h"
+#include "ui.h"
 #include "util/json.h"
 #include "view.h"
 #include "window_menu.h"
@@ -67,83 +68,7 @@
 /* 缩略图实时刷新节流间隔（ms）：约 30fps */
 #define MV_THUMB_INTERVAL_MS 33
 
-/* ==================== cairo 包装为 wlr_buffer ==================== */
-
-struct mv_cairo_buffer {
-    struct wlr_buffer base;
-    cairo_surface_t *surface;
-};
-
-static void mv_buffer_destroy(struct wlr_buffer *wlr_buffer)
-{
-    struct mv_cairo_buffer *b = wl_container_of(wlr_buffer, b, base);
-    if (b->surface) {
-        cairo_surface_destroy(b->surface);
-    }
-    wlr_buffer_finish(&b->base);
-    free(b);
-}
-
-static bool mv_buffer_begin_data_ptr_access(struct wlr_buffer *wlr_buffer, uint32_t flags,
-                                            void **data, uint32_t *format, size_t *stride)
-{
-    (void)flags;
-    struct mv_cairo_buffer *b = wl_container_of(wlr_buffer, b, base);
-    if (!b || !b->surface || cairo_surface_status(b->surface) != CAIRO_STATUS_SUCCESS) {
-        return false;
-    }
-    cairo_surface_flush(b->surface);
-    *data = cairo_image_surface_get_data(b->surface);
-    *format = DRM_FORMAT_ARGB8888;
-    *stride = (size_t)cairo_image_surface_get_stride(b->surface);
-    return true;
-}
-
-static void mv_buffer_end_data_ptr_access(struct wlr_buffer *wlr_buffer)
-{
-    struct mv_cairo_buffer *b = wl_container_of(wlr_buffer, b, base);
-    cairo_surface_mark_dirty(b->surface);
-}
-
-static const struct wlr_buffer_impl mv_buffer_impl = {
-    .destroy = mv_buffer_destroy,
-    .begin_data_ptr_access = mv_buffer_begin_data_ptr_access,
-    .end_data_ptr_access = mv_buffer_end_data_ptr_access,
-};
-
-static struct wlr_buffer *mv_wrap_cairo_surface(cairo_surface_t *surf, int width, int height)
-{
-    if (!surf || cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
-        if (surf) {
-            cairo_surface_destroy(surf);
-        }
-        return NULL;
-    }
-    struct mv_cairo_buffer *b = calloc(1, sizeof(*b));
-    if (!b) {
-        cairo_surface_destroy(surf);
-        return NULL;
-    }
-    b->surface = surf;
-    int px_w = cairo_image_surface_get_width(surf);
-    int px_h = cairo_image_surface_get_height(surf);
-    wlr_buffer_init(&b->base, &mv_buffer_impl, px_w > 0 ? px_w : width, px_h > 0 ? px_h : height);
-    return &b->base;
-}
-
 /* ==================== 几何与纯函数 ==================== */
-
-static bool mv_is_zh_locale(void)
-{
-    const char *lang = getenv("LC_ALL");
-    if (!lang || !*lang) {
-        lang = getenv("LC_MESSAGES");
-    }
-    if (!lang || !*lang) {
-        lang = getenv("LANG");
-    }
-    return lang && strncmp(lang, "zh", 2) == 0;
-}
 
 static void mv_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r)
 {
@@ -615,7 +540,7 @@ static void mv_render_workspace_item(struct woodland_multitask_view *mv, int ind
     g_object_unref(layout);
     cairo_destroy(cr);
 
-    struct wlr_buffer *buf = mv_wrap_cairo_surface(surf, px_w, px_h);
+    struct wlr_buffer *buf = woodland_ui_wrap_cairo_surface(surf, px_w, px_h);
     if (!buf) {
         return;
     }
@@ -702,7 +627,7 @@ static void mv_render_card_frame(struct woodland_multitask_view *mv, int index, 
                             ? card->view->title
                             : ((card->view && card->view->app_id && card->view->app_id[0])
                                    ? card->view->app_id
-                                   : (mv_is_zh_locale() ? "未命名窗口" : "Untitled"));
+                                   : (woodland_ui_is_zh_locale() ? "未命名窗口" : "Untitled"));
 
     int text_left = MV_CARD_PADDING + MV_CARD_ICON_SIZE + 8;
     int text_right = w - MV_CARD_PADDING - MV_CARD_CLOSE_SIZE - 8;
@@ -767,7 +692,7 @@ static void mv_render_card_frame(struct woodland_multitask_view *mv, int index, 
 
     cairo_destroy(cr);
 
-    struct wlr_buffer *buf = mv_wrap_cairo_surface(surf, px_w, px_h);
+    struct wlr_buffer *buf = woodland_ui_wrap_cairo_surface(surf, px_w, px_h);
     if (!buf) {
         return;
     }
@@ -809,7 +734,7 @@ static void mv_render_empty_hint(struct woodland_multitask_view *mv)
     cairo_set_line_width(cr, 1.0);
     cairo_stroke(cr);
 
-    const char *msg = mv_is_zh_locale() ? "当前工作区无打开窗口" : "No Open Windows";
+    const char *msg = woodland_ui_is_zh_locale() ? "当前工作区无打开窗口" : "No Open Windows";
     PangoLayout *layout = pango_cairo_create_layout(cr);
     PangoFontDescription *desc = pango_font_description_from_string(mv_get_font_desc(mv->server));
     if (desc) {
@@ -826,7 +751,7 @@ static void mv_render_empty_hint(struct woodland_multitask_view *mv)
     g_object_unref(layout);
     cairo_destroy(cr);
 
-    struct wlr_buffer *buf = mv_wrap_cairo_surface(surf, px_w, px_h);
+    struct wlr_buffer *buf = woodland_ui_wrap_cairo_surface(surf, px_w, px_h);
     if (!buf) {
         return;
     }
