@@ -27,4 +27,19 @@ struct wlr_buffer *woodland_ui_wrap_cairo_surface(cairo_surface_t *surf, int wid
 /** LC_ALL / LC_MESSAGES / LANG 以 "zh" 开头即视为中文界面。 */
 bool woodland_ui_is_zh_locale(void);
 
+/* ---- 自绘浮层共用的绘制与主题辅助 ---- */
+
+struct woodland_server;
+
+/** cairo 圆角矩形路径（半径自动裁剪到短边一半）。 */
+void woodland_ui_rounded_rect(cairo_t *cr, double x, double y, double w, double h,
+                              double r);
+
+/** 当前 appearance 强调色；未配置时回退到内置蓝色。分量范围 0~1。 */
+void woodland_ui_accent_rgb(const struct woodland_server *server,
+                            double *r, double *g, double *b);
+
+/** 标题/菜单使用的字体描述串；未配置时回退到 "Sans 10"。 */
+const char *woodland_ui_font_desc(const struct woodland_server *server);
+
 #endif /* WOODLAND_UI_H */
