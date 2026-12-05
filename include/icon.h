@@ -24,12 +24,14 @@ struct woodland_view;
 struct wlr_buffer *woodland_ssd_get_icon_buffer(struct woodland_view *view, int size, float scale);
 
 /**
- * 根据应用 ID 或名称检索图标绝对路径（返回 malloc 字符串，未找到返回 NULL）。
+ * 根据应用 ID 或名称检索图标绝对路径（返回 malloc 字符串，由调用方 free；
+ * 未找到返回 NULL）。
  */
 char *woodland_icon_find_path(const char *app_id);
 
 /**
- * 从 .desktop 文件中解析 [Desktop Entry] 下的 Icon= 字段（未找到返回 NULL）。
+ * 从 .desktop 文件中解析 [Desktop Entry] 下的 Icon= 字段（返回 malloc 字符串，
+ * 由调用方 free；未找到返回 NULL）。
  */
 char *woodland_icon_from_desktop_file(const char *desktop_path);
 
