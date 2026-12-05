@@ -130,6 +130,10 @@ static void handle_new_output_broadcast(struct wl_listener *listener, void *data
     woodland_protocol_output_added(server, wlr_output);
 }
 
+static const struct woodland_config_ops config_ops = {
+    .appearance_save = woodland_server_appearance_save,
+};
+
 bool woodland_server_init(struct woodland_server *server)
 {
     /* ipc_fd 的 0 是 stdin：先置 -1，避免 finish 里误关标准输入 */
@@ -388,8 +392,8 @@ bool woodland_server_init(struct woodland_server *server)
         woodland_config_apply(server, cfg);
     }
     /* 协议层 set_* 后要落盘：config 的写入口经钩子暴露，避免 protocol_lib
-     * 链接 config_lib 成环（见 woodland.h 的 appearance_save_hook 注释）。 */
-    server->appearance_save_hook = woodland_server_appearance_save;
+     * 链接 config_lib 成环（见 woodland.h 的 woodland_config_ops 注释）。 */
+    server->hooks.config = &config_ops;
     return true;
 }
 

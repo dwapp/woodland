@@ -72,9 +72,9 @@ static void woodland_output_refresh_all(struct woodland_server *server)
         woodland_effect_output_update(output);
     }
     woodland_session_lock_update_layout(server);
-    if (server->xwayland_refresh_hook) {
+    if (server->hooks.xwayland && server->hooks.xwayland->refresh_unmanaged_filters) {
         /* unmanaged 窗口不在 server->views 里，得单独走一遍滤波刷新 */
-        server->xwayland_refresh_hook(server);
+        server->hooks.xwayland->refresh_unmanaged_filters(server);
     }
     if (!server->views.next) {
         return;

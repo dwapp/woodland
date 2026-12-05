@@ -22,7 +22,7 @@
 - **未生效动作与手势**：
   - 动作编号 0..27、32..39 真实联动窗口操作、工作区、显示桌面与多任务视图；28..31、40..45 号动作当前置空。
   - **手势绑定（Gesture）只登记不触发**：Woodland 当前无触摸手势识别状态机，注册手势时记录 `gesture_unwired` 轨迹，切勿当成已支持。
-- **跨层接线**：键盘事件由 seat 模块转发至 `woodland_protocol_shortcuts_key()`；指针点击与滚轮事件通过 `server->shortcut_pointer_hook` 函数指针跨层分发，避免 shell/cursor 模块反向链接 protocol 库。
+- **跨层接线**：键盘事件由 seat 模块转发至 `woodland_protocol_shortcuts_key()`；指针点击与滚轮事件通过 `server->hooks.shortcut->pointer` 函数指针跨层分发，避免 shell/cursor 模块反向链接 protocol 库。
 
 ### 外观设置（`treeland-appearance-v1`）
 - **会话级配置落盘到 appearance.json**：通过协议 `set_*` 修改的外观值写入内存中的 `server->config`，并在每次 set_* 后由 `woodland_config_appearance_save()` 持久化到 `$XDG_CONFIG_HOME/woodland/appearance.json`（临时文件 + rename 原子写）。重启或 SIGHUP 重载时由 `woodland_config_appearance_overlay()` 读回并覆写 config，末尾 `woodland_protocol_refresh_appearance()` 全量重播给客户端。

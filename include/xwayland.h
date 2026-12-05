@@ -54,8 +54,8 @@ bool woodland_xwayland_initial_position_hint(const struct wlr_xwayland_surface *
  * override-redirect 窗口；找不到 wid 或窗口尚未映射时返回 false，两个出参
  * 都会被清零（不代表"出错"，协议据此回 callback.done(1)）。
  *
- * 这是 server->xwindow_move_hook 的实现，由本协议族之外的模块**不要**直接调：
- * 编译期关掉 xwayland 时 xwayland.c 根本不参与链接。
+ * 这是 server->hooks.xwayland->move_by_wid 的实现，由本协议族之外的模块
+ * **不要**直接调：编译期关掉 xwayland 时 xwayland.c 根本不参与链接。
  */
 bool woodland_xwayland_move_by_wid(struct woodland_server *server, uint32_t wid,
                                    int x, int y, uint32_t *view_id,

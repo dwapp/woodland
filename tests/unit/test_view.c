@@ -628,7 +628,10 @@ int main(void)
     /* 跨显示器移动验证：从 1.0x 移到 2.0x 显示器，自动切 NEAREST 并将 SSD 升到 2.0x */
     out->scale = 1.0f;
     out2->scale = 2.0f;
-    server.xwayland_scale_filter_hook = woodland_xwayland_view_update_scale_filter;
+    static const struct woodland_xwayland_ops scale_ops = {
+        .update_scale_filter = woodland_xwayland_view_update_scale_filter,
+    };
+    server.hooks.xwayland = &scale_ops;
     wlr_scene_node_set_position(&x11_view.scene_tree->node, 100, 100);
     woodland_ssd_create(&x11_view);
     woodland_view_update_outputs(&x11_view);
@@ -641,7 +644,7 @@ int main(void)
     assert(woodland_ssd_get_scale(&x11_view) == 2.0f);
 
     woodland_ssd_destroy(&x11_view);
-    server.xwayland_scale_filter_hook = NULL;
+    server.hooks.xwayland = NULL;
 
     wlr_scene_node_destroy(&x11_view.scene_tree->node);
 #endif
@@ -971,7 +974,10 @@ int main(void)
     xs_normal.size_hints = NULL;
 
     /* 2. 真实执行 view_raise：有真实 surface 的父子窗口联动提升测试 */
-    server.xwayland_restack_hook = mock_test_restack_hook;
+    static const struct woodland_xwayland_ops restack_ops = {
+        .restack_view = mock_test_restack_hook,
+    };
+    server.hooks.xwayland = &restack_ops;
 
     struct woodland_workspace ws_test = {.server = &server, .name = "test"};
     server.active_workspace = &ws_test;
@@ -1057,7 +1063,7 @@ int main(void)
     assert(child_v.link.next == &parent_v.link);
     assert(parent_v.link.next == &other_v.link);
 
-    server.xwayland_restack_hook = NULL;
+    server.hooks.xwayland = NULL;
     wl_list_remove(&other_v.link);
     wl_list_remove(&child_v.link);
     wl_list_remove(&parent_v.link);

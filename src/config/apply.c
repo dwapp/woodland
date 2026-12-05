@@ -210,15 +210,17 @@ void woodland_config_apply(struct woodland_server *server, struct woodland_confi
     }
 
     /* override-redirect 窗口不在 server->views 里，也由它先同步 xwl_map / xwl_outputs */
-    if (xwl_changed && server->xwayland_refresh_hook) {
-        server->xwayland_refresh_hook(server);
+    if (xwl_changed && server->hooks.xwayland &&
+        server->hooks.xwayland->refresh_unmanaged_filters) {
+        server->hooks.xwayland->refresh_unmanaged_filters(server);
     }
-    if (xwl_changed && server->views.next && server->xwayland_scale_filter_hook) {
+    if (xwl_changed && server->views.next && server->hooks.xwayland &&
+        server->hooks.xwayland->update_scale_filter) {
         struct woodland_view *view;
         wl_list_for_each(view, &server->views, link)
         {
             if (view->type == WOODLAND_VIEW_XWAYLAND) {
-                server->xwayland_scale_filter_hook(view);
+                server->hooks.xwayland->update_scale_filter(view);
             }
         }
     }

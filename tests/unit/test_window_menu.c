@@ -146,7 +146,10 @@ int main(void)
     assert_no_shortcut_hints(server.window_menu);
 
     /* 接上协议钩子后，各项提示应按动作取到真实绑定文本 */
-    server.shortcut_hint_hook = fake_shortcut_hint;
+    static const struct woodland_shortcut_ops hint_ops = {
+        .hint = fake_shortcut_hint,
+    };
+    server.hooks.shortcut = &hint_ops;
     woodland_window_menu_show(&view, 150, 80);
     assert(strcmp(shortcut_for_action(server.window_menu,
                                       WINDOW_MENU_ACTION_MAXIMIZE), "MAX") == 0);
@@ -161,7 +164,7 @@ int main(void)
                                WINDOW_MENU_ACTION_MOVE)[0] == '\0');
     assert(shortcut_for_action(server.window_menu,
                                WINDOW_MENU_ACTION_RESIZE)[0] == '\0');
-    server.shortcut_hint_hook = NULL;
+    server.hooks.shortcut = NULL;
 
     /* 状态序列化测试 */
     struct woodland_json json;

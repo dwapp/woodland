@@ -13,7 +13,7 @@
    - 所有的缩放（scale）变更路径（后端 request_state、output-management apply、SIGHUP 配置重载）最终均在 `handle_commit()` 中由 `output->last_scale` 闸门拦截，并统一汇聚调用 `woodland_output_refresh_all()`。
    - **严禁省略 `last_scale` 闸门**：commit 每帧都会触发，若无闸门保护将导致每帧重建所有窗口的 SSD 缓存与图标。
 2. **X11 覆盖式窗口（unmanaged）补刷**：
-   - unmanaged 窗口不进入 `server->views` 链表，在 `woodland_output_refresh_all()` 中必须显式调用 `server->xwayland_refresh_hook` 完成滤波模式刷新。
+   - unmanaged 窗口不进入 `server->views` 链表，在 `woodland_output_refresh_all()` 中必须显式调用 `server->hooks.xwayland->refresh_unmanaged_filters` 完成滤波模式刷新。
 3. **输出销毁信号**：
    - 输出销毁时，由于被禁用的输出早已不在 layout 中，必须通过 `server->output_removed` 信号通知 `output-management` 协议模块推送配置更新。
 

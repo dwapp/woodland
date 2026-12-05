@@ -326,8 +326,9 @@ static void view_raise_node(struct woodland_view *view)
         wl_list_insert(view->server->views.prev, &view->link);
     }
 
-    if (view->server && view->server->xwayland_restack_hook) {
-        view->server->xwayland_restack_hook(view);
+    if (view->server && view->server->hooks.xwayland &&
+        view->server->hooks.xwayland->restack_view) {
+        view->server->hooks.xwayland->restack_view(view);
     }
 }
 
@@ -374,8 +375,9 @@ static void view_raise(struct woodland_view *view)
     }
     woodland_layer_update_top_layer_visibility(view->server);
 
-    if (view->server && view->server->xwayland_flush_hook) {
-        view->server->xwayland_flush_hook(view->server);
+    if (view->server && view->server->hooks.xwayland &&
+        view->server->hooks.xwayland->flush) {
+        view->server->hooks.xwayland->flush(view->server);
     }
 }
 

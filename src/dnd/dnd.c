@@ -200,8 +200,8 @@ static void dnd_update_target(struct woodland_server *server, uint32_t time)
  */
 static void dnd_schedule_selfcheck(struct woodland_server *server, const char *reason)
 {
-    if (server->selfcheck_schedule_hook) {
-        server->selfcheck_schedule_hook(server, reason);
+    if (server->hooks.shell && server->hooks.shell->schedule_selfcheck) {
+        server->hooks.shell->schedule_selfcheck(server, reason);
     }
 }
 

@@ -105,8 +105,8 @@ bool woodland_pointer_constraint_is_focused(struct woodland_server *server,
     if (!server || !constraint || !constraint->surface) {
         return false;
     }
-    if (server->pointer_constraint_is_focused_hook) {
-        return server->pointer_constraint_is_focused_hook(server, constraint);
+    if (server->hooks.shell && server->hooks.shell->pointer_constraint_is_focused) {
+        return server->hooks.shell->pointer_constraint_is_focused(server, constraint);
     }
 
     /* 没有 shell 钩子（例如只链 cursor_lib 的单测）时的兜底：只认键盘焦点表面。

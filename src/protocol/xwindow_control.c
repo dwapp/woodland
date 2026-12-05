@@ -23,7 +23,7 @@
  *  2. X11 窗口的位置有两份真相：wlr_scene 节点和 X server 那边的窗口几何。
  *     只挪 scene 节点，下一次 X11 的 set_geometry 就会把它弹回去。真正的
  *     摆位（含 override-redirect 窗口）放在 xwayland.c，由
- *     server->xwindow_move_hook 反向提供：它同时 set_position 和
+ *     server->hooks.xwayland->move_by_wid 反向提供：它同时 set_position 和
  *     wlr_xwayland_surface_configure()。protocol_lib 不反向链接
  *     xwayland_lib（只链 protocol_lib 的单测会缺符号），钩子为 NULL 就表示
  *     本构建没有 Xwayland，如实回 callback.done(1) 而不是假装生效。
@@ -188,7 +188,7 @@ void woodland_protocol_xwindow_control_status(struct woodland_server *server,
      */
     woodland_json_obj_bool(&obj, "available", family->global != NULL);
     woodland_json_obj_int(&obj, "bindings", (long long)wl_list_length(&family->bindings));
-    woodland_json_obj_bool(&obj, "xwayland", server->xwindow_move_hook != NULL);
+    woodland_json_obj_bool(&obj, "xwayland", server->hooks.xwayland && server->hooks.xwayland->move_by_wid != NULL);
     woodland_json_obj_int(&obj, "request_count", family->request_count);
     woodland_json_obj_int(&obj, "success_count", family->success_count);
     woodland_json_obj_int(&obj, "failure_count", family->failure_count);
@@ -371,7 +371,7 @@ static void xwindow_handle_set_position_relative(struct wl_client *client,
         family->last_unmanaged = false;
     }
 
-    if (!server || !server->xwindow_move_hook) {
+    if (!server || !server->hooks.xwayland || !server->hooks.xwayland->move_by_wid) {
         outcome = WOODLAND_XWINDOW_NO_XWAYLAND;
         snprintf(detail, sizeof(detail), "xwayland layer unavailable");
     } else if (!anchor_position(server, client, anchor_resource,
@@ -394,7 +394,7 @@ static void xwindow_handle_set_position_relative(struct wl_client *client,
                      woodland_xwindow_control_round_fixed(dx),
                      woodland_xwindow_control_round_fixed(dy), target_x, target_y);
         } else {
-            bool moved = server->xwindow_move_hook(server, wid, target_x, target_y,
+            bool moved = server->hooks.xwayland->move_by_wid(server, wid, target_x, target_y,
                                                    &view_id, &unmanaged);
             if (moved) {
                 outcome = WOODLAND_XWINDOW_MOVED;
@@ -517,7 +517,7 @@ bool woodland_proto_xwindow_control_init(struct woodland_proto *proto)
         return false;
     }
     /*
-     * 别在这里打印 xwindow_move_hook 有没有接上：server_init 的顺序是
+     * 别在这里打印 hooks.xwayland 有没有接上：server_init 的顺序是
      * protocol_init 在前、xwayland_init 在后，此刻钩子必然是 NULL，日志会
      * 误导成"本构建没有 XWayland"。真正决定成败的是请求到达时的值，wctl
      * get_tree 的 xwindow_control.xwayland 报的就是它。

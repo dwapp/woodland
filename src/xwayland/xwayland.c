@@ -1418,6 +1418,15 @@ static bool xwl_global_filter(const struct wl_client *client,
 }
 
 
+static const struct woodland_xwayland_ops xwayland_ops = {
+    .update_cursor = woodland_xwayland_update_cursor,
+    .update_scale_filter = woodland_xwayland_view_update_scale_filter,
+    .refresh_unmanaged_filters = woodland_xwayland_refresh_unmanaged_filters,
+    .restack_view = woodland_xwayland_restack_view,
+    .flush = woodland_xwayland_flush,
+    .move_by_wid = woodland_xwayland_move_by_wid,
+};
+
 bool woodland_xwayland_init(struct woodland_server *server) {
     wl_list_init(&server->xwayland_unmanaged);
 
@@ -1459,12 +1468,7 @@ bool woodland_xwayland_init(struct woodland_server *server) {
 
     woodland_listener_connect(&server->xwayland_ready, &server->xwayland->events.ready,
                           xwl_ready, "xwayland.ready");
-    server->xwayland_cursor_hook = woodland_xwayland_update_cursor;
-    server->xwayland_scale_filter_hook = woodland_xwayland_view_update_scale_filter;
-    server->xwayland_refresh_hook = woodland_xwayland_refresh_unmanaged_filters;
-    server->xwayland_restack_hook = woodland_xwayland_restack_view;
-    server->xwayland_flush_hook = woodland_xwayland_flush;
-    server->xwindow_move_hook = woodland_xwayland_move_by_wid;
+    server->hooks.xwayland = &xwayland_ops;
 
     wlr_log(WLR_INFO, "xwayland initialised, DISPLAY=%s",
             server->xwayland->display_name);
@@ -1483,12 +1487,9 @@ void woodland_xwayland_finish(struct woodland_server *server) {
     server->xwl_map.enabled = false;
     wl_list_remove(&server->new_xwayland_surface.link);
     wl_list_remove(&server->xwayland_ready.link);
-    server->xwayland_cursor_hook = NULL;
-    server->xwayland_scale_filter_hook = NULL;
-    server->xwayland_refresh_hook = NULL;
-    server->xwayland_restack_hook = NULL;
-    server->xwayland_flush_hook = NULL;
-    server->xwindow_move_hook = NULL;
+    if (server->hooks.xwayland == &xwayland_ops) {
+        server->hooks.xwayland = NULL;
+    }
     wlr_xwayland_destroy(server->xwayland);
     server->xwayland = NULL;
 }
@@ -1503,7 +1504,7 @@ void woodland_xwayland_flush(struct woodland_server *server) {
 }
 
 /*
- * treeland-xwindow-control-v1 的摆位入口（挂在 server->xwindow_move_hook 上）。
+ * treeland-xwindow-control-v1 的摆位入口（挂在 server->hooks.xwayland->move_by_wid 上）。
  *
  * X11 窗口的坐标有两份真相：wlr_scene 节点（画在哪）和 X server 里的窗口
  * 几何（X11 客户端以为自己在哪）。只改前者，下一次 set_geometry 会把节点

@@ -52,7 +52,7 @@ struct woodland_show_desktop;
 
 /**
  * treeland-appearance 的持久化写入口（由 server 层实现，协议层经
- * server->appearance_save_hook 调用；见该钩子的注释）。
+ * server->hooks.config->appearance_save 调用；见 woodland_config_ops）。
  */
 bool woodland_server_appearance_save(struct woodland_server *server);
 /* 贴边铺满预览（拖动窗口靠近屏幕边缘时显示的半透明目标区域预览） */
@@ -99,6 +99,61 @@ enum woodland_shortcut_hint {
     WOODLAND_SC_HINT_RESTORE,
     WOODLAND_SC_HINT_MINIMIZE,
     WOODLAND_SC_HINT_CLOSE,
+};
+
+/*
+ * 跨层钩子按“提供方/能力域”分组，server 上每域一个指针。
+ *
+ * 这些域存在的唯一原因是静态库不能互相反向链接（否则只链单一模块的单元测试
+ * 会缺符号）。用 const ops 表而不是散落的函数指针：
+ *   - 谁提供哪组能力一眼可见；
+ *   - init/finish 只需挂/摘一个指针，不会漏清其中一两个；
+ *   - NULL 统一表示“该能力不存在”（如 -Dxwayland=disabled、协议层没起来）。
+ */
+
+/** shortcut 协议族提供的输入钩子（consumers: shell/cursor, window_menu）。 */
+struct woodland_shortcut_ops {
+    /** 指针 button/wheel 是否能被一次性 capture 消费。 */
+    bool (*pointer)(struct woodland_server *server);
+    /** 查询某动作真实注册的按键，供窗口菜单显示。 */
+    bool (*hint)(struct woodland_server *server, enum woodland_shortcut_hint hint,
+                 char *buf, size_t len);
+};
+
+/** Xwayland 实例提供的跨层入口（NULL = 本构建没有 Xwayland）。 */
+struct woodland_xwayland_ops {
+    void (*update_cursor)(struct woodland_server *server);
+    void (*update_scale_filter)(struct woodland_view *view);
+    void (*refresh_unmanaged_filters)(struct woodland_server *server);
+    void (*restack_view)(struct woodland_view *view);
+    void (*flush)(struct woodland_server *server);
+    bool (*move_by_wid)(struct woodland_server *server, uint32_t wid, int x, int y,
+                        uint32_t *view_id, bool *unmanaged);
+};
+
+/** shell 提供给下层模块的查询/调度（cursor_lib、dnd_lib 不能反链 shell_lib）。 */
+struct woodland_shell_ops {
+    bool (*pointer_constraint_is_focused)(struct woodland_server *server,
+                                          struct wlr_pointer_constraint_v1 *constraint);
+    void (*schedule_selfcheck)(struct woodland_server *server, const char *reason);
+};
+
+/** dde-shell 协议提供的视图初始化（shell 在 map 时调用）。 */
+struct woodland_dde_shell_ops {
+    void (*init_view)(struct woodland_view *view);
+};
+
+/** config_lib 提供的持久化入口（protocol_lib 不能反链 config_lib）。 */
+struct woodland_config_ops {
+    bool (*appearance_save)(struct woodland_server *server);
+};
+
+struct woodland_hooks {
+    const struct woodland_shortcut_ops *shortcut;
+    const struct woodland_xwayland_ops *xwayland;
+    const struct woodland_shell_ops *shell;
+    const struct woodland_dde_shell_ops *dde_shell;
+    const struct woodland_config_ops *config;
 };
 
 struct woodland_server {
@@ -316,69 +371,11 @@ struct woodland_server {
     struct woodland_proto *proto;
 
     /*
-     * 快捷键族的输入钩子：指针 button / wheel 要能中断一次性捕获，但
-     * shell/cursor.c 不该为了这一下反向链接 protocol_lib（那会让只链
-     * shell_lib 的单元测试缺符号）。由协议层在 init / finish 挂上、摘掉，
-     * NULL 表示协议层没建起来或已经回收。
+     * 跨层钩子：按提供方/能力域分组，见上方 struct woodland_hooks。
+     * 每个域一个 const ops 指针；NULL = 该能力不存在（无 Xwayland、协议层/配置
+     * 层没起来、单测环境等）。
      */
-    bool (*shortcut_pointer_hook)(struct woodland_server *server);
-    /*
-     * 窗口菜单的快捷键提示：查协议层真实注册的 binding，而不是在 shell 里
-     * 写死一套键位。走钩子的理由同 shortcut_pointer_hook：只链 shell_lib 的
-     * 单元测试不该被迫链接 protocol_lib。没有绑定 / 没有协议层时返回 false。
-     */
-    bool (*shortcut_hint_hook)(struct woodland_server *server,
-                               enum woodland_shortcut_hint hint,
-                               char *buf, size_t len);
-    void (*xwayland_cursor_hook)(struct woodland_server *server);
-    void (*xwayland_scale_filter_hook)(struct woodland_view *view);
-    void (*xwayland_refresh_hook)(struct woodland_server *server);
-    void (*xwayland_restack_hook)(struct woodland_view *view);
-    void (*xwayland_flush_hook)(struct woodland_server *server);
-    /*
-     * treeland-xwindow-control-v1 的按 X11 wid 摆位入口。
-     *
-     * 窗口有两份真相（scene 节点 + X server 几何），且 override-redirect
-     * 窗口的链表是 xwayland.c 的私有状态，所以实现放在那儿；协议层经这个
-     * 钩子反向调用，不必让 protocol_lib 链接 xwayland_lib（只链
-     * protocol_lib 的单测会缺符号）。NULL = 本构建没有 Xwayland。
-     *
-     * (x,y) 是布局坐标下的目标左上角；view_id 只在命中受管理视图时写，
-     * unmanaged 写是否为 override-redirect 窗口。返回是否真的摆了。
-     */
-    bool (*xwindow_move_hook)(struct woodland_server *server, uint32_t wid,
-                              int x, int y, uint32_t *view_id, bool *unmanaged);
-    /*
-     * 指针约束的"申请者是否持有焦点"：视图 / layer / 锁屏状态只有 shell 层
-     * 知道，而 cursor_lib 不能反向依赖 shell_lib（只链 cursor_lib 的单测会缺
-     * 符号）。由 shell 在 init / finish 挂上、摘掉；NULL 表示 shell 没建起来，
-     * 此时 cursor 层退到"键盘焦点表面同 client"这条最粗的判定。
-     */
-    bool (*pointer_constraint_is_focused_hook)(struct woodland_server *server,
-                                               struct wlr_pointer_constraint_v1 *constraint);
-    /*
-     * 状态变化后调度一次不变量自检。
-     *
-     * 和上面同一个理由的镜像：selfcheck.c 在 shell 库里，而 dnd 是 shell 的
-     * **下游**（光标层要调 dnd），dnd 直接调它的调度函数就成环了。由 shell
-     * 在 init / finish 挂上、摘掉；NULL 表示 shell 没建起来（单测里就是）。
-     */
-    void (*selfcheck_schedule_hook)(struct woodland_server *server, const char *reason);
-    /*
-     * treeland-dde-shell-unstable-v2 初始化视图状态。
-     * 由 protocol/dde_shell.c 挂上，在 view map 时调用。
-     */
-    void (*dde_shell_init_view_hook)(struct woodland_view *view);
-    /*
-     * treeland-appearance 的持久化入口。
-     *
-     * 协议层 set_* 后要落盘，但 woodland_config_appearance_save 在 config_lib
-     * 里，而 protocol_lib 不能链接 config_lib（config_lib 的 apply.c 已经反向
-     * 调 protocol 层，链接会成环；只链 protocol_lib 的单测也会缺符号）。由
-     * server 在启动时把 config 的写入口挂到这里，协议层只经钩子调用；
-     * NULL 表示持久化不可用（单测里就是），此时 set_* 只改内存不落盘。
-     */
-    bool (*appearance_save_hook)(struct woodland_server *server);
+    struct woodland_hooks hooks;
 
     /* 截图/录屏（src/capture） */
     struct wlr_screencopy_manager_v1 *screencopy_manager;

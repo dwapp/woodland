@@ -287,8 +287,8 @@ void woodland_view_map(struct woodland_view *view)
         wlr_scene_node_reparent(&view->scene_tree->node, view->workspace->tree);
     }
     wl_list_insert(&server->views, &view->link);
-    if (server->dde_shell_init_view_hook) {
-        server->dde_shell_init_view_hook(view);
+    if (server->hooks.dde_shell && server->hooks.dde_shell->init_view) {
+        server->hooks.dde_shell->init_view(view);
     }
     woodland_view_restack(view);
     woodland_trace_add("map", view->id, "ws=%s parent=%u",
@@ -887,6 +887,11 @@ static bool shell_pointer_constraint_is_focused(struct woodland_server *server,
 
 /* ==================== init/finish ==================== */
 
+static const struct woodland_shell_ops shell_ops = {
+    .pointer_constraint_is_focused = shell_pointer_constraint_is_focused,
+    .schedule_selfcheck = woodland_selfcheck_schedule,
+};
+
 bool woodland_shell_init(struct woodland_server *server)
 {
     wl_list_init(&server->views);
@@ -935,9 +940,7 @@ bool woodland_shell_init(struct woodland_server *server)
     woodland_window_switcher_init(server);
     /* 显示桌面：失败只让动作退化为"无操作"，不影响其它窗口状态机 */
     woodland_show_desktop_init(server);
-    server->pointer_constraint_is_focused_hook = shell_pointer_constraint_is_focused;
-    /* dnd 是 shell 的下游，不能反过来调 selfcheck（会成环），走钩子 */
-    server->selfcheck_schedule_hook = woodland_selfcheck_schedule;
+    server->hooks.shell = &shell_ops;
 
     return true;
 }
@@ -956,6 +959,7 @@ void woodland_shell_finish(struct woodland_server *server)
     woodland_multitask_view_finish(server);
     woodland_window_menu_finish(server);
     woodland_snap_preview_finish(server);
-    server->pointer_constraint_is_focused_hook = NULL;
-    server->selfcheck_schedule_hook = NULL;
+    if (server->hooks.shell == &shell_ops) {
+        server->hooks.shell = NULL;
+    }
 }

@@ -209,8 +209,8 @@ static void control_handle_set_z_order(struct wl_client *client,
         }
         wl_list_remove(&view->link);
         wl_list_insert(view->server->views.prev, &view->link);
-        if (view->server->xwayland_restack_hook) {
-            view->server->xwayland_restack_hook(view);
+        if (view->server->hooks.xwayland && view->server->hooks.xwayland->restack_view) {
+            view->server->hooks.xwayland->restack_view(view);
         }
         control->last_reported_topmost = 0;
         wm->last_topmost = 0;
@@ -255,8 +255,8 @@ static void control_handle_set_z_order(struct wl_client *client,
         }
         wl_list_remove(&view->link);
         wl_list_insert(&sib->view->link, &view->link);
-        if (view->server->xwayland_restack_hook) {
-            view->server->xwayland_restack_hook(view);
+        if (view->server->hooks.xwayland && view->server->hooks.xwayland->restack_view) {
+            view->server->hooks.xwayland->restack_view(view);
         }
         /* hwnd_insert_after 不改变 tier，不发射 configure_stacking */
         break;

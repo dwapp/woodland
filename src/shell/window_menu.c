@@ -396,8 +396,8 @@ static void window_menu_set_shortcut(struct woodland_server *server,
                                      enum woodland_shortcut_hint hint)
 {
     it->shortcut[0] = '\0';
-    if (server->shortcut_hint_hook) {
-        server->shortcut_hint_hook(server, hint, it->shortcut, sizeof(it->shortcut));
+    if (server->hooks.shortcut && server->hooks.shortcut->hint) {
+        server->hooks.shortcut->hint(server, hint, it->shortcut, sizeof(it->shortcut));
     }
 }
 

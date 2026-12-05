@@ -522,12 +522,13 @@ static struct woodland_proto_appearance *appearance_from_manager(struct wl_resou
 }
 
 /* set_* 成功后把外观落盘：协议写进 config 的值现在是要跨重启的，不能再
- * 只改内存。写入口由 server 启动时挂到 appearance_save_hook（避免
- * protocol_lib 链接 config_lib 成环）；失败只记日志，不影响当前状态。 */
+ * 只改内存。写入口由 server 启动时挂到 hooks.config（避免 protocol_lib
+ * 链接 config_lib 成环）；失败只记日志，不影响当前状态。 */
 static void appearance_persist(struct woodland_proto_appearance *state)
 {
-    if (state->server && state->server->appearance_save_hook) {
-        state->server->appearance_save_hook(state->server);
+    if (state->server && state->server->hooks.config &&
+        state->server->hooks.config->appearance_save) {
+        state->server->hooks.config->appearance_save(state->server);
     }
 }
 
