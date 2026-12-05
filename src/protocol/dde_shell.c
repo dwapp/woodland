@@ -469,6 +469,10 @@ static void manager_bind(struct wl_client *client, void *data, uint32_t version,
 
 /* ==================== 接口函数 ==================== */
 
+static const struct woodland_dde_shell_ops dde_shell_ops = {
+    .init_view = dde_shell_init_view,
+};
+
 bool woodland_proto_dde_shell_init(struct woodland_proto *proto)
 {
     struct woodland_proto_dde_shell *shell = calloc(1, sizeof(*shell));
@@ -481,14 +485,16 @@ bool woodland_proto_dde_shell_init(struct woodland_proto *proto)
     wl_list_init(&shell->surfaces);
 
     proto->dde_shell = shell;
-    proto->server->dde_shell_init_view_hook = dde_shell_init_view;
+    proto->server->hooks.dde_shell = &dde_shell_ops;
 
     shell->global = wl_global_create(proto->server->display,
                                      &treeland_dde_shell_manager_v2_interface,
                                      2, shell, manager_bind);
     if (!shell->global) {
         wlr_log(WLR_ERROR, "failed to create treeland_dde_shell_manager_v2 global");
-        proto->server->dde_shell_init_view_hook = NULL;
+        if (proto->server->hooks.dde_shell == &dde_shell_ops) {
+            proto->server->hooks.dde_shell = NULL;
+        }
         free(shell);
         proto->dde_shell = NULL;
         return false;
@@ -503,7 +509,9 @@ void woodland_proto_dde_shell_finish(struct woodland_proto *proto)
     if (!shell) {
         return;
     }
-    proto->server->dde_shell_init_view_hook = NULL;
+    if (proto->server->hooks.dde_shell == &dde_shell_ops) {
+        proto->server->hooks.dde_shell = NULL;
+    }
 
     if (shell->global) {
         wl_global_destroy(shell->global);

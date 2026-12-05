@@ -443,8 +443,9 @@ void woodland_view_update_outputs(struct woodland_view *view)
 
     /* 3. X11 滤波与 SSD 缩放：内部自带有 scale 比对闸门 */
 #if WOODLAND_HAVE_XWAYLAND
-    if (view->type == WOODLAND_VIEW_XWAYLAND && server->xwayland_scale_filter_hook) {
-        server->xwayland_scale_filter_hook(view);
+    if (view->type == WOODLAND_VIEW_XWAYLAND && server->hooks.xwayland &&
+        server->hooks.xwayland->update_scale_filter) {
+        server->hooks.xwayland->update_scale_filter(view);
     }
 #endif
     if (view->ssd) {

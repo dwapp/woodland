@@ -257,7 +257,7 @@ int main(void)
     /* 测试 6: shell 钩子路径。上面全是"没有钩子时的兜底"，产品上跑的是
      * shell_pointer_constraint_is_focused()（会话锁 / 焦点视图 / 焦点 layer 都在那一层） */
     assert(woodland_shell_init(&server));
-    assert(server.pointer_constraint_is_focused_hook != NULL);
+    assert(server.hooks.shell && server.hooks.shell->pointer_constraint_is_focused);
 
     /* 同一 surface 持键盘焦点 */
     server.seat->keyboard_state.focused_surface = &surface;
@@ -276,7 +276,7 @@ int main(void)
     assert(woodland_pointer_constraint_is_focused(&server, &constraint));
 
     /* 摘掉钩子（shell_finish 的效果）后回到兜底判定，结论不变 */
-    server.pointer_constraint_is_focused_hook = NULL;
+    server.hooks.shell = NULL;
     assert(woodland_pointer_constraint_is_focused(&server, &constraint));
 
     /* 清理测试资源引用与约束 */

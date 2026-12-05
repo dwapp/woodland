@@ -419,7 +419,7 @@ wlroots 不桥接（xwm 只处理 X11 内部 Xdnd），labwc 也不桥接。保�
 
 ### 11.2 与设计的差异
 
-1. **自检调度走钩子**。`selfcheck.c` 在 `shell_lib` 里，而 dnd 是 shell 的**下游**（光标层调 dnd），直接调 `woodland_selfcheck_schedule()` 会让两个静态库互相依赖。改成 `server->selfcheck_schedule_hook`，由 `woodland_shell_init/finish` 挂上、摘掉——和既有的 `pointer_constraint_is_focused_hook` 同一套写法。
+1. **自检调度走钩子**。`selfcheck.c` 在 `shell_lib` 里，而 dnd 是 shell 的**下游**（光标层调 dnd），直接调 `woodland_selfcheck_schedule()` 会让两个静态库互相依赖。改成 `server->hooks.shell->schedule_selfcheck`，由 `woodland_shell_init/finish` 挂上、摘掉——和既有的 `server->hooks.shell->pointer_constraint_is_focused` 同一套写法。
 2. **hit-test 不用 `woodland_view_at()`**。那条路只认 toplevel 视图，而拖到 panel（layer-shell）、Dock、X11 override-redirect 窗口上都该有 `enter`。直接问 `wlr_scene_node_at()`，拿到什么 surface 就交给 wlroots 自己按 seat client 查表。图标子树的双层防御（隐藏 + 祖先检查，§9.2）照做。
 3. **按钮分支做的是"先下发再收尾"**，而不是整段跳过：`notify_button` 必须在任何收尾之前（grab 在里面完成 drop 并销毁 drag），之后只清 SSD 的 pressed/hover 态就返回。
 4. 图标树两层：`icons` 容器跟光标（布局坐标），`wlr_scene_drag_icon_create` 建的子树只承担 `surface->current.dx/dy` 的 hotspot 增量——和 wlroots 自己的实现同构（因为就是它）。

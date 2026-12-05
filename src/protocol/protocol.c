@@ -149,7 +149,7 @@ bool woodland_protocol_init(struct woodland_server *server) {
     if (!woodland_proto_security_context_init(proto)) {
         return false;
     }
-    /* X11 摆位：只经 server->xwindow_move_hook 反向找窗口，谁都不依赖它。
+    /* X11 摆位：只经 server->hooks.xwayland->move_by_wid 反向找窗口，谁都不依赖它。
      * 放在最后，让沙箱的 global 过滤器先就位再广播这个特权 global。 */
     if (!woodland_proto_xwindow_control_init(proto)) {
         return false;

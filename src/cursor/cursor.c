@@ -93,8 +93,8 @@ void woodland_cursor_load_scale(struct woodland_server *server, float scale)
     if (!wlr_xcursor_manager_load(server->xcursor_manager, scale)) {
         wlr_log(WLR_ERROR, "cursor: failed to load theme for scale %.2f", scale);
     }
-    if (server->xwayland_cursor_hook) {
-        server->xwayland_cursor_hook(server);
+    if (server->hooks.xwayland && server->hooks.xwayland->update_cursor) {
+        server->hooks.xwayland->update_cursor(server);
     }
 }
 
@@ -158,8 +158,8 @@ bool woodland_cursor_apply_theme(struct woodland_server *server, const char *the
             }
         }
     }
-    if (server->xwayland_cursor_hook) {
-        server->xwayland_cursor_hook(server);
+    if (server->hooks.xwayland && server->hooks.xwayland->update_cursor) {
+        server->hooks.xwayland->update_cursor(server);
     }
     /* 光标形状可能正停在 resize 上，重设成默认箭头由调用方决定；这里只
      * 重设一次，保证新主题立刻可见 */

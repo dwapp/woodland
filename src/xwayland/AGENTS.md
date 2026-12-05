@@ -12,7 +12,7 @@
 2. **坐标溢出保护**：
    - X11 configure 协议接口坐标为 `int16_t`。输入超出 `[-32768, 32767]` 时必须拒绝并报错，严禁静默截断后写入。
 3. **跨层解耦钩子**：
-   - `protocol_lib` 不反向链接 `xwayland_lib`。协议层通过 `server->xwindow_move_hook` 与 `server->xwayland_refresh_hook` 回调与 Xwayland 交互；钩子为 NULL 时协议层安全返回失败，绝不能引发符号缺失。
+   - `protocol_lib` 不反向链接 `xwayland_lib`。协议层通过 `server->hooks.xwayland->move_by_wid` 与 `server->hooks.xwayland->refresh_unmanaged_filters` 回调与 Xwayland 交互；钩子为 NULL 时协议层安全返回失败，绝不能引发符号缺失。
 4. **特性开关契约**：
    - 编译期禁用 Xwayland 时，相关特权 global（`treeland_xwindow_control_v1`）必须停止广播，防止客户端误判并不退回到 X11 原生模式。
 

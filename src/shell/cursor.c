@@ -389,7 +389,8 @@ void woodland_cursor_handle_button(struct woodland_server *server, uint32_t time
                                    uint32_t button, enum wl_pointer_button_state state)
 {
     /* 一次性快捷键捕获：pointer button 以 interrupted 终止它，事件被消费 */
-    if (server->shortcut_pointer_hook && server->shortcut_pointer_hook(server)) {
+    if (server->hooks.shortcut && server->hooks.shortcut->pointer &&
+        server->hooks.shortcut->pointer(server)) {
         return;
     }
     if (woodland_session_lock_is_locked(server)) {
@@ -603,7 +604,8 @@ static void server_cursor_axis(struct wl_listener *listener, void *data)
     struct woodland_server *server = wl_container_of(listener, server, cursor_axis);
     struct wlr_pointer_axis_event *event = data;
     /* 与 button 一样：wheel 也终止一次性捕获，且不转发给客户端 */
-    if (server->shortcut_pointer_hook && server->shortcut_pointer_hook(server)) {
+    if (server->hooks.shortcut && server->hooks.shortcut->pointer &&
+        server->hooks.shortcut->pointer(server)) {
         return;
     }
     if (woodland_session_lock_is_locked(server)) {
