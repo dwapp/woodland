@@ -9,7 +9,14 @@
 struct woodland_view;
 
 /**
- * 为指定视图加载/创建标题栏应用图标 buffer（返回的 buffer 引用计数为 1，调用方需 drop）。
+ * 为指定视图加载/创建标题栏应用图标 buffer。
+ *
+ * 返回的是**缓存持有**的那份引用，调用方按借用处理：不要 drop、也不要 unlock，
+ * 直接传给 `wlr_scene_buffer_create()` / `wlr_scene_buffer_set_buffer()`（它们自己会 lock）。
+ * 缓存命中时直接给出 entry 里那份，未命中时新建后 lock 进缓存——两条路径的 refcount
+ * 都只算缓存这一份，`free_cache_entry()`（icon.c）再用
+ * `if (!buffer->dropped) wlr_buffer_drop(); wlr_buffer_unlock();` 兜住
+ * 「调用方 drop 过 / 没 drop 过」两种情形，所以怎么写都不会漏。
  * @param view 目标视图（从中读取 app_id 与 title）
  * @param size 图标像素尺寸（宽高相同，例如 16 或 24）
  * @param scale 输出设备缩放比例
