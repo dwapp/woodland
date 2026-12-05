@@ -24,10 +24,14 @@ make_tree() {
     dir="$1"
     rm -rf "$dir"
     mkdir -p "$dir/src/ui" "$dir/src/layer" "$dir/src/util" \
+             "$dir/src/trace" "$dir/src/output" "$dir/src/cursor" "$dir/src/dnd" \
+             "$dir/src/capture" "$dir/src/ssd" "$dir/src/effect" "$dir/src/workspace" \
+             "$dir/src/ime" "$dir/src/session_lock" \
              "$dir/include/util" "$dir/src/shell" "$dir/src/protocol"
     printf '// clean\n#include "ui.h"\n' > "$dir/src/ui/ui.c"
     printf '// clean\n#include "util/surface.h"\n' > "$dir/src/layer/layer.c"
     printf '// clean\n#include "util/env.h"\n' > "$dir/src/util/env.c"
+    printf '// clean\n#include "action.h"\n' > "$dir/src/protocol/shortcut.c"
     printf '// clean\n' > "$dir/include/ssd.h"
     printf '// clean\n' > "$dir/include/util/surface.h"
     printf '%s\n' \
@@ -114,6 +118,16 @@ printf '%s\n' \
     "  ['shell.c']," \
     "  link_with: [util_lib])" > "$WORK/t/src/shell/meson.build"
 expect "锚点改名 -> 规则失效" 1 "规则已失效" "$WORK/t"
+
+# 9. shortcut 的文件级规则：UI 头不能再被协议适配器直接拖进来
+make_tree "$WORK/t"
+printf '#include "window_menu.h"\n' >> "$WORK/t/src/protocol/shortcut.c"
+expect "shortcut include 窗口菜单头" 1 "src/protocol/shortcut.c 不得直接 include" "$WORK/t"
+
+# 10. 文件级规则的目标消失后必须报"规则失效"，不能静默变绿
+make_tree "$WORK/t"
+rm "$WORK/t/src/protocol/shortcut.c"
+expect "shortcut 文件缺失 -> 规则失效" 1 "规则已失效" "$WORK/t"
 
 if [ "$failures" -ne 0 ]; then
     echo "layering fixture test failed: $failures case(s)" >&2

@@ -5,8 +5,9 @@
 #
 # AGENTS.md 里写了 shell_lib 不得反向链接 protocol_lib、shell 通过 server 钩子
 # 访问协议层。这些约束以前只靠评审，现在在 CI 里跑一遍：违反时直接点名文件和
-# 行号。规则只覆盖已经稳定的边界，协议层调用 shell 状态机这类待重构的双向
-# 耦合不在这里一刀切（见后续 action 层工作）。
+# 行号。协议层的动作执行已开始收敛到 shell 的 action 层，因此 shortcut 适配器
+# 也按文件级规则禁止再 include 窗口/浮层的 UI 头；compositor-action、IPC ctl、
+# foreign-toplevel 等仍走旧路径，等它们接入 action 后同样收紧。
 #
 # 用法：check-layering.sh [仓库根目录]
 #
@@ -41,12 +42,28 @@ check_scope() {
     header="$2"
     reason="$3"
     rules=$((rules + 1))
+    # 目标被改名/删除时规则会静默变成 "passed"；守卫停止守卫比报红更糟。
+    if [ ! -e "$scope" ]; then
+        report_hit "$scope：检查目标不存在，这条规则已失效" ""
+        fail=1
+        return
+    fi
     hits=$(grep -REn --include='*.c' --include='*.h' \
         "#include[[:space:]]*\"$header\"" "$scope" 2>/dev/null || true)
     if [ -n "$hits" ]; then
         report_hit "$scope 不得直接 include \"$header\"：$reason" "$hits"
         fail=1
     fi
+}
+
+# check_scope_headers <path> <reason> <header>...
+check_scope_headers() {
+    scope="$1"
+    reason="$2"
+    shift 2
+    for header in "$@"; do
+        check_scope "$scope" "$header" "$reason"
+    done
 }
 
 # 公共头是真正的传播路径：include/ssd.h 一旦 include protocol.h，所有 include
@@ -79,9 +96,15 @@ for dir in $LAYER_DIRS; do
     check_public_headers "$dir"
 done
 
-# 协议层不能碰 shell 的私有头（公开的窗口/工作区 API 是允许的，待 action
-# 层收敛后再收紧）。
-check_scope protocol shell_internal.h "协议层不能依赖 shell 内部状态"
+# 协议层不能碰 shell 的私有头（公开的窗口/工作区 API 是允许的）。
+check_scope src/protocol shell_internal.h "协议层不能依赖 shell 内部状态"
+
+# shortcut 已经改为只映射 action：不能再把头伸进窗口菜单/多任务/桌面等 UI。
+# 这是文件级规则而不是整个 src/protocol，因为其它协议族还在分阶段迁移。
+check_scope_headers src/protocol/shortcut.c \
+    "shortcut 适配器只把协议 action 映射成 woodland_action，执行交给 shell" \
+    window_menu.h multitask_view.h show_desktop.h window_switcher.h \
+    view_card.h placement.h
 
 # meson_block <file> <libvar>：按括号深度截出 "<libvar> = static_library(...)" 整块。
 #
