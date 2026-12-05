@@ -1,9 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "config.h"
 
-#include <assert.h>
 #include <cairo.h>
-#include <drm_fourcc.h>
 #include <linux/input-event-codes.h>
 #include <math.h>
 #include <pango/pangocairo.h>
@@ -11,24 +9,15 @@
 #include <stdlib.h>
 #include <string.h>
 #include <wayland-server-core.h>
-#include <wlr/interfaces/wlr_buffer.h>
-#include <wlr/render/allocator.h>
-#include <wlr/render/drm_format_set.h>
-#include <wlr/render/pass.h>
-#include <wlr/render/swapchain.h>
-#include <wlr/render/wlr_renderer.h>
-#include <wlr/render/wlr_texture.h>
 #include <wlr/types/wlr_buffer.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
-#include <wlr/types/wlr_subcompositor.h>
 #include <wlr/util/box.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include "effect.h"
 #include "focus.h"
-#include "icon.h"
 #include "layer.h"
 #include "multitask_view.h"
 #include "output.h"
@@ -39,15 +28,12 @@
 #include "ui.h"
 #include "util/json.h"
 #include "view.h"
+#include "view_card.h"
 #include "window_menu.h"
 #include "window_switcher.h"
 #include "woodland.h"
 #include "woodland_config.h"
 #include "workspace.h"
-
-#ifndef M_PI
-#define M_PI 3.14159265358979323846
-#endif
 
 #define MV_WS_BAR_TOP 20
 #define MV_WS_PILL_HEIGHT 44
@@ -60,62 +46,10 @@
 #define MV_GRID_BOTTOM_MARGIN 36
 #define MV_CARD_GAP_X 24
 #define MV_CARD_GAP_Y 24
-#define MV_CARD_HEADER_H 36
-#define MV_CARD_PADDING 8
-#define MV_CARD_CLOSE_SIZE 22
-#define MV_CARD_ICON_SIZE 20
-#define MV_CARD_RADIUS 10.0
 /* 缩略图实时刷新节流间隔（ms）：约 30fps */
 #define MV_THUMB_INTERVAL_MS 33
 
 /* ==================== 几何与纯函数 ==================== */
-
-static void mv_rounded_rect(cairo_t *cr, double x, double y, double w, double h, double r)
-{
-    if (r <= 0.0) {
-        cairo_rectangle(cr, x, y, w, h);
-        return;
-    }
-    double max_r = (w < h ? w : h) / 2.0;
-    if (r > max_r) {
-        r = max_r;
-    }
-    cairo_new_sub_path(cr);
-    cairo_arc(cr, x + w - r, y + r, r, -M_PI / 2.0, 0);
-    cairo_arc(cr, x + w - r, y + h - r, r, 0, M_PI / 2.0);
-    cairo_arc(cr, x + r, y + h - r, r, M_PI / 2.0, M_PI);
-    cairo_arc(cr, x + r, y + r, r, M_PI, 3.0 * M_PI / 2.0);
-    cairo_close_path(cr);
-}
-
-static void mv_fit_box_within(int src_w, int src_h, const struct wlr_box *bounds,
-                              struct wlr_box *out)
-{
-    if (!bounds || !out || src_w <= 0 || src_h <= 0 || bounds->width <= 0 || bounds->height <= 0) {
-        if (out) {
-            *out = (struct wlr_box){0};
-        }
-        return;
-    }
-    double scale_x = (double)bounds->width / (double)src_w;
-    double scale_y = (double)bounds->height / (double)src_h;
-    double scale = scale_x < scale_y ? scale_x : scale_y;
-    if (scale > 1.0) {
-        scale = 1.0;
-    }
-    int w = (int)round((double)src_w * scale);
-    int h = (int)round((double)src_h * scale);
-    if (w < 1) {
-        w = 1;
-    }
-    if (h < 1) {
-        h = 1;
-    }
-    out->width = w;
-    out->height = h;
-    out->x = bounds->x + (bounds->width - w) / 2;
-    out->y = bounds->y + (bounds->height - h) / 2;
-}
 
 void woodland_multitask_compute_grid(const struct wlr_box *area, int count,
                                      int *out_cols, int *out_rows,
@@ -219,236 +153,6 @@ void woodland_multitask_compute_grid(const struct wlr_box *area, int count,
     }
 }
 
-/* ==================== 离屏窗口缩略图渲染（labwc osd-thumbnail 模式） ==================== */
-
-struct mv_temp_tex {
-    struct wlr_texture *textures[32];
-    int count;
-};
-
-static bool mv_tree_has_client_buffer(struct wlr_scene_node *node)
-{
-    if (!node) {
-        return false;
-    }
-    if (node->type == WLR_SCENE_NODE_BUFFER) {
-        struct wlr_scene_buffer *sb = wlr_scene_buffer_from_node(node);
-        return sb && sb->buffer != NULL && wlr_scene_surface_try_from_buffer(sb) != NULL;
-    }
-    if (node->type == WLR_SCENE_NODE_TREE) {
-        struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
-        struct wlr_scene_node *child;
-        wl_list_for_each(child, &tree->children, link) {
-            if (mv_tree_has_client_buffer(child)) {
-                return true;
-            }
-        }
-    }
-    return false;
-}
-
-static void mv_render_scene_node(struct wlr_renderer *renderer, struct wlr_render_pass *pass,
-                                 struct wlr_scene_node *node, int x, int y,
-                                 double sx, double sy, struct mv_temp_tex *temps)
-{
-    if (!node) {
-        return;
-    }
-    switch (node->type) {
-    case WLR_SCENE_NODE_TREE: {
-        struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
-        struct wlr_scene_node *child;
-        wl_list_for_each(child, &tree->children, link) {
-            if (!child->enabled) {
-                continue;
-            }
-            mv_render_scene_node(renderer, pass, child, x + child->x, y + child->y, sx, sy, temps);
-        }
-        break;
-    }
-    case WLR_SCENE_NODE_BUFFER: {
-        struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
-        if (!scene_buffer || !scene_buffer->buffer ||
-            !wlr_scene_surface_try_from_buffer(scene_buffer)) {
-            break;
-        }
-        struct wlr_texture *texture = NULL;
-        struct wlr_client_buffer *client_buffer = wlr_client_buffer_get(scene_buffer->buffer);
-        if (client_buffer) {
-            texture = client_buffer->texture;
-        }
-        if (!texture && renderer && temps && temps->count < 32) {
-            texture = wlr_texture_from_buffer(renderer, scene_buffer->buffer);
-            if (texture) {
-                temps->textures[temps->count++] = texture;
-            }
-        }
-        if (!texture) {
-            break;
-        }
-        int dst_w = scene_buffer->dst_width > 0 ? scene_buffer->dst_width : (int)texture->width;
-        int dst_h = scene_buffer->dst_height > 0 ? scene_buffer->dst_height : (int)texture->height;
-        if (dst_w <= 0 || dst_h <= 0) {
-            break;
-        }
-        int bx = (int)lround((double)x * sx);
-        int by = (int)lround((double)y * sy);
-        int bw = (int)ceil((double)(x + dst_w) * sx) - bx;
-        int bh = (int)ceil((double)(y + dst_h) * sy) - by;
-        if (bw <= 0 || bh <= 0) {
-            break;
-        }
-        wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
-            .texture = texture,
-            .src_box = scene_buffer->src_box,
-            .dst_box = {
-                .x = bx,
-                .y = by,
-                .width = bw,
-                .height = bh,
-            },
-            .transform = scene_buffer->transform,
-            .filter_mode = WLR_SCALE_FILTER_BILINEAR,
-        });
-        break;
-    }
-    default:
-        break;
-    }
-}
-
-static const struct wlr_drm_format *mv_pick_render_format(struct woodland_server *server,
-                                                          struct woodland_output *output)
-{
-    if (server && server->renderer) {
-        const struct wlr_drm_format_set *formats =
-            wlr_renderer_get_texture_formats(server->renderer, server->renderer->render_buffer_caps);
-        if (formats) {
-            static const uint32_t candidates[] = {
-                DRM_FORMAT_ARGB8888,
-                DRM_FORMAT_XRGB8888,
-                DRM_FORMAT_ABGR8888,
-                DRM_FORMAT_XBGR8888,
-            };
-            for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
-                const struct wlr_drm_format *fmt = wlr_drm_format_set_get(formats, candidates[i]);
-                if (fmt) {
-                    return fmt;
-                }
-            }
-        }
-    }
-    if (output && output->wlr_output && output->wlr_output->swapchain) {
-        return &output->wlr_output->swapchain->format;
-    }
-    return NULL;
-}
-
-static struct wlr_buffer *mv_render_view_thumbnail(struct woodland_multitask_view *mv,
-                                                   struct woodland_view *view,
-                                                   const struct wlr_box *thumb_box,
-                                                   struct wlr_box *out_fitted)
-{
-    if (!mv || !mv->server || !view || !view->scene_tree || !thumb_box) {
-        return NULL;
-    }
-    struct woodland_server *server = mv->server;
-    if (!server->renderer || !server->allocator) {
-        return NULL;
-    }
-
-    if (!mv_tree_has_client_buffer(&view->scene_tree->node)) {
-        return NULL;
-    }
-
-    struct wlr_box content = {0};
-    woodland_view_content_box(view, &content);
-    if (content.width <= 0 || content.height <= 0) {
-        return NULL;
-    }
-
-    struct wlr_box fitted = {0};
-    mv_fit_box_within(content.width, content.height, thumb_box, &fitted);
-    if (fitted.width <= 0 || fitted.height <= 0) {
-        return NULL;
-    }
-    if (out_fitted) {
-        *out_fitted = fitted;
-    }
-
-    float scale = mv->scale > 0.0f ? mv->scale : 1.0f;
-    int buf_w = (int)ceil((double)fitted.width * scale);
-    int buf_h = (int)ceil((double)fitted.height * scale);
-    if (buf_w <= 0 || buf_h <= 0) {
-        return NULL;
-    }
-
-    const struct wlr_drm_format *format = mv_pick_render_format(server, mv->output);
-    if (!format) {
-        return NULL;
-    }
-
-    struct wlr_buffer *buffer =
-        wlr_allocator_create_buffer(server->allocator, buf_w, buf_h, format);
-    if (!buffer) {
-        return NULL;
-    }
-
-    struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(server->renderer, buffer, NULL);
-    if (!pass) {
-        wlr_buffer_drop(buffer);
-        return NULL;
-    }
-
-    wlr_render_pass_add_rect(pass, &(struct wlr_render_rect_options){
-        .box = {0, 0, buf_w, buf_h},
-        .color = {0.0f, 0.0f, 0.0f, 0.0f},
-        .blend_mode = WLR_RENDER_BLEND_MODE_NONE,
-    });
-
-    struct mv_temp_tex temps = {0};
-    double sx = (double)buf_w / content.width;
-    double sy = (double)buf_h / content.height;
-    /* view->scene_tree 原点即内容原点，只累计子节点的相对偏移（见 AGENTS.md 约束 3） */
-    mv_render_scene_node(server->renderer, pass, &view->scene_tree->node,
-                         -content.x, -content.y, sx, sy, &temps);
-
-    bool ok = wlr_render_pass_submit(pass);
-    for (int i = 0; i < temps.count; i++) {
-        wlr_texture_destroy(temps.textures[i]);
-    }
-    if (!ok) {
-        wlr_buffer_drop(buffer);
-        return NULL;
-    }
-    return buffer;
-}
-
-/* ==================== 配色与字体辅助 ==================== */
-
-static void mv_get_accent_rgb(const struct woodland_server *server,
-                              double *r, double *g, double *b)
-{
-    if (server && server->config && server->config->appearance.accent_set) {
-        uint32_t rgb = server->config->appearance.accent_rgb;
-        *r = ((rgb >> 16) & 0xFF) / 255.0;
-        *g = ((rgb >> 8) & 0xFF) / 255.0;
-        *b = (rgb & 0xFF) / 255.0;
-        return;
-    }
-    *r = 0.20;
-    *g = 0.52;
-    *b = 0.96;
-}
-
-static const char *mv_get_font_desc(const struct woodland_server *server)
-{
-    if (server && server->config && server->config->ssd.font && server->config->ssd.font[0]) {
-        return server->config->ssd.font;
-    }
-    return "Sans 10";
-}
-
 /* ==================== 工作区选择栏绘制 ==================== */
 
 static int mv_count_workspace_views(const struct woodland_server *server,
@@ -494,9 +198,9 @@ static void mv_render_workspace_item(struct woodland_multitask_view *mv, int ind
     bool is_selected = (it->workspace == mv->selected_workspace);
     bool is_hovered = (index == mv->hovered_workspace);
     double ar, ag, ab;
-    mv_get_accent_rgb(mv->server, &ar, &ag, &ab);
+    woodland_ui_accent_rgb(mv->server, &ar, &ag, &ab);
 
-    mv_rounded_rect(cr, 1.0, 1.0, it->box.width - 2.0, it->box.height - 2.0, 8.0);
+    woodland_ui_rounded_rect(cr, 1.0, 1.0, it->box.width - 2.0, it->box.height - 2.0, 8.0);
     if (is_selected) {
         cairo_set_source_rgba(cr, ar, ag, ab, 0.88);
     } else if (is_hovered) {
@@ -524,7 +228,7 @@ static void mv_render_workspace_item(struct woodland_multitask_view *mv, int ind
     }
 
     PangoLayout *layout = pango_cairo_create_layout(cr);
-    PangoFontDescription *desc = pango_font_description_from_string(mv_get_font_desc(mv->server));
+    PangoFontDescription *desc = pango_font_description_from_string(woodland_ui_font_desc(mv->server));
     if (desc) {
         pango_layout_set_font_description(layout, desc);
         pango_font_description_free(desc);
@@ -557,157 +261,6 @@ static void mv_render_workspace_item(struct woodland_multitask_view *mv, int ind
     wlr_buffer_drop(buf);
 }
 
-/* ==================== 窗口卡片绘制 ==================== */
-
-static void mv_render_card_frame(struct woodland_multitask_view *mv, int index, bool has_live_thumb)
-{
-    if (!mv || index < 0 || index >= mv->card_count) {
-        return;
-    }
-    struct multitask_card_item *card = &mv->cards[index];
-    if (!card->tree) {
-        return;
-    }
-    float scale = mv->scale > 0.0f ? mv->scale : 1.0f;
-    int w = card->box.width;
-    int h = card->box.height;
-    int px_w = (int)ceil(w * scale);
-    int px_h = (int)ceil(h * scale);
-    if (px_w <= 0 || px_h <= 0) {
-        return;
-    }
-
-    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, px_w, px_h);
-    cairo_surface_set_device_scale(surf, scale, scale);
-    cairo_t *cr = cairo_create(surf);
-
-    cairo_set_operator(cr, CAIRO_OPERATOR_CLEAR);
-    cairo_paint(cr);
-    cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
-
-    bool is_selected = (index == mv->selected_index);
-    bool is_hovered = (index == mv->hovered_card);
-    bool close_hovered = (index == mv->hovered_close);
-    double ar, ag, ab;
-    mv_get_accent_rgb(mv->server, &ar, &ag, &ab);
-
-    /* 1. 卡片底板 */
-    mv_rounded_rect(cr, 1.5, 1.5, w - 3.0, h - 3.0, MV_CARD_RADIUS);
-    if (is_selected) {
-        cairo_set_source_rgba(cr, 0.18, 0.21, 0.27, 0.95);
-    } else if (is_hovered) {
-        cairo_set_source_rgba(cr, 0.16, 0.18, 0.24, 0.92);
-    } else {
-        cairo_set_source_rgba(cr, 0.13, 0.15, 0.20, 0.90);
-    }
-    cairo_fill(cr);
-
-    /* 2. 缩略图内衬区域 */
-    mv_rounded_rect(cr, card->thumb_box.x, card->thumb_box.y,
-                    card->thumb_box.width, card->thumb_box.height, 6.0);
-    cairo_set_source_rgba(cr, 0.08, 0.09, 0.12, 0.85);
-    cairo_fill(cr);
-
-    /* 无实时表面缓冲（如单测或空 surface）时画一个简洁的窗口轮廓占位 */
-    if (!has_live_thumb && card->thumb_box.width > 24 && card->thumb_box.height > 24) {
-        double pw = card->thumb_box.width * 0.6;
-        double ph = card->thumb_box.height * 0.6;
-        double px = card->thumb_box.x + (card->thumb_box.width - pw) / 2.0;
-        double py = card->thumb_box.y + (card->thumb_box.height - ph) / 2.0;
-        mv_rounded_rect(cr, px, py, pw, ph, 5.0);
-        cairo_set_source_rgba(cr, 0.22, 0.26, 0.34, 0.65);
-        cairo_fill_preserve(cr);
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.15);
-        cairo_set_line_width(cr, 1.0);
-        cairo_stroke(cr);
-    }
-
-    /* 3. 顶部标题文字 */
-    const char *title = (card->view && card->view->title && card->view->title[0])
-                            ? card->view->title
-                            : ((card->view && card->view->app_id && card->view->app_id[0])
-                                   ? card->view->app_id
-                                   : (woodland_ui_is_zh_locale() ? "未命名窗口" : "Untitled"));
-
-    int text_left = MV_CARD_PADDING + MV_CARD_ICON_SIZE + 8;
-    int text_right = w - MV_CARD_PADDING - MV_CARD_CLOSE_SIZE - 8;
-    int max_text_w = text_right - text_left;
-    if (max_text_w > 10) {
-        PangoLayout *layout = pango_cairo_create_layout(cr);
-        PangoFontDescription *desc =
-            pango_font_description_from_string(mv_get_font_desc(mv->server));
-        if (desc) {
-            pango_layout_set_font_description(layout, desc);
-            pango_font_description_free(desc);
-        }
-        pango_layout_set_width(layout, max_text_w * PANGO_SCALE);
-        pango_layout_set_ellipsize(layout, PANGO_ELLIPSIZE_END);
-        pango_layout_set_single_paragraph_mode(layout, true);
-        pango_layout_set_text(layout, title, -1);
-
-        int tw = 0, th = 0;
-        pango_layout_get_pixel_size(layout, &tw, &th);
-        cairo_set_source_rgba(cr, 0.95, 0.96, 0.98, 0.96);
-        cairo_move_to(cr, text_left, (MV_CARD_HEADER_H - th) / 2.0);
-        pango_cairo_show_layout(cr, layout);
-        g_object_unref(layout);
-    }
-
-    /* 4. 右上角关闭按钮 */
-    double cx = (card->close_box.x - card->box.x) + card->close_box.width / 2.0;
-    double cy = (card->close_box.y - card->box.y) + card->close_box.height / 2.0;
-    double cr_rad = card->close_box.width / 2.0;
-    cairo_arc(cr, cx, cy, cr_rad, 0, 2.0 * M_PI);
-    if (close_hovered) {
-        cairo_set_source_rgba(cr, 0.90, 0.28, 0.28, 0.95);
-    } else if (is_selected || is_hovered) {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.16);
-    } else {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.08);
-    }
-    cairo_fill(cr);
-
-    double cross = 4.0;
-    cairo_set_source_rgba(cr, 0.96, 0.97, 0.99, (close_hovered || is_selected || is_hovered) ? 0.95 : 0.65);
-    cairo_set_line_width(cr, 1.6);
-    cairo_move_to(cr, cx - cross, cy - cross);
-    cairo_line_to(cr, cx + cross, cy + cross);
-    cairo_move_to(cr, cx + cross, cy - cross);
-    cairo_line_to(cr, cx - cross, cy + cross);
-    cairo_stroke(cr);
-
-    /* 5. 外框高亮描边 */
-    mv_rounded_rect(cr, 1.5, 1.5, w - 3.0, h - 3.0, MV_CARD_RADIUS);
-    if (is_selected) {
-        cairo_set_source_rgba(cr, ar, ag, ab, 0.95);
-        cairo_set_line_width(cr, 2.5);
-    } else if (is_hovered) {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.38);
-        cairo_set_line_width(cr, 1.5);
-    } else {
-        cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.14);
-        cairo_set_line_width(cr, 1.0);
-    }
-    cairo_stroke(cr);
-
-    cairo_destroy(cr);
-
-    struct wlr_buffer *buf = woodland_ui_wrap_cairo_surface(surf, px_w, px_h);
-    if (!buf) {
-        return;
-    }
-    if (!card->frame_buffer) {
-        card->frame_buffer = wlr_scene_buffer_create(card->tree, buf);
-    } else {
-        wlr_scene_buffer_set_buffer(card->frame_buffer, buf);
-    }
-    if (card->frame_buffer) {
-        wlr_scene_buffer_set_dest_size(card->frame_buffer, w, h);
-        wlr_scene_node_set_position(&card->frame_buffer->node, 0, 0);
-    }
-    wlr_buffer_drop(buf);
-}
-
 static void mv_render_empty_hint(struct woodland_multitask_view *mv)
 {
     if (!mv || !mv->cards_tree) {
@@ -727,7 +280,7 @@ static void mv_render_empty_hint(struct woodland_multitask_view *mv)
     cairo_paint(cr);
     cairo_set_operator(cr, CAIRO_OPERATOR_OVER);
 
-    mv_rounded_rect(cr, 1.0, 1.0, w - 2.0, h - 2.0, 10.0);
+    woodland_ui_rounded_rect(cr, 1.0, 1.0, w - 2.0, h - 2.0, 10.0);
     cairo_set_source_rgba(cr, 0.14, 0.16, 0.21, 0.82);
     cairo_fill_preserve(cr);
     cairo_set_source_rgba(cr, 1.0, 1.0, 1.0, 0.12);
@@ -736,7 +289,7 @@ static void mv_render_empty_hint(struct woodland_multitask_view *mv)
 
     const char *msg = woodland_ui_is_zh_locale() ? "当前工作区无打开窗口" : "No Open Windows";
     PangoLayout *layout = pango_cairo_create_layout(cr);
-    PangoFontDescription *desc = pango_font_description_from_string(mv_get_font_desc(mv->server));
+    PangoFontDescription *desc = pango_font_description_from_string(woodland_ui_font_desc(mv->server));
     if (desc) {
         pango_layout_set_font_description(layout, desc);
         pango_font_description_free(desc);
@@ -767,33 +320,6 @@ static void mv_render_empty_hint(struct woodland_multitask_view *mv)
 
 /* ==================== 场景树构建与刷新 ==================== */
 
-struct mv_card_surface_watch {
-    struct wl_list link; /* card->surface_watches */
-    struct multitask_card_item *card;
-    struct wlr_surface *surface;
-    struct wl_listener commit;
-    struct wl_listener new_subsurface;
-    struct wl_listener destroy;
-};
-
-static void mv_watch_remove(struct mv_card_surface_watch *w)
-{
-    if (!w) {
-        return;
-    }
-    if (w->commit.link.prev) {
-        wl_list_remove(&w->commit.link);
-    }
-    if (w->new_subsurface.link.prev) {
-        wl_list_remove(&w->new_subsurface.link);
-    }
-    if (w->destroy.link.prev) {
-        wl_list_remove(&w->destroy.link);
-    }
-    wl_list_remove(&w->link);
-    free(w);
-}
-
 static void mv_clear_cards(struct woodland_multitask_view *mv)
 {
     if (!mv) {
@@ -804,14 +330,9 @@ static void mv_clear_cards(struct woodland_multitask_view *mv)
         mv->thumb_timer_armed = false;
     }
     for (int i = 0; i < mv->card_count; i++) {
-        if (mv->cards[i].surface_watches.next) {
-            struct mv_card_surface_watch *w, *tmp;
-            wl_list_for_each_safe(w, tmp, &mv->cards[i].surface_watches, link) {
-                mv_watch_remove(w);
-            }
-        }
-        if (mv->cards[i].tree) {
-            wlr_scene_node_destroy(&mv->cards[i].tree->node);
+        if (mv->cards[i]) {
+            woodland_view_card_destroy(mv->cards[i]);
+            mv->cards[i] = NULL;
         }
     }
     if (mv->empty_hint_buffer) {
@@ -899,53 +420,48 @@ static void mv_build_workspaces(struct woodland_multitask_view *mv)
     }
 }
 
-static void mv_update_card_thumbnail(struct woodland_multitask_view *mv, int index)
+/* 卡片 surface commit 只标脏；刷新节奏由多任务视图的 30fps 定时器决定 */
+static void mv_card_dirty_cb(struct woodland_view_card *card, void *data)
 {
-    if (!mv || index < 0 || index >= mv->card_count) {
+    (void)card;
+    struct woodland_multitask_view *mv = data;
+    if (!mv || !mv->active) {
         return;
     }
-    struct multitask_card_item *card = &mv->cards[index];
-    if (!card->tree || !card->view) {
-        return;
+    if (!mv->thumb_timer_armed && mv->thumb_timer) {
+        wl_event_source_timer_update(mv->thumb_timer, MV_THUMB_INTERVAL_MS);
+        mv->thumb_timer_armed = true;
     }
+}
 
-    struct wlr_box fitted = {0};
-    struct wlr_buffer *thumb_buf =
-        mv_render_view_thumbnail(mv, card->view, &card->thumb_box, &fitted);
-    bool had_thumb = (card->thumb_buffer != NULL && card->thumb_buffer->node.enabled);
-
-    if (thumb_buf) {
-        if (!card->thumb_buffer) {
-            card->thumb_buffer = wlr_scene_buffer_create(card->tree, thumb_buf);
-            if (card->thumb_buffer && card->frame_buffer) {
-                wlr_scene_node_place_above(&card->thumb_buffer->node, &card->frame_buffer->node);
-            }
-        } else {
-            wlr_scene_buffer_set_buffer(card->thumb_buffer, thumb_buf);
-        }
-        if (card->thumb_buffer) {
-            wlr_scene_buffer_set_dest_size(card->thumb_buffer, fitted.width, fitted.height);
-            wlr_scene_node_set_position(&card->thumb_buffer->node, fitted.x, fitted.y);
-            wlr_scene_node_set_enabled(&card->thumb_buffer->node, true);
-            if (mv->dragging && mv->drag_card == index) {
-                wlr_scene_buffer_set_opacity(card->thumb_buffer, 0.75f);
-            }
-            if (!had_thumb) {
-                mv->thumb_count++;
-                mv_render_card_frame(mv, index, true);
-            }
-        }
-        wlr_buffer_drop(thumb_buf);
-    } else if (card->thumb_buffer) {
-        wlr_scene_node_set_enabled(&card->thumb_buffer->node, false);
-        wlr_scene_buffer_set_buffer(card->thumb_buffer, NULL);
-        if (had_thumb) {
-            if (mv->thumb_count > 0) {
-                mv->thumb_count--;
-            }
-            mv_render_card_frame(mv, index, false);
+static void mv_refresh_thumb_count(struct woodland_multitask_view *mv)
+{
+    int count = 0;
+    for (int i = 0; i < mv->card_count; i++) {
+        if (mv->cards[i] && woodland_view_card_has_thumbnail(mv->cards[i])) {
+            count++;
         }
     }
+    mv->thumb_count = count;
+}
+
+static void mv_refresh_card_states(struct woodland_multitask_view *mv)
+{
+    for (int i = 0; i < mv->card_count; i++) {
+        if (!mv->cards[i]) {
+            continue;
+        }
+        woodland_view_card_set_state(mv->cards[i], i == mv->selected_index,
+                                     i == mv->hovered_card, i == mv->hovered_close);
+    }
+}
+
+static struct woodland_view *mv_card_view(const struct woodland_multitask_view *mv, int index)
+{
+    if (!mv || index < 0 || index >= mv->card_count || !mv->cards[index]) {
+        return NULL;
+    }
+    return woodland_view_card_view(mv->cards[index]);
 }
 
 void woodland_multitask_view_flush_thumbnails(struct woodland_server *server)
@@ -962,12 +478,14 @@ void woodland_multitask_view_flush_thumbnails(struct woodland_server *server)
         return;
     }
     for (int i = 0; i < mv->card_count; i++) {
-        if (!mv->cards[i].dirty) {
+        struct woodland_view_card *card = mv->cards[i];
+        if (!card || !woodland_view_card_is_dirty(card)) {
             continue;
         }
-        mv->cards[i].dirty = false;
-        mv_update_card_thumbnail(mv, i);
+        woodland_view_card_clear_dirty(card);
+        woodland_view_card_capture_thumbnail(card, mv->output);
     }
+    mv_refresh_thumb_count(mv);
 }
 
 static int mv_thumb_timer_cb(void *data)
@@ -981,80 +499,6 @@ static int mv_thumb_timer_cb(void *data)
     return 0;
 }
 
-static void mv_card_watch_surface(struct multitask_card_item *card, struct wlr_surface *surface);
-
-static void mv_handle_surface_commit(struct wl_listener *listener, void *data)
-{
-    (void)data;
-    struct mv_card_surface_watch *w = wl_container_of(listener, w, commit);
-    struct multitask_card_item *card = w->card;
-    struct woodland_multitask_view *mv = card ? card->mv : NULL;
-    if (!mv || !mv->active) {
-        return;
-    }
-    card->dirty = true;
-    if (!mv->thumb_timer_armed && mv->thumb_timer) {
-        wl_event_source_timer_update(mv->thumb_timer, MV_THUMB_INTERVAL_MS);
-        mv->thumb_timer_armed = true;
-    }
-}
-
-static void mv_handle_new_subsurface(struct wl_listener *listener, void *data)
-{
-    struct mv_card_surface_watch *w = wl_container_of(listener, w, new_subsurface);
-    struct wlr_subsurface *sub = data;
-    if (w->card && sub && sub->surface) {
-        mv_card_watch_surface(w->card, sub->surface);
-    }
-}
-
-static void mv_handle_surface_destroy(struct wl_listener *listener, void *data)
-{
-    (void)data;
-    struct mv_card_surface_watch *w = wl_container_of(listener, w, destroy);
-    mv_watch_remove(w);
-}
-
-static void mv_card_watch_surface(struct multitask_card_item *card, struct wlr_surface *surface)
-{
-    if (!card || !surface || !card->surface_watches.next) {
-        return;
-    }
-    struct mv_card_surface_watch *existing;
-    wl_list_for_each(existing, &card->surface_watches, link) {
-        if (existing->surface == surface) {
-            return;
-        }
-    }
-    struct mv_card_surface_watch *w = calloc(1, sizeof(*w));
-    if (!w) {
-        return;
-    }
-    w->card = card;
-    w->surface = surface;
-    w->commit.notify = mv_handle_surface_commit;
-    wl_signal_add(&surface->events.commit, &w->commit);
-    w->new_subsurface.notify = mv_handle_new_subsurface;
-    wl_signal_add(&surface->events.new_subsurface, &w->new_subsurface);
-    w->destroy.notify = mv_handle_surface_destroy;
-    wl_signal_add(&surface->events.destroy, &w->destroy);
-    wl_list_insert(&card->surface_watches, &w->link);
-
-    /* 递归监听已有 subsurface（含异步 desynchronized 视频子表面） */
-    if (surface->current.subsurfaces_below.next) {
-        struct wlr_subsurface *sub;
-        wl_list_for_each(sub, &surface->current.subsurfaces_below, current.link) {
-            mv_card_watch_surface(card, sub->surface);
-        }
-    }
-    if (surface->current.subsurfaces_above.next) {
-        struct wlr_subsurface *sub;
-        wl_list_for_each(sub, &surface->current.subsurfaces_above, current.link) {
-            mv_card_watch_surface(card, sub->surface);
-        }
-    }
-}
-
 static void mv_build_cards(struct woodland_multitask_view *mv, struct woodland_view *prefer_selected)
 {
     mv_clear_cards(mv);
@@ -1062,6 +506,8 @@ static void mv_build_cards(struct woodland_multitask_view *mv, struct woodland_v
         return;
     }
 
+    struct woodland_view *views[WOODLAND_MULTITASK_MAX_CARDS];
+    int count = 0;
     struct woodland_view *v;
     wl_list_for_each(v, &mv->server->views, link) {
         if (!v->mapped || v->override_redirect) {
@@ -1073,26 +519,27 @@ static void mv_build_cards(struct woodland_multitask_view *mv, struct woodland_v
         if (mv->selected_workspace && v->workspace != mv->selected_workspace) {
             continue;
         }
-        if (mv->card_count >= WOODLAND_MULTITASK_MAX_CARDS) {
+        if (count >= WOODLAND_MULTITASK_MAX_CARDS) {
             mv->dropped_cards++;
             continue;
         }
-        mv->cards[mv->card_count++].view = v;
+        views[count++] = v;
     }
     if (mv->dropped_cards > 0) {
         wlr_log(WLR_INFO, "multitask_view: truncated %d cards beyond limit %d",
                 mv->dropped_cards, WOODLAND_MULTITASK_MAX_CARDS);
     }
 
-    if (mv->card_count == 0) {
+    mv->card_count = count;
+    if (count == 0) {
         mv_render_empty_hint(mv);
         return;
     }
 
     mv->selected_index = 0;
     if (prefer_selected) {
-        for (int i = 0; i < mv->card_count; i++) {
-            if (mv->cards[i].view == prefer_selected) {
+        for (int i = 0; i < count; i++) {
+            if (views[i] == prefer_selected) {
                 mv->selected_index = i;
                 break;
             }
@@ -1115,69 +562,18 @@ static void mv_build_cards(struct woodland_multitask_view *mv, struct woodland_v
     }
 
     struct wlr_box boxes[WOODLAND_MULTITASK_MAX_CARDS];
-    woodland_multitask_compute_grid(&grid_area, mv->card_count,
-                                    &mv->grid_cols, &mv->grid_rows, boxes);
+    woodland_multitask_compute_grid(&grid_area, count, &mv->grid_cols, &mv->grid_rows, boxes);
 
-    for (int i = 0; i < mv->card_count; i++) {
-        struct multitask_card_item *card = &mv->cards[i];
-        card->box = boxes[i];
-        card->thumb_box = (struct wlr_box){
-            .x = MV_CARD_PADDING,
-            .y = MV_CARD_HEADER_H,
-            .width = card->box.width - 2 * MV_CARD_PADDING,
-            .height = card->box.height - MV_CARD_HEADER_H - MV_CARD_PADDING,
-        };
-        card->close_box = (struct wlr_box){
-            .x = card->box.x + card->box.width - MV_CARD_PADDING - MV_CARD_CLOSE_SIZE,
-            .y = card->box.y + (MV_CARD_HEADER_H - MV_CARD_CLOSE_SIZE) / 2,
-            .width = MV_CARD_CLOSE_SIZE,
-            .height = MV_CARD_CLOSE_SIZE,
-        };
-
+    for (int i = 0; i < count; i++) {
         if (!mv->cards_tree) {
             continue;
         }
-        card->tree = wlr_scene_tree_create(mv->cards_tree);
-        if (!card->tree) {
-            continue;
-        }
-        wlr_scene_node_set_position(&card->tree->node, card->box.x, card->box.y);
-
-        struct wlr_box fitted = {0};
-        struct wlr_buffer *thumb_buf =
-            mv_render_view_thumbnail(mv, card->view, &card->thumb_box, &fitted);
-        mv_render_card_frame(mv, i, thumb_buf != NULL);
-
-        if (thumb_buf) {
-            card->thumb_buffer = wlr_scene_buffer_create(card->tree, thumb_buf);
-            if (card->thumb_buffer) {
-                wlr_scene_buffer_set_dest_size(card->thumb_buffer, fitted.width, fitted.height);
-                wlr_scene_node_set_position(&card->thumb_buffer->node, fitted.x, fitted.y);
-                mv->thumb_count++;
-            }
-            wlr_buffer_drop(thumb_buf);
-        }
-
-        card->mv = mv;
-        card->dirty = false;
-        wl_list_init(&card->surface_watches);
-        struct wlr_surface *surf = woodland_view_surface(card->view);
-        if (surf) {
-            mv_card_watch_surface(card, surf);
-        }
-
-        struct wlr_buffer *icon_buf =
-            woodland_ssd_get_icon_buffer(card->view, MV_CARD_ICON_SIZE, mv->scale);
-        if (icon_buf) {
-            card->icon_buffer = wlr_scene_buffer_create(card->tree, icon_buf);
-            if (card->icon_buffer) {
-                wlr_scene_buffer_set_dest_size(card->icon_buffer, MV_CARD_ICON_SIZE,
-                                               MV_CARD_ICON_SIZE);
-                wlr_scene_node_set_position(&card->icon_buffer->node, MV_CARD_PADDING,
-                                            (MV_CARD_HEADER_H - MV_CARD_ICON_SIZE) / 2);
-            }
-        }
+        mv->cards[i] = woodland_view_card_create(mv->server, mv->cards_tree, views[i],
+                                                 &boxes[i], mv->scale, mv->output,
+                                                 mv_card_dirty_cb, mv);
     }
+    mv_refresh_thumb_count(mv);
+    mv_refresh_card_states(mv);
 }
 
 static bool mv_ensure_scene_trees(struct woodland_multitask_view *mv)
@@ -1396,10 +792,8 @@ void woodland_multitask_view_open(struct woodland_server *server)
         wlr_seat_pointer_notify_clear_focus(server->seat);
     }
 
-    woodland_trace_add("multitask",
-                       (mv->selected_index >= 0 && mv->cards[mv->selected_index].view)
-                           ? mv->cards[mv->selected_index].view->id
-                           : 0,
+    struct woodland_view *selected = mv_card_view(mv, mv->selected_index);
+    woodland_trace_add("multitask", selected ? selected->id : 0,
                        "open ws=%s cards=%d",
                        (mv->selected_workspace && mv->selected_workspace->name)
                            ? mv->selected_workspace->name
@@ -1416,7 +810,7 @@ void woodland_multitask_view_close(struct woodland_server *server, bool activate
     struct woodland_multitask_view *mv = server->multitask_view;
     struct woodland_view *target_view = NULL;
     if (activate_selected && mv->selected_index >= 0 && mv->selected_index < mv->card_count) {
-        target_view = mv->cards[mv->selected_index].view;
+        target_view = mv_card_view(mv, mv->selected_index);
     }
     struct woodland_workspace *target_ws = mv->selected_workspace;
 
@@ -1476,7 +870,7 @@ void woodland_multitask_view_handle_view_unmap(struct woodland_view *view)
     bool found = false;
     int prev_selected = mv->selected_index;
     for (int i = 0; i < mv->card_count; i++) {
-        if (mv->cards[i].view == view) {
+        if (mv_card_view(mv, i) == view) {
             found = true;
             break;
         }
@@ -1489,12 +883,13 @@ void woodland_multitask_view_handle_view_unmap(struct woodland_view *view)
 
     struct woodland_view *next_prefer = NULL;
     if (prev_selected >= 0 && prev_selected < mv->card_count) {
-        if (mv->cards[prev_selected].view != view) {
-            next_prefer = mv->cards[prev_selected].view;
+        struct woodland_view *prev = mv_card_view(mv, prev_selected);
+        if (prev != view) {
+            next_prefer = prev;
         } else if (prev_selected + 1 < mv->card_count) {
-            next_prefer = mv->cards[prev_selected + 1].view;
+            next_prefer = mv_card_view(mv, prev_selected + 1);
         } else if (prev_selected - 1 >= 0) {
-            next_prefer = mv->cards[prev_selected - 1].view;
+            next_prefer = mv_card_view(mv, prev_selected - 1);
         }
     }
     mv->drag_card = -1;
@@ -1511,20 +906,13 @@ static bool box_contains_point(const struct wlr_box *box, double x, double y)
            y >= box->y && y < (box->y + box->height);
 }
 
-static void mv_set_card_opacity(struct multitask_card_item *card, float opacity)
+static bool mv_card_box(const struct woodland_view_card *card, struct wlr_box *out)
 {
-    if (!card) {
-        return;
+    if (!card || !out) {
+        return false;
     }
-    if (card->frame_buffer) {
-        wlr_scene_buffer_set_opacity(card->frame_buffer, opacity);
-    }
-    if (card->thumb_buffer) {
-        wlr_scene_buffer_set_opacity(card->thumb_buffer, opacity);
-    }
-    if (card->icon_buffer) {
-        wlr_scene_buffer_set_opacity(card->icon_buffer, opacity);
-    }
+    woodland_view_card_geometry(card, out);
+    return out->width > 0 && out->height > 0;
 }
 
 static void mv_cancel_drag(struct woodland_multitask_view *mv)
@@ -1533,10 +921,11 @@ static void mv_cancel_drag(struct woodland_multitask_view *mv)
         return;
     }
     if (mv->dragging && mv->drag_card >= 0 && mv->drag_card < mv->card_count) {
-        struct multitask_card_item *card = &mv->cards[mv->drag_card];
-        if (card->tree) {
-            wlr_scene_node_set_position(&card->tree->node, card->box.x, card->box.y);
-            mv_set_card_opacity(card, 1.0f);
+        struct woodland_view_card *card = mv->cards[mv->drag_card];
+        struct wlr_box box;
+        if (card && mv_card_box(card, &box)) {
+            woodland_view_card_set_position(card, box.x, box.y);
+            woodland_view_card_set_opacity(card, 1.0f);
         }
     }
     mv->drag_card = -1;
@@ -1610,22 +999,22 @@ void woodland_multitask_view_handle_motion(struct woodland_server *server, doubl
     }
 
     if (mv->drag_card >= 0 && mv->drag_card < mv->card_count) {
-        struct multitask_card_item *card = &mv->cards[mv->drag_card];
+        struct woodland_view_card *card = mv->cards[mv->drag_card];
         if (!mv->dragging) {
             double dx = rx - mv->drag_start_x;
             double dy = ry - mv->drag_start_y;
             if (dx * dx + dy * dy >= 36.0) {
                 mv->dragging = true;
-                if (card->tree) {
-                    wlr_scene_node_raise_to_top(&card->tree->node);
-                    mv_set_card_opacity(card, 0.75f);
+                if (card) {
+                    woodland_view_card_raise(card);
+                    woodland_view_card_set_opacity(card, 0.75f);
                 }
             }
         }
-        if (mv->dragging && card->tree) {
+        if (mv->dragging && card) {
             int nx = (int)lround(rx - mv->drag_offset_x);
             int ny = (int)lround(ry - mv->drag_offset_y);
-            wlr_scene_node_set_position(&card->tree->node, nx, ny);
+            woodland_view_card_set_position(card, nx, ny);
             return;
         }
     }
@@ -1633,9 +1022,10 @@ void woodland_multitask_view_handle_motion(struct woodland_server *server, doubl
     int new_card = -1;
     int new_close = -1;
     for (int i = 0; i < mv->card_count; i++) {
-        if (box_contains_point(&mv->cards[i].box, rx, ry)) {
+        struct woodland_view_card *card = mv->cards[i];
+        if (card && woodland_view_card_contains(card, rx, ry)) {
             new_card = i;
-            if (box_contains_point(&mv->cards[i].close_box, rx, ry)) {
+            if (woodland_view_card_close_contains(card, rx, ry)) {
                 new_close = i;
             }
             break;
@@ -1654,12 +1044,7 @@ void woodland_multitask_view_handle_motion(struct woodland_server *server, doubl
 
     if (old_card != mv->hovered_card || old_close != mv->hovered_close ||
         old_sel != mv->selected_index) {
-        for (int i = 0; i < mv->card_count; i++) {
-            if (i == old_card || i == new_card || i == old_sel || i == mv->selected_index ||
-                i == old_close || i == new_close) {
-                mv_render_card_frame(mv, i, mv->cards[i].thumb_buffer != NULL);
-            }
-        }
+        mv_refresh_card_states(mv);
     }
 }
 
@@ -1693,7 +1078,7 @@ bool woodland_multitask_view_handle_button(struct woodland_server *server, uint3
                     break;
                 }
             }
-            struct woodland_view *view = (idx < mv->card_count) ? mv->cards[idx].view : NULL;
+            struct woodland_view *view = mv_card_view(mv, idx);
             if (target_ws && view && view->workspace != target_ws) {
                 mv_move_view_to_workspace(mv, view, target_ws);
             } else {
@@ -1710,8 +1095,9 @@ bool woodland_multitask_view_handle_button(struct woodland_server *server, uint3
 
     if (button == BTN_MIDDLE) {
         for (int i = 0; i < mv->card_count; i++) {
-            if (box_contains_point(&mv->cards[i].box, rx, ry)) {
-                struct woodland_view *v = mv->cards[i].view;
+            struct woodland_view_card *card = mv->cards[i];
+            if (card && woodland_view_card_contains(card, rx, ry)) {
+                struct woodland_view *v = woodland_view_card_view(card);
                 if (v) {
                     woodland_trace_add("multitask", v->id, "close_view button=middle");
                     woodland_view_close(v);
@@ -1736,29 +1122,33 @@ bool woodland_multitask_view_handle_button(struct woodland_server *server, uint3
 
     /* 2. 命中窗口卡片或其关闭按钮 / 标题栏 */
     for (int i = 0; i < mv->card_count; i++) {
-        if (box_contains_point(&mv->cards[i].box, rx, ry)) {
-            struct woodland_view *v = mv->cards[i].view;
-            if (box_contains_point(&mv->cards[i].close_box, rx, ry)) {
-                if (v) {
-                    woodland_trace_add("multitask", v->id, "close_view button=close_icon");
-                    woodland_view_close(v);
-                }
-                return true;
+        struct woodland_view_card *card = mv->cards[i];
+        if (!card || !woodland_view_card_contains(card, rx, ry)) {
+            continue;
+        }
+        struct woodland_view *v = woodland_view_card_view(card);
+        if (woodland_view_card_close_contains(card, rx, ry)) {
+            if (v) {
+                woodland_trace_add("multitask", v->id, "close_view button=close_icon");
+                woodland_view_close(v);
             }
-            if (ry >= mv->cards[i].box.y && ry < mv->cards[i].box.y + MV_CARD_HEADER_H) {
-                mv->drag_card = i;
-                mv->dragging = false;
-                mv->drag_start_x = rx;
-                mv->drag_start_y = ry;
-                mv->drag_offset_x = rx - mv->cards[i].box.x;
-                mv->drag_offset_y = ry - mv->cards[i].box.y;
-                mv->selected_index = i;
-                return true;
-            }
-            mv->selected_index = i;
-            woodland_multitask_view_close(server, true);
             return true;
         }
+        if (woodland_view_card_header_contains(card, rx, ry)) {
+            struct wlr_box box;
+            mv_card_box(card, &box);
+            mv->drag_card = i;
+            mv->dragging = false;
+            mv->drag_start_x = rx;
+            mv->drag_start_y = ry;
+            mv->drag_offset_x = rx - box.x;
+            mv->drag_offset_y = ry - box.y;
+            mv->selected_index = i;
+            return true;
+        }
+        mv->selected_index = i;
+        woodland_multitask_view_close(server, true);
+        return true;
     }
 
     /* 3. 点击空白背景关闭 */
@@ -1780,12 +1170,8 @@ static void mv_set_selected_index(struct woodland_multitask_view *mv, int next_i
     if (next_index == mv->selected_index) {
         return;
     }
-    int prev = mv->selected_index;
     mv->selected_index = next_index;
-    if (prev >= 0 && prev < mv->card_count) {
-        mv_render_card_frame(mv, prev, mv->cards[prev].thumb_buffer != NULL);
-    }
-    mv_render_card_frame(mv, next_index, mv->cards[next_index].thumb_buffer != NULL);
+    mv_refresh_card_states(mv);
 }
 
 bool woodland_multitask_view_handle_key(struct woodland_server *server, xkb_keysym_t sym,
@@ -1872,7 +1258,7 @@ bool woodland_multitask_view_handle_key(struct woodland_server *server, xkb_keys
     case XKB_KEY_Delete:
     case XKB_KEY_BackSpace: {
         if (mv->selected_index >= 0 && mv->selected_index < mv->card_count) {
-            struct woodland_view *v = mv->cards[mv->selected_index].view;
+            struct woodland_view *v = mv_card_view(mv, mv->selected_index);
             if (v) {
                 woodland_trace_add("multitask", v->id, "close_view key=delete");
                 woodland_view_close(v);
@@ -1935,10 +1321,9 @@ void woodland_multitask_view_status(struct woodland_server *server, struct woodl
         woodland_json_obj_int(&obj, "dropped_cards", mv->dropped_cards);
         woodland_json_obj_int(&obj, "dropped_workspaces", mv->dropped_workspaces);
         woodland_json_obj_int(&obj, "selected_index", mv->selected_index);
-        if (mv->selected_index >= 0 && mv->selected_index < mv->card_count &&
-            mv->cards[mv->selected_index].view) {
-            woodland_json_obj_int(&obj, "selected_view",
-                                  (int64_t)mv->cards[mv->selected_index].view->id);
+        struct woodland_view *selected = mv_card_view(mv, mv->selected_index);
+        if (selected) {
+            woodland_json_obj_int(&obj, "selected_view", (int64_t)selected->id);
         } else {
             woodland_json_obj_str(&obj, "selected_view", NULL);
         }

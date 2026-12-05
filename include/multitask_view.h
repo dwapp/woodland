@@ -19,6 +19,7 @@ struct woodland_json;
 struct wlr_scene_tree;
 struct wlr_scene_rect;
 struct wlr_scene_buffer;
+struct woodland_view_card;
 
 #define WOODLAND_MULTITASK_MAX_WORKSPACES 12
 #define WOODLAND_MULTITASK_MAX_CARDS 64
@@ -28,20 +29,6 @@ struct multitask_workspace_item {
     struct wlr_box box; /* 相对 multitask_view->tree（输出左上角为原点）的逻辑矩形 */
     int window_count;
     struct wlr_scene_buffer *scene_buffer;
-};
-
-struct multitask_card_item {
-    struct woodland_multitask_view *mv;
-    struct woodland_view *view;
-    struct wlr_box box;       /* 卡片外框（相对 multitask_view->tree） */
-    struct wlr_box thumb_box; /* 缩略图区域（相对 card->tree） */
-    struct wlr_box close_box; /* 关闭按钮热区（相对 multitask_view->tree） */
-    struct wlr_scene_tree *tree;
-    struct wlr_scene_buffer *frame_buffer;
-    struct wlr_scene_buffer *thumb_buffer;
-    struct wlr_scene_buffer *icon_buffer;
-    struct wl_list surface_watches; /* struct mv_card_surface_watch.link */
-    bool dirty;
 };
 
 struct woodland_multitask_view {
@@ -63,7 +50,8 @@ struct woodland_multitask_view {
     int dropped_workspaces; /* 超过上限未展示的工作区数量 */
     int hovered_workspace;  /* -1 表示无 */
 
-    struct multitask_card_item cards[WOODLAND_MULTITASK_MAX_CARDS];
+    /* 卡片：布局/选中/拖拽索引在本文件，卡片自身的场景与缩略图在 view_card.c */
+    struct woodland_view_card *cards[WOODLAND_MULTITASK_MAX_CARDS];
     int card_count;
     int thumb_count;   /* 成功生成离屏实时缩略图的卡片数 */
     int dropped_cards; /* 超过上限未展示的窗口卡片数量 */

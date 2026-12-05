@@ -16,6 +16,8 @@
 - `src/shell/window_switcher.c`：Alt+Tab 快速切换器（候选列表、z 序遍历、面板渲染与状态机）。
 - `src/shell/show_desktop.c`：显示桌面（当前工作区普通窗口临时最小化、按记录还原、焦点交回）。
 - `src/shell/window_menu.c`：窗口标题栏右键上下文菜单。
+- `src/shell/multitask_view.c`：多任务总览的工作区栏、网格布局、选中/悬停/拖拽索引与开关/输入状态机。
+- `src/shell/view_card.c`：单窗口预览卡片（标题栏、图标、实时缩略图、关闭按钮、选中/悬停态）与 surface commit 标脏；不依赖多任务视图，后续 Alt+Tab、任务栏预览可复用。
 
 ## 2. 关键硬约束
 
@@ -29,6 +31,8 @@
    - 发射 `view_mapped`、`view_unmapped`、`view_changed` 信号时必须调用 `woodland_signal_emit()` 辅助函数，防止空指针崩溃。
 5. **显示桌面只借用最小化状态**：
    - 逐窗口归属记在 `view->show_desktop_hidden`，**不要**另开一套"不可见"标志去动 scene 节点，否则任务栏、切换器与 `self_check` 的不变量会分裂成两份真相。凡把窗口从最小化恢复的地方都必须经过 `woodland_view_set_minimized()`——那里负责在单独恢复时摘除归属标记并退出显示桌面模式。
+6. **预览卡片职责边界**：
+   - `multitask_view.c` 只负责工作区栏、网格布局与选中/悬停/拖拽索引；卡片的场景子树、cairo 绘制、缩略图采集和 surface 监听集中在 `view_card.c`。不要把 surface watcher 或卡片绘制再塞回多任务视图，否则 Alt+Tab / 任务栏预览无法复用。
 
 ## 3. 相关文档
 
