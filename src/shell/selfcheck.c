@@ -227,7 +227,7 @@ static void check_focused_view(struct woodland_server *server,
                  "%s not focusable (mapped=%d minimized=%d orid=%d same_ws=%d)",
                  id, focused->mapped, woodland_view_is_minimized(focused),
                  focused->override_redirect,
-                 focused->workspace == server->active_workspace);
+                 woodland_workspace_is_active(focused->workspace));
         return;
     }
     if (!woodland_view_surface(focused)) {
@@ -624,7 +624,7 @@ static void check_switcher(struct woodland_server *server,
                      i, (unsigned)views[i]->id, views[i]->mapped,
                      woodland_view_is_minimized(views[i]),
                      views[i]->override_redirect,
-                     views[i]->workspace == server->active_workspace);
+                     woodland_workspace_is_active(views[i]->workspace));
             return;
         }
     }
@@ -660,12 +660,12 @@ static void check_show_desktop(struct woodland_server *server,
         }
         flagged++;
         if (!view->mapped || !woodland_view_is_minimized(view) ||
-            view->workspace != server->active_workspace) {
+            !woodland_workspace_is_active(view->workspace)) {
             if (bad == 0) {
                 bad_id = view->id;
                 snprintf(what, sizeof(what), "mapped=%d min=%d same_ws=%d",
                          view->mapped, woodland_view_is_minimized(view),
-                         view->workspace == server->active_workspace);
+                         woodland_workspace_is_active(view->workspace));
             }
             bad++;
         }

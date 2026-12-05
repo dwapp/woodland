@@ -33,7 +33,7 @@ test_seat = executable('test_seat', 'test_seat.c',
   link_with: [cursor_lib, output_lib, shell_lib, seat_lib, session_lock_lib, ime_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, protocol_lib, util_lib])
 test('seat', test_seat, suite: ['unit', 'quick'])
 
-test_workspace = executable('test_workspace', 'test_workspace.c',
+test_workspace = executable('test_workspace', ['test_workspace.c', test_harness_src],
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,
   # workspace 切换会回调焦点回退（focus.c 在 shell_lib 里）

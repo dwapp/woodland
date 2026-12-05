@@ -15,6 +15,7 @@
 #include "session_lock.h"
 #include "view.h"
 #include "woodland.h"
+#include "workspace.h"
 
 #define WOODLAND_LAYER_SHELL_VERSION 4
 
@@ -128,7 +129,7 @@ void woodland_layer_update_top_layer_visibility(struct woodland_server *server)
         if (!view->mapped || woodland_view_is_minimized(view) || view->override_redirect) {
             continue;
         }
-        if (server->active_workspace && view->workspace != server->active_workspace) {
+        if (!woodland_workspace_is_active(view->workspace)) {
             continue;
         }
 

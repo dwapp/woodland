@@ -104,19 +104,34 @@ int main(void)
     struct wlr_output *out = test_server_init(&server, 800, 600);
     (void)out;
 
-    /* 模拟两个工作区 */
+    /* 模拟两个工作区：子菜单按 view->workspace->group 枚举，组要有输出才可见 */
+    struct woodland_workspace_group group = {0};
+    group.server = &server;
+    wl_list_init(&group.workspaces);
+    group.tree = wlr_scene_tree_create(&server.scene->tree);
+    struct woodland_output *test_output =
+        wl_container_of(server.outputs.next, test_output, link);
+    group.output = test_output;
+    group.wlr_output = test_output->wlr_output;
+    server.active_group = &group;
+
     struct woodland_workspace ws1 = {0};
     ws1.name = strdup("1");
     ws1.server = &server;
+    ws1.group = &group;
     ws1.tree = wlr_scene_tree_create(&server.scene->tree);
     wl_list_insert(server.workspaces.prev, &ws1.link);
+    wl_list_insert(group.workspaces.prev, &ws1.group_link);
 
     struct woodland_workspace ws2 = {0};
     ws2.name = strdup("2");
     ws2.server = &server;
+    ws2.group = &group;
     ws2.tree = wlr_scene_tree_create(&server.scene->tree);
     wl_list_insert(server.workspaces.prev, &ws2.link);
+    wl_list_insert(group.workspaces.prev, &ws2.group_link);
 
+    group.active = &ws1;
     server.active_workspace = &ws1;
 
     /* 初始化窗口菜单 */

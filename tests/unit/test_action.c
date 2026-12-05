@@ -37,7 +37,12 @@ int main(void)
     ws2.tree = wlr_scene_tree_create(&server.scene->tree);
     wl_list_insert(server.workspaces.prev, &ws2.link);
 
-    server.active_workspace = &ws1;
+    /* 工作区切换与窗口迁移都按组走，两个工作区要挂进同一个组 */
+    struct woodland_workspace_group wsg = {0};
+    test_workspace_group_init(&server, &wsg);
+    test_workspace_attach(&wsg, &ws1);
+    test_workspace_attach(&wsg, &ws2);
+    assert(server.active_workspace == &ws1);
 
     struct wlr_xdg_surface fake_base = {0};
     fake_base.geometry = (struct wlr_box){.x = 0, .y = 0, .width = 400, .height = 300};

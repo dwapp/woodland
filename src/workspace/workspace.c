@@ -9,16 +9,388 @@
 #include <wlr/util/log.h>
 
 #include "focus.h"
-#include "trace.h"
 #include "layer.h"
+#include "output.h"
+#include "trace.h"
 #include "view.h"
-#include "workspace.h"
 #include "woodland.h"
+#include "woodland_config.h"
+#include "workspace.h"
 
-#define WOODLAND_WORKSPACE_COUNT 10
 #define EXT_WORKSPACE_VERSION 1
 
-static void handle_ext_workspace_commit(struct wl_listener *listener, void *data) {
+/* ==================== 组与工作区的创建/销毁 ==================== */
+
+static void ensure_workspace_root(struct woodland_server *server)
+{
+    if (server->workspace_root || !server->scene) {
+        return;
+    }
+    server->workspace_root = wlr_scene_tree_create(&server->scene->tree);
+}
+
+static size_t configured_workspace_count(const struct woodland_server *server)
+{
+    if (!server || !server->config) {
+        return WOODLAND_WORKSPACE_COUNT_DEFAULT;
+    }
+    /*
+     * 与配置加载同一套上下限：1..WOODLAND_WORKSPACE_COUNT_MAX。配置层已经夹过
+     * 一次，这里再夹是因为 config 也可能被代码直接赋值（单测、将来的 IPC）。
+     */
+    uint32_t count = server->config->general.workspace_count;
+    if (count < 1) {
+        return 1;
+    }
+    if (count > WOODLAND_WORKSPACE_COUNT_MAX) {
+        return WOODLAND_WORKSPACE_COUNT_MAX;
+    }
+    return (size_t)count;
+}
+
+static struct woodland_workspace *workspace_create(
+        struct woodland_workspace_group *group, size_t index)
+{
+    struct woodland_server *server = group->server;
+    struct woodland_workspace *ws = calloc(1, sizeof(*ws));
+    if (!ws) {
+        return NULL;
+    }
+    ws->server = server;
+    ws->group = group;
+
+    char name[16];
+    snprintf(name, sizeof(name), "%zu", index + 1);
+    ws->name = strdup(name);
+    if (!ws->name) {
+        free(ws);
+        return NULL;
+    }
+
+    snprintf(ws->id, sizeof(ws->id), "ws-%u-%u", group->serial,
+             ++group->next_workspace_serial);
+
+    ws->tree = wlr_scene_tree_create(group->tree);
+    if (!ws->tree) {
+        free(ws->name);
+        free(ws);
+        return NULL;
+    }
+    /* 仅组内第一个工作区初始可见；组未绑定输出时父树本身是禁用的。 */
+    wlr_scene_node_set_enabled(&ws->tree->node, index == 0);
+
+    if (server->ext_workspace_manager) {
+        ws->ext_workspace = wlr_ext_workspace_handle_v1_create(
+            server->ext_workspace_manager, ws->id,
+            EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ACTIVATE);
+        if (!ws->ext_workspace) {
+            wlr_log(WLR_ERROR, "failed to create ext-workspace handle for %s", ws->id);
+            wlr_scene_node_destroy(&ws->tree->node);
+            free(ws->name);
+            free(ws);
+            return NULL;
+        }
+        ws->ext_workspace->data = ws;
+        if (group->ext_group) {
+            wlr_ext_workspace_handle_v1_set_group(ws->ext_workspace, group->ext_group);
+        }
+        wlr_ext_workspace_handle_v1_set_name(ws->ext_workspace, ws->name);
+        wlr_ext_workspace_handle_v1_set_active(ws->ext_workspace, index == 0);
+    }
+
+    wl_list_insert(group->workspaces.prev, &ws->group_link);
+    wl_list_insert(server->workspaces.prev, &ws->link);
+    if (index == 0) {
+        group->active = ws;
+    }
+    return ws;
+}
+
+static struct woodland_workspace_group *workspace_group_create(
+        struct woodland_server *server)
+{
+    struct woodland_workspace_group *group = calloc(1, sizeof(*group));
+    if (!group) {
+        return NULL;
+    }
+    group->server = server;
+    group->serial = ++server->workspace_group_serial;
+    wl_list_init(&group->workspaces);
+
+    ensure_workspace_root(server);
+    if (!server->workspace_root) {
+        free(group);
+        return NULL;
+    }
+    group->tree = wlr_scene_tree_create(server->workspace_root);
+    if (!group->tree) {
+        free(group);
+        return NULL;
+    }
+    wlr_scene_node_set_enabled(&group->tree->node, false);
+
+    if (server->ext_workspace_manager) {
+        group->ext_group = wlr_ext_workspace_group_handle_v1_create(
+            server->ext_workspace_manager, 0);
+        if (!group->ext_group) {
+            wlr_log(WLR_ERROR, "failed to create ext-workspace group");
+            wlr_scene_node_destroy(&group->tree->node);
+            free(group);
+            return NULL;
+        }
+    }
+
+    size_t count = configured_workspace_count(server);
+    for (size_t i = 0; i < count; i++) {
+        if (!workspace_create(group, i)) {
+            /* workspace_create 已经清掉自己创建到一半的资源；这里回收组。 */
+            struct woodland_workspace *ws, *tmp;
+            wl_list_for_each_safe(ws, tmp, &group->workspaces, group_link) {
+                wl_list_remove(&ws->group_link);
+                wl_list_remove(&ws->link);
+                if (ws->ext_workspace) {
+                    wlr_ext_workspace_handle_v1_destroy(ws->ext_workspace);
+                }
+                wlr_scene_node_destroy(&ws->tree->node);
+                free(ws->name);
+                free(ws);
+            }
+            if (group->ext_group) {
+                wlr_ext_workspace_group_handle_v1_destroy(group->ext_group);
+            }
+            wlr_scene_node_destroy(&group->tree->node);
+            free(group);
+            return NULL;
+        }
+    }
+
+    wl_list_insert(server->workspace_groups.prev, &group->link);
+    return group;
+}
+
+static void workspace_group_destroy(struct woodland_workspace_group *group)
+{
+    if (!group) {
+        return;
+    }
+    struct woodland_workspace *ws, *tmp;
+    wl_list_for_each_safe(ws, tmp, &group->workspaces, group_link) {
+        wl_list_remove(&ws->group_link);
+        wl_list_remove(&ws->link);
+        if (ws->ext_workspace) {
+            wlr_ext_workspace_handle_v1_destroy(ws->ext_workspace);
+        }
+        if (ws->tree) {
+            wlr_scene_node_destroy(&ws->tree->node);
+        }
+        free(ws->name);
+        free(ws);
+    }
+    if (group->tree) {
+        wlr_scene_node_destroy(&group->tree->node);
+    }
+    if (group->ext_group) {
+        wlr_ext_workspace_group_handle_v1_destroy(group->ext_group);
+    }
+    wl_list_remove(&group->link);
+    free(group->output_name);
+    free(group);
+}
+
+/* ==================== 输出绑定 ==================== */
+
+static bool output_is_live(struct woodland_server *server,
+                           struct woodland_output *output)
+{
+    if (!server || !output || !server->outputs.next) {
+        return false;
+    }
+    struct woodland_output *it;
+    wl_list_for_each(it, &server->outputs, link) {
+        if (it == output) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void workspace_group_bind(struct woodland_workspace_group *group,
+                                 struct woodland_output *output)
+{
+    if (!group || !output || !output->wlr_output) {
+        return;
+    }
+    if (group->output == output) {
+        return;
+    }
+    if (group->output) {
+        /* 重新绑定前先解除旧输出关系。 */
+        if (group->ext_group && group->wlr_output) {
+            wlr_ext_workspace_group_handle_v1_output_leave(group->ext_group,
+                                                           group->wlr_output);
+        }
+    }
+    group->output = output;
+    group->wlr_output = output->wlr_output;
+    free(group->output_name);
+    group->output_name = strdup(output->wlr_output->name);
+    if (group->ext_group) {
+        wlr_ext_workspace_group_handle_v1_output_enter(group->ext_group,
+                                                       output->wlr_output);
+    }
+    if (group->tree) {
+        wlr_scene_node_set_enabled(&group->tree->node, true);
+    }
+    wlr_log(WLR_INFO, "workspace group %u bound to output %s", group->serial,
+            output->wlr_output->name);
+}
+
+static void workspace_group_unbind(struct woodland_workspace_group *group)
+{
+    if (!group || !group->output) {
+        return;
+    }
+    if (group->ext_group && group->wlr_output) {
+        wlr_ext_workspace_group_handle_v1_output_leave(group->ext_group,
+                                                       group->wlr_output);
+    }
+    if (group->tree) {
+        wlr_scene_node_set_enabled(&group->tree->node, false);
+    }
+    wlr_log(WLR_INFO, "workspace group %u detached from output %s", group->serial,
+            group->output_name ? group->output_name : "-");
+    group->output = NULL;
+    group->wlr_output = NULL;
+}
+
+struct woodland_workspace_group *woodland_workspace_group_for_output(
+        struct woodland_server *server, struct woodland_output *output)
+{
+    if (!server || !output || !server->workspace_groups.next) {
+        return NULL;
+    }
+    struct woodland_workspace_group *group;
+    wl_list_for_each(group, &server->workspace_groups, link) {
+        if (group->output == output) {
+            return group;
+        }
+    }
+    return NULL;
+}
+
+struct woodland_workspace_group *woodland_workspace_active_group(
+        struct woodland_server *server)
+{
+    return server ? server->active_group : NULL;
+}
+
+struct woodland_workspace *woodland_workspace_active_for_output(
+        struct woodland_server *server, struct woodland_output *output)
+{
+    struct woodland_workspace_group *group =
+        woodland_workspace_group_for_output(server, output);
+    if (group && group->active) {
+        return group->active;
+    }
+    return server ? server->active_workspace : NULL;
+}
+
+bool woodland_workspace_is_active(const struct woodland_workspace *workspace)
+{
+    if (!workspace) {
+        return false;
+    }
+    struct woodland_workspace_group *group = workspace->group;
+    if (!group) {
+        /*
+         * 没有组归属：只可能是单测里手工构造的对象，或组销毁过程中的过渡态。
+         * 退回旧的“全局活动工作区”判定，避免这类对象在所有可见性判断里
+         * 一律被当成不可见（焦点、layer 遮挡、SSD 命中测试共用这条判定）。
+         */
+        return workspace->server && workspace->server->active_workspace == workspace;
+    }
+    /* 组已脱离输出（显示器被拔掉）时它上面的一切都不可见，也不能接焦点。 */
+    return group->active == workspace && group->output != NULL;
+}
+
+void woodland_workspace_sync_outputs(struct woodland_server *server)
+{
+    if (!server || !server->workspace_groups.next) {
+        return;
+    }
+
+    struct woodland_workspace_group *group, *tmp;
+    wl_list_for_each_safe(group, tmp, &server->workspace_groups, link) {
+        if (group->output && !output_is_live(server, group->output)) {
+            workspace_group_unbind(group);
+        }
+    }
+
+    if (server->outputs.next) {
+        struct woodland_output *output;
+        wl_list_for_each(output, &server->outputs, link) {
+            if (!output->wlr_output) {
+                continue;
+            }
+            if (woodland_workspace_group_for_output(server, output)) {
+                continue;
+            }
+            struct woodland_workspace_group *free_group = NULL;
+            wl_list_for_each(group, &server->workspace_groups, link) {
+                if (!group->output) {
+                    free_group = group;
+                    break;
+                }
+            }
+            if (!free_group) {
+                free_group = workspace_group_create(server);
+            }
+            if (free_group) {
+                workspace_group_bind(free_group, output);
+            }
+        }
+    }
+
+    if (!server->active_group) {
+        struct woodland_workspace_group *first = NULL;
+        server->active_group = wl_container_of(server->workspace_groups.next,
+                                               first, link);
+    }
+    if (server->active_group && !server->active_group->output) {
+        struct woodland_workspace_group *bound = NULL;
+        wl_list_for_each(group, &server->workspace_groups, link) {
+            if (group->output) {
+                bound = group;
+                break;
+            }
+        }
+        if (bound) {
+            server->active_group = bound;
+        }
+    }
+    server->active_workspace = server->active_group ? server->active_group->active : NULL;
+}
+
+/* ==================== 初始化/释放 ==================== */
+
+static void handle_output_added(struct wl_listener *listener, void *data)
+{
+    struct woodland_server *server =
+        wl_container_of(listener, server, workspace_output_added);
+    woodland_workspace_sync_outputs(server);
+    (void)data;
+}
+
+static void handle_output_removed(struct wl_listener *listener, void *data)
+{
+    struct woodland_server *server =
+        wl_container_of(listener, server, workspace_output_removed);
+    woodland_workspace_sync_outputs(server);
+    (void)data;
+}
+
+static void handle_ext_workspace_commit(struct wl_listener *listener, void *data)
+{
     struct woodland_server *server =
         wl_container_of(listener, server, ext_workspace_commit);
     struct wlr_ext_workspace_v1_commit_event *event = data;
@@ -34,11 +406,24 @@ static void handle_ext_workspace_commit(struct wl_listener *listener, void *data
     }
 }
 
-bool woodland_workspace_init(struct woodland_server *server) {
+bool woodland_workspace_init(struct woodland_server *server)
+{
+    if (!server) {
+        return false;
+    }
+    wl_list_init(&server->workspace_groups);
     wl_list_init(&server->workspaces);
-    /* 信号在 workspace 这一层建；若 shell 层（如 window_switcher）已先初始化并挂了监听，保留链表 */
+    server->workspace_group_serial = 0;
+
+    /* 信号可能已由 output_init / server init 初始化；单测里也可能没初始化。 */
     if (!server->workspace_changed.listener_list.next) {
         wl_signal_init(&server->workspace_changed);
+    }
+    if (!server->output_added.listener_list.next) {
+        wl_signal_init(&server->output_added);
+    }
+    if (!server->output_removed.listener_list.next) {
+        wl_signal_init(&server->output_removed);
     }
 
     server->ext_workspace_manager =
@@ -48,69 +433,89 @@ bool woodland_workspace_init(struct woodland_server *server) {
         return false;
     }
 
-    server->ext_workspace_group = wlr_ext_workspace_group_handle_v1_create(
-        server->ext_workspace_manager, 0);
-
-    for (int i = 1; i <= WOODLAND_WORKSPACE_COUNT; i++) {
-        struct woodland_workspace *ws = calloc(1, sizeof(*ws));
-        if (!ws) {
-            woodland_workspace_finish(server);
-            return false;
-        }
-        ws->server = server;
-        char name[8];
-        snprintf(name, sizeof(name), "%d", i);
-        ws->name = strdup(name);
-        if (!ws->name) {
-            free(ws);
-            woodland_workspace_finish(server);
-            return false;
-        }
-        ws->tree = wlr_scene_tree_create(&server->scene->tree);
-        if (!ws->tree) {
-            free(ws->name);
-            free(ws);
-            woodland_workspace_finish(server);
-            return false;
-        }
-        /* 仅第一个工作区初始可见 */
-        wlr_scene_node_set_enabled(&ws->tree->node, i == 1);
-
-        ws->ext_workspace = wlr_ext_workspace_handle_v1_create(
-            server->ext_workspace_manager, NULL,
-            EXT_WORKSPACE_HANDLE_V1_WORKSPACE_CAPABILITIES_ACTIVATE);
-        if (!ws->ext_workspace) {
-            wlr_log(WLR_ERROR, "failed to create ext-workspace handle");
-            free(ws->name);
-            free(ws);
-            woodland_workspace_finish(server);
-            return false;
-        }
-        ws->ext_workspace->data = ws;
-        wlr_ext_workspace_handle_v1_set_group(ws->ext_workspace,
-            server->ext_workspace_group);
-        wlr_ext_workspace_handle_v1_set_name(ws->ext_workspace, name);
-        wlr_ext_workspace_handle_v1_set_active(ws->ext_workspace, i == 1);
-
-        /* 追加到链表末尾（wl_list_insert 是头部插入，故用 prev 实现 append） */
-        wl_list_insert(server->workspaces.prev, &ws->link);
+    struct woodland_workspace_group *group = workspace_group_create(server);
+    if (!group) {
+        woodland_workspace_finish(server);
+        return false;
     }
+    server->active_group = group;
+    server->active_workspace = group->active;
 
-    struct woodland_workspace *first;
-    first = wl_container_of(server->workspaces.next, first, link);
-    server->active_workspace = first;
-
-    woodland_listener_connect(&server->ext_workspace_commit, &server->ext_workspace_manager->events.commit,
+    woodland_listener_connect(&server->ext_workspace_commit,
+                          &server->ext_workspace_manager->events.commit,
                           handle_ext_workspace_commit, "workspace.commit");
+    woodland_listener_connect(&server->workspace_output_added,
+                          &server->output_added, handle_output_added,
+                          "workspace.output_added");
+    woodland_listener_connect(&server->workspace_output_removed,
+                          &server->output_removed, handle_output_removed,
+                          "workspace.output_removed");
 
+    woodland_workspace_sync_outputs(server);
     return true;
 }
 
-struct woodland_workspace *woodland_workspace_by_name(
-        struct woodland_server *server, const char *name) {
+void woodland_workspace_finish(struct woodland_server *server)
+{
+    if (!server) {
+        return;
+    }
+    if (server->ext_workspace_manager &&
+        server->ext_workspace_commit.link.next && server->ext_workspace_commit.link.prev) {
+        wl_list_remove(&server->ext_workspace_commit.link);
+    }
+    if (server->workspace_output_added.link.next &&
+        server->workspace_output_added.link.prev) {
+        wl_list_remove(&server->workspace_output_added.link);
+    }
+    if (server->workspace_output_removed.link.next &&
+        server->workspace_output_removed.link.prev) {
+        wl_list_remove(&server->workspace_output_removed.link);
+    }
+
+    struct woodland_workspace_group *group, *tmp;
+    wl_list_for_each_safe(group, tmp, &server->workspace_groups, link) {
+        workspace_group_destroy(group);
+    }
+    server->active_group = NULL;
+    server->active_workspace = NULL;
+    /* manager 随 display 销毁，不单独 destroy */
+    server->ext_workspace_manager = NULL;
+}
+
+/* ==================== 查询与切换 ==================== */
+
+struct woodland_workspace *woodland_workspace_by_name_in_group(
+        struct woodland_workspace_group *group, const char *name)
+{
+    if (!group || !name) {
+        return NULL;
+    }
     struct woodland_workspace *ws;
-    wl_list_for_each(ws, &server->workspaces, link) {
-        if (strcmp(ws->name, name) == 0) {
+    wl_list_for_each(ws, &group->workspaces, group_link) {
+        if (ws->name && strcmp(ws->name, name) == 0) {
+            return ws;
+        }
+    }
+    return NULL;
+}
+
+struct woodland_workspace *woodland_workspace_by_name(
+        struct woodland_server *server, const char *name)
+{
+    if (!server || !name) {
+        return NULL;
+    }
+    struct woodland_workspace *ws =
+        woodland_workspace_by_name_in_group(server->active_group, name);
+    if (ws) {
+        return ws;
+    }
+    /* 兼容旧的“全局查找”：多输出同名时优先活动组，其次按组顺序取第一个。 */
+    struct woodland_workspace_group *group;
+    wl_list_for_each(group, &server->workspace_groups, link) {
+        ws = woodland_workspace_by_name_in_group(group, name);
+        if (ws) {
             return ws;
         }
     }
@@ -119,80 +524,78 @@ struct woodland_workspace *woodland_workspace_by_name(
 
 void woodland_workspace_switch_focus(struct woodland_server *server,
                                      struct woodland_workspace *target,
-                                     bool restore_focus) {
-    if (target == NULL || target == server->active_workspace) {
+                                     bool restore_focus)
+{
+    if (!server || !target || !target->group) {
+        return;
+    }
+    struct woodland_workspace_group *group = target->group;
+    bool group_changed = server->active_group != group;
+    if (!group_changed && target == group->active) {
         return;
     }
 
-    /* 先清旧焦点，再切 active_workspace。
-     *
-     * 顺序反过来会漏掉清外观：切换之后旧焦点视图已经不在新工作区，
-     * focusable 为假，而 headless 下没有键盘设备可以反查，焦点就"找不到
-     * 是谁"了——它的 activated / SSD / foreign-toplevel 会一直亮着，
-     * 等调用方设上新焦点，就有两个窗口同时处于激活态。 */
+    /* 先清旧焦点，再切 active_workspace；顺序反了会漏清外观（旧视图已不可聚焦）。 */
     if (!restore_focus && server->seat && server->focused_layer == NULL) {
-        /* 调用方马上要设焦点：先清掉旧工作区的键盘焦点，避免按键
-         * 继续发给已隐藏的窗口。 */
         woodland_focus_none(server);
     }
 
-    struct woodland_workspace *from = server->active_workspace;
-    wlr_scene_node_set_enabled(&server->active_workspace->tree->node, false);
-    if (server->active_workspace->ext_workspace) {
-        wlr_ext_workspace_handle_v1_set_active(
-            server->active_workspace->ext_workspace, false);
+    struct woodland_workspace *from = group->active;
+    if (from && from != target) {
+        wlr_scene_node_set_enabled(&from->tree->node, false);
+        if (from->ext_workspace) {
+            wlr_ext_workspace_handle_v1_set_active(from->ext_workspace, false);
+        }
     }
-    wlr_scene_node_set_enabled(&target->tree->node, true);
-    if (target->ext_workspace) {
-        wlr_ext_workspace_handle_v1_set_active(target->ext_workspace, true);
+    if (from != target) {
+        wlr_scene_node_set_enabled(&target->tree->node, true);
+        if (target->ext_workspace) {
+            wlr_ext_workspace_handle_v1_set_active(target->ext_workspace, true);
+        }
+        group->previous = from;
+        group->active = target;
     }
+
+    server->active_group = group;
     server->active_workspace = target;
-    woodland_trace_add("workspace", 0, "%s -> %s restore=%d",
-                       from ? from->name : "-", target->name,
-                       restore_focus ? 1 : 0);
+    woodland_trace_add("workspace", 0, "%s -> %s restore=%d", from ? from->name : "-",
+                       target->name, restore_focus ? 1 : 0);
 
     /* 切工作区后，确保仅当前工作区可见的全屏窗口隐藏 TOP layer（对齐 labwc） */
     woodland_layer_update_top_layer_visibility(server);
 
     if (restore_focus) {
-        /* 焦点回退会挑新工作区 z 序最上的窗口；若焦点在常驻的 layer
-         * surface 上则保持不动（见 woodland_focus_fallback）。 */
         woodland_focus_fallback(server);
     }
 
-    /*
-     * 每个 workspace 可以有各自的壁纸（壁纸协议按 workspaceIndex 存），
-     * 而壁纸 surface 是"一源一个、全堆在同一位置"的，所以切工作区必须
-     * 让协议层重挑可见的那张——漏掉这一步，切工作区时桌面纹丝不动，
-     * 后台那些视频壁纸还会继续解码。
-     *
-     * 用信号而不是直接调协议层：workspace 不该反向依赖协议（同
-     * server->output_removed 的理由），单元测试里也只链接 workspace 库。
-     */
     woodland_signal_emit(&server->workspace_changed, target);
 }
 
 void woodland_workspace_switch(struct woodland_server *server,
-                               struct woodland_workspace *target) {
+                               struct woodland_workspace *target)
+{
     woodland_workspace_switch_focus(server, target, true);
 }
 
 struct woodland_workspace *woodland_workspace_adjacent(struct woodland_server *server,
-                                                       bool next) {
-    if (!server || !server->active_workspace || wl_list_empty(&server->workspaces)) {
+                                                       bool next)
+{
+    if (!server || !server->active_group || !server->active_group->active) {
         return NULL;
     }
-    struct wl_list *link = next ? server->active_workspace->link.next
-                                : server->active_workspace->link.prev;
-    if (link == &server->workspaces) {
+    struct woodland_workspace_group *group = server->active_group;
+    struct wl_list *link = next ? group->active->group_link.next
+                                : group->active->group_link.prev;
+    if (link == &group->workspaces) {
         return NULL;
     }
     struct woodland_workspace *ws = NULL;
-    return wl_container_of(link, ws, link);
+    return wl_container_of(link, ws, group_link);
 }
 
 void woodland_workspace_move_view(struct woodland_view *view,
-                                  struct woodland_workspace *target) {
+                                  struct woodland_workspace *target)
+{
     if (!view || !target || view->workspace == target) {
         return;
     }
@@ -200,27 +603,4 @@ void woodland_workspace_move_view(struct woodland_view *view,
     if (view->scene_tree && target->tree) {
         wlr_scene_node_reparent(&view->scene_tree->node, target->tree);
     }
-}
-
-void woodland_workspace_finish(struct woodland_server *server) {
-    if (server->ext_workspace_manager) {
-        wl_list_remove(&server->ext_workspace_commit.link);
-    }
-    struct woodland_workspace *ws, *tmp;
-    wl_list_for_each_safe(ws, tmp, &server->workspaces, link) {
-        wl_list_remove(&ws->link);
-        if (ws->ext_workspace) {
-            wlr_ext_workspace_handle_v1_destroy(ws->ext_workspace);
-        }
-        wlr_scene_node_destroy(&ws->tree->node);
-        free(ws->name);
-        free(ws);
-    }
-    if (server->ext_workspace_group) {
-        wlr_ext_workspace_group_handle_v1_destroy(server->ext_workspace_group);
-        server->ext_workspace_group = NULL;
-    }
-    /* manager 随 display 销毁，不单独 destroy */
-    server->ext_workspace_manager = NULL;
-    server->active_workspace = NULL;
 }

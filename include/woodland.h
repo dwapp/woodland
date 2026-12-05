@@ -37,6 +37,8 @@ struct wlr_compositor;
 struct wlr_keyboard;
 /* wlr_session 只在 server 里存指针，模块要用它的字段时再各自 include */
 struct wlr_session;
+struct woodland_workspace;
+struct woodland_workspace_group;
 /* 上游协议（src/protocol）：整体不透明，外部只经 protocol.h 的接口访问 */
 struct woodland_proto;
 struct woodland_config;
@@ -187,6 +189,8 @@ struct woodland_server {
      * --off 禁用的输出早已不在布局里），靠 layout change 驱动的广播补不上。
      */
     struct wl_signal output_removed;
+    /* 输出完成接入后的通知（参数是 struct woodland_output*），供 workspace 绑组。 */
+    struct wl_signal output_added;
     /*
      * 当前工作区切换完成后的通知（参数是被切到的 struct woodland_workspace）。
      *
@@ -349,11 +353,16 @@ struct woodland_server {
     struct wl_listener new_toplevel_decoration;
 
     /* 工作区 */
-    struct wl_list workspaces; // struct woodland_workspace.link
+    struct wlr_scene_tree *workspace_root; // 所有工作区组的父节点，z 序在 bottom 与 top 之间
+    struct wl_list workspace_groups;      // struct woodland_workspace_group.link
+    struct woodland_workspace_group *active_group; // 当前键盘焦点所在输出的工作区组
+    struct wl_list workspaces;            // 所有组工作区的扁平索引（兼容旧迭代）
     struct woodland_workspace *active_workspace;
+    uint32_t workspace_group_serial;
     struct wlr_ext_workspace_manager_v1 *ext_workspace_manager;
-    struct wlr_ext_workspace_group_handle_v1 *ext_workspace_group;
     struct wl_listener ext_workspace_commit;
+    struct wl_listener workspace_output_added;
+    struct wl_listener workspace_output_removed;
     struct wlr_foreign_toplevel_manager_v1 *foreign_toplevel_manager;
 
     /* layer-shell */

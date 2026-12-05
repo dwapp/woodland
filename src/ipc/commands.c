@@ -91,7 +91,7 @@ static const struct ipc_field_doc get_tree_fields[] = {
     {"outputs", "obj[]",
      "name, enabled, box[x,y,w,h], workarea, width, "
      "height, scale (per-mille), tearing_allowed"},
-    {"workspace", "obj", "current: str, all: str[]"},
+    {"workspace", "obj", "current: str, current_id: str, all: str[], all_ids: str[]"},
     {"compositor_action", "obj",
      "treeland-compositor-action: available (bool), trigger_count (int), "
      "last_action (int, 0 before any trigger), "
@@ -161,7 +161,7 @@ static const struct ipc_field_doc get_tree_fields[] = {
      "hidden_count (int: windows this feature hid), "
      "restore_focus (int: view id that had focus before hiding, 0 = none)"},
     {"views", "obj[]",
-     "per view: id, kind, z, title, app_id, tag, workspace, "
+     "per view: id, kind, z, title, app_id, tag, workspace, workspace_id, "
      "output, lifecycle, mapped, placed, mode, minimized, maximized, "
      "fullscreen, override_redirect, csd, focused, "
      "activated, focusable, restorable, scene_visible, tearing, parent, "
@@ -471,15 +471,31 @@ static void append_workspace(struct woodland_server *server, struct woodland_jso
     woodland_json_obj_open(&obj, out);
     woodland_json_obj_str(&obj, "current",
                           server->active_workspace ? server->active_workspace->name : NULL);
+    woodland_json_obj_str(&obj, "current_id",
+                          server->active_workspace ? server->active_workspace->id : NULL);
+
     woodland_json_obj_key(&obj, "all");
     struct woodland_json_arr arr;
     woodland_json_arr_open(&arr, out);
-
     struct woodland_workspace *ws;
-    wl_list_for_each(ws, &server->workspaces, link)
-    {
-        woodland_json_arr_sep(&arr);
-        woodland_json_string(out, ws->name);
+    struct woodland_workspace_group *group = server->active_group;
+    if (group) {
+        wl_list_for_each(ws, &group->workspaces, group_link)
+        {
+            woodland_json_arr_sep(&arr);
+            woodland_json_string(out, ws->name);
+        }
+    }
+    woodland_json_arr_close(&arr);
+
+    woodland_json_obj_key(&obj, "all_ids");
+    woodland_json_arr_open(&arr, out);
+    if (group) {
+        wl_list_for_each(ws, &group->workspaces, group_link)
+        {
+            woodland_json_arr_sep(&arr);
+            woodland_json_string(out, ws->id);
+        }
     }
     woodland_json_arr_close(&arr);
     woodland_json_obj_close(&obj);
@@ -498,6 +514,8 @@ static void append_view_details(struct woodland_server *server, struct woodland_
     /* xdg-toplevel-tag：协议层只记录不使用，靠这里才看得见 */
     woodland_json_obj_str(&obj, "tag", view->tag);
     woodland_json_obj_str(&obj, "workspace", view->workspace ? view->workspace->name : NULL);
+    woodland_json_obj_str(&obj, "workspace_id",
+                          view->workspace ? view->workspace->id : NULL);
 
     const char *output = view_output_name(view);
     woodland_json_obj_str(&obj, "output", output);

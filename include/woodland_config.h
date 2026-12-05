@@ -14,6 +14,16 @@
 struct woodland_server;
 struct woodland_json;
 
+/*
+ * general.workspace_count 的取值范围。
+ *
+ * 上限不是随手定的：treeland-compositor-action 的工作区动作把“切到第 N 个
+ * 工作区”编码成 1..12，超过 12 就没有协议动作能到达那个工作区；下限是 1，
+ * 一个工作区都没有的会话没有意义。workspace.c 建组时按同一个范围夹取。
+ */
+#define WOODLAND_WORKSPACE_COUNT_DEFAULT 10
+#define WOODLAND_WORKSPACE_COUNT_MAX 12
+
 struct woodland_config_general {
     enum woodland_placement_policy placement_policy;
     bool placement_specified;

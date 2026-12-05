@@ -37,6 +37,8 @@
 #include "woodland_config.h"
 #include "workspace.h"
 
+#include "harness.h"
+
 struct test_xdg_view {
     struct woodland_view view;
     struct wlr_xdg_toplevel toplevel;
@@ -198,7 +200,13 @@ int main(void)
     wlr_scene_node_set_enabled(&ws2.tree->node, false);
     wl_list_insert(&server.workspaces, &ws1.link);
     wl_list_insert(server.workspaces.prev, &ws2.link);
-    server.active_workspace = &ws1;
+
+    /* 可见性与切换按组判定：两个工作区挂进同一个组 */
+    struct woodland_workspace_group wsg = {0};
+    test_workspace_group_init(&server, &wsg);
+    test_workspace_attach(&wsg, &ws1);
+    test_workspace_attach(&wsg, &ws2);
+    assert(server.active_workspace == &ws1);
 
     /* 两个输出一起建好排好布局，再设工作区 usable_area（new_output 会重排清空手动值） */
     struct wlr_output *out1 = wlr_headless_add_output(server.backend, 1920, 1080);

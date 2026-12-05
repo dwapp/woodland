@@ -63,6 +63,7 @@ static enum woodland_action_result action_move_to_output(struct woodland_view *v
     if (!target || !target->wlr_output) {
         return WOODLAND_ACTION_REJECTED;
     }
+    struct woodland_server *server = view->server;
     struct wlr_box workarea = {0};
     woodland_output_workarea(target, &workarea);
     if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
@@ -89,6 +90,12 @@ static enum woodland_action_result action_move_to_output(struct woodland_view *v
         woodland_view_sync_visuals(view);
     }
     woodland_view_update_outputs(view);
+    /* 跨输出移动时，工作区归属也要跟着目标输出走，否则视图会留在原输出的组里。 */
+    struct woodland_workspace *target_ws =
+        woodland_workspace_active_for_output(server, target);
+    if (target_ws) {
+        woodland_workspace_move_view(view, target_ws);
+    }
     woodland_focus_view(view, true);
     return WOODLAND_ACTION_OK;
 }

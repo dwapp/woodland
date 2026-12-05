@@ -10,6 +10,7 @@
 #include "layer.h"
 #include "output.h"
 #include "woodland.h"
+#include "workspace.h"
 
 int main(void) {
     struct woodland_server server = {0};
@@ -77,6 +78,14 @@ int main(void) {
     /* 初始化 views 链表 */
     wl_list_init(&server.views);
 
+    /*
+     * TOP layer 的可见性按“窗口是否在活动工作区”判定。这里不建完整的工作区组，
+     * 只给 server 一个活动工作区：没有组归属的对象按全局活动工作区判定
+     * （见 woodland_workspace_is_active）。
+     */
+    struct woodland_workspace ws = { .server = &server, .name = "1" };
+    server.active_workspace = &ws;
+
     /* 创建测试 view 并加入 views 链表 */
     struct wlr_xdg_surface fs_base = {0};
     fs_base.geometry = (struct wlr_box){.width = 800, .height = 600};
@@ -85,6 +94,7 @@ int main(void) {
     fs_view.server = &server;
     fs_view.xdg_toplevel = &fs_toplevel;
     fs_view.mapped = true;
+    fs_view.workspace = &ws;
     fs_view.presentation.mode = WOODLAND_VIEW_MODE_FULLSCREEN;
     fs_view.scene_tree = wlr_scene_tree_create(&server.scene->tree);
     wl_list_insert(&server.views, &fs_view.link);
@@ -107,6 +117,7 @@ int main(void) {
     top_view.server = &server;
     top_view.xdg_toplevel = &top_toplevel;
     top_view.mapped = true;
+    top_view.workspace = &ws;
     top_view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
     top_view.scene_tree = wlr_scene_tree_create(&server.scene->tree);
     /* 插入到表头（即 Z 序在全屏窗口上方） */

@@ -64,7 +64,7 @@ void woodland_config_default_init(struct woodland_config *config)
     /* [general] */
     config->general.placement_policy = WOODLAND_PLACE_CASCADE;
     config->general.placement_specified = false;
-    config->general.workspace_count = 10;
+    config->general.workspace_count = WOODLAND_WORKSPACE_COUNT_DEFAULT;
     config->general.focus_follows_mouse = false;
     config->general.snap_distance = WOODLAND_SNAP_DISTANCE;
     config->general.snap_preview = true;
@@ -258,7 +258,7 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
             }
         }
         int64_t ws = toml_get_int(gen, "workspace_count", cfg->general.workspace_count);
-        if (ws >= 1 && ws <= 12) {
+        if (ws >= 1 && ws <= WOODLAND_WORKSPACE_COUNT_MAX) {
             cfg->general.workspace_count = (uint32_t)ws;
         }
         const char *focus_str = toml_get_string(gen, "focus_policy", NULL);

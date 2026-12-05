@@ -6,7 +6,7 @@
 
 ## 1. 背景与目标
 
-woodland 当前（M3 后）的 scene 树结构为：`根 → 10 个工作区树 → xdg 视图`。所有客户端都走 xdg-toplevel，无法承载面板（waybar）、壁纸（swaybg）、通知、启动器（wofi）等**与输出绑定、跨工作区常驻、分层停靠**的客户端。
+woodland 当前（M3 后）的 scene 树结构为：`根 → 工作区树 → xdg 视图`（每输出一个工作区组后变成 `根 → workspace_root → 组树 → 工作区树`，见 `xdg-shell-workspaces.md` §9）。所有客户端都走 xdg-toplevel，无法承载面板（waybar）、壁纸（swaybg）、通知、启动器（wofi）等**与输出绑定、跨工作区常驻、分层停靠**的客户端。
 
 本规格引入 `zwlr_layer_shell_v1` 协议支持，使：
 
@@ -85,7 +85,7 @@ struct wlr_box usable_area;             // 扣除 exclusive zone 后的可用区
 
 ## 4. scene 图层结构与 z-order
 
-layer surface 绑定在具体输出、跨工作区常驻，因此 layer tree 挂在**根 `server->scene->tree` 下，与 10 个工作区树平级**（不挂工作区树内）。
+layer surface 绑定在具体输出、跨工作区常驻，因此 layer tree 挂在**根 `server->scene->tree` 下，与工作区树的父节点 `workspace_root` 平级**（不挂工作区树内）。`workspace_root` 必须在 `woodland_output_init()` 之前建好，否则工作区树会排在 4 个 layer tree 之后、把面板盖住。
 
 每个输出在 `new_output` 时创建 4 个 layer tree（下标用协议枚举：0=background、1=bottom、2=top、3=overlay）。z-order 从下到上：
 

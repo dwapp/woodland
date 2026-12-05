@@ -473,6 +473,8 @@ static void handle_new_output(struct wl_listener *listener, void *data)
     woodland_session_lock_add_output(server, output);
     /* 新输出可能改变了既有窗口的所在输出（布局/缩放都可能不同） */
     woodland_output_refresh_all(server);
+    /* workspace 层据此把工作区组绑定到新输出；放在 commit/广播之后，组拿到的是真值。 */
+    wl_signal_emit_mutable(&server->output_added, output);
     return;
 
 err_trees:
@@ -495,6 +497,7 @@ bool woodland_output_init(struct woodland_server *server)
 {
     wl_list_init(&server->outputs);
     wl_signal_init(&server->output_removed);
+    wl_signal_init(&server->output_added);
 
     if (!server->popup_tree && server->scene) {
         server->popup_tree = wlr_scene_tree_create(&server->scene->tree);

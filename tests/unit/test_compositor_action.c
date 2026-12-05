@@ -14,6 +14,7 @@
 
 #include <wayland-server-core.h>
 
+#include "harness.h"
 #include "protocol.h"
 #include "woodland.h"
 #include "workspace.h"
@@ -87,16 +88,23 @@ static void test_adjacent_workspace(void)
     wl_list_insert(server.workspaces.prev, &ws2.link);
     wl_list_insert(server.workspaces.prev, &ws3.link);
 
+    /* 相邻工作区只在活动组内移动，三个工作区要挂进同一个组 */
+    struct woodland_workspace_group group = {0};
+    test_workspace_group_init(&server, &group);
+    test_workspace_attach(&group, &ws1);
+    test_workspace_attach(&group, &ws2);
+    test_workspace_attach(&group, &ws3);
+
     /* 边界不绕回：第一个没有 prev，最后一个没有 next */
-    server.active_workspace = &ws1;
+    test_workspace_set_active(&group, &ws1);
     assert(woodland_protocol_action_adjacent_workspace(&server, false) == NULL);
     assert(woodland_protocol_action_adjacent_workspace(&server, true) == &ws2);
 
-    server.active_workspace = &ws2;
+    test_workspace_set_active(&group, &ws2);
     assert(woodland_protocol_action_adjacent_workspace(&server, false) == &ws1);
     assert(woodland_protocol_action_adjacent_workspace(&server, true) == &ws3);
 
-    server.active_workspace = &ws3;
+    test_workspace_set_active(&group, &ws3);
     assert(woodland_protocol_action_adjacent_workspace(&server, false) == &ws2);
     assert(woodland_protocol_action_adjacent_workspace(&server, true) == NULL);
 }
