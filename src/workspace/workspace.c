@@ -177,6 +177,20 @@ void woodland_workspace_switch(struct woodland_server *server,
     woodland_workspace_switch_focus(server, target, true);
 }
 
+struct woodland_workspace *woodland_workspace_adjacent(struct woodland_server *server,
+                                                       bool next) {
+    if (!server || !server->active_workspace || wl_list_empty(&server->workspaces)) {
+        return NULL;
+    }
+    struct wl_list *link = next ? server->active_workspace->link.next
+                                : server->active_workspace->link.prev;
+    if (link == &server->workspaces) {
+        return NULL;
+    }
+    struct woodland_workspace *ws = NULL;
+    return wl_container_of(link, ws, link);
+}
+
 void woodland_workspace_move_view(struct woodland_view *view,
                                   struct woodland_workspace *target) {
     if (!view || !target || view->workspace == target) {

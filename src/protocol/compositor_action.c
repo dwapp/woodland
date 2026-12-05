@@ -158,21 +158,7 @@ bool woodland_protocol_action_workspace_name(uint32_t action, char *buf, size_t 
 struct woodland_workspace *
 woodland_protocol_action_adjacent_workspace(struct woodland_server *server, bool next)
 {
-    if (!server || !server->active_workspace ||
-        wl_list_empty(&server->workspaces)) {
-        return NULL;
-    }
-    struct wl_list *link = next ? server->active_workspace->link.next
-                               : server->active_workspace->link.prev;
-    /*
-     * wl_list 是环形的：回到表头说明越过了边界。这里不绕回——协议要求
-     * "不能执行的动作应忽略"，在第一个/最后一个工作区时没有 prev/next。
-     */
-    if (link == &server->workspaces) {
-        return NULL;
-    }
-    struct woodland_workspace *ws = NULL;
-    return wl_container_of(link, ws, link);
+    return woodland_workspace_adjacent(server, next);
 }
 
 void woodland_protocol_compositor_action_status(struct woodland_server *server,

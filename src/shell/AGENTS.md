@@ -16,6 +16,7 @@
 - `src/shell/window_switcher.c`：Alt+Tab 快速切换器（候选列表、z 序遍历、面板渲染与状态机）。
 - `src/shell/show_desktop.c`：显示桌面（当前工作区普通窗口临时最小化、按记录还原、焦点交回）。
 - `src/shell/window_menu.c`：窗口标题栏右键上下文菜单。
+- `src/shell/action.c`：合成器动作层（最大化/最小化/全屏/关闭/移动/缩放/窗口菜单/工作区/贴边/多任务/显示桌面/置顶/聚焦）。协议适配器、菜单、seat、IPC 只构造 `woodland_action_request`，执行集中在这里。
 - `src/shell/multitask_view.c`：多任务总览的工作区栏、网格布局、选中/悬停/拖拽索引与开关/输入状态机。
 - `src/shell/view_card.c`：单窗口预览卡片（标题栏、图标、实时缩略图、关闭按钮、选中/悬停态）与 surface commit 标脏；不依赖多任务视图，后续 Alt+Tab、任务栏预览可复用。
 
@@ -33,6 +34,8 @@
    - 逐窗口归属记在 `view->show_desktop_hidden`，**不要**另开一套"不可见"标志去动 scene 节点，否则任务栏、切换器与 `self_check` 的不变量会分裂成两份真相。凡把窗口从最小化恢复的地方都必须经过 `woodland_view_set_minimized()`——那里负责在单独恢复时摘除归属标记并退出显示桌面模式。
 6. **预览卡片职责边界**：
    - `multitask_view.c` 只负责工作区栏、网格布局与选中/悬停/拖拽索引；卡片的场景子树、cairo 绘制、缩略图采集和 surface 监听集中在 `view_card.c`。不要把 surface watcher 或卡片绘制再塞回多任务视图，否则 Alt+Tab / 任务栏预览无法复用。
+7. **动作统一入口**：
+   - 窗口状态、工作区、浮层开关等动作统一走 `include/action.h` + `src/shell/action.c`。菜单/seat/协议适配器只做“协议枚举/source → `woodland_action_request`”的映射，不要重新在调用方直接 `woodland_view_set_*` / `woodland_workspace_switch` 拼一套执行逻辑；否则菜单、快捷键、foreign-toplevel 的行为会再次分叉。
 
 ## 3. 相关文档
 
