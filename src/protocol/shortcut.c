@@ -66,19 +66,12 @@
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
 
-#include "focus.h"
-#include "multitask_view.h"
-#include "placement.h"
+#include "action.h"
 #include "protocol.h"
 #include "protocol_internal.h"
-#include "scene.h"
-#include "show_desktop.h"
-#include "ssd.h"
 #include "trace.h"
 #include "util/json.h"
 #include "util/listener.h"
-#include "view.h"
-#include "window_menu.h"
 #include "woodland.h"
 #include "workspace.h"
 
@@ -616,23 +609,6 @@ static enum shortcut_outcome bind_error_outcome(uint32_t error)
 
 /* ==================== 动作执行 ==================== */
 
-static struct woodland_view *shortcut_active_view(struct woodland_server *server)
-{
-    struct woodland_view *view = woodland_focus_current(server);
-    return (view && view->mapped) ? view : NULL;
-}
-
-static void shortcut_move_view_to_workspace(struct woodland_server *server,
-                                             struct woodland_view *view,
-                                             struct woodland_workspace *target)
-{
-    (void)server;
-    if (!view || !target || view->workspace == target) {
-        return;
-    }
-    woodland_view_move_to_workspace(view, target, true);
-}
-
 static uint32_t shortcut_tile_edges(uint32_t action)
 {
     switch (action) {
@@ -657,6 +633,122 @@ static uint32_t shortcut_tile_edges(uint32_t action)
     }
 }
 
+/* 协议 action -> 合成器动作。映射留在这里，action 层不认识协议枚举。 */
+static bool shortcut_build_request(struct woodland_server *server, uint32_t action,
+                                   struct woodland_action_request *req)
+{
+    memset(req, 0, sizeof(*req));
+    req->source = WOODLAND_ACTION_SOURCE_SHORTCUT;
+
+    switch (action) {
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_MAXIMIZE:
+        req->action = WOODLAND_ACTION_MAXIMIZE;
+        req->enable = true;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_CANCEL_MAXIMIZE:
+        req->action = WOODLAND_ACTION_MAXIMIZE;
+        req->enable = false;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_MINIMIZE:
+        req->action = WOODLAND_ACTION_MINIMIZE;
+        req->enable = true;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_MOVE_WINDOW:
+        req->action = WOODLAND_ACTION_MOVE;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_RESIZE_WINDOW:
+        req->action = WOODLAND_ACTION_RESIZE;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_CLOSE_WINDOW:
+        req->action = WOODLAND_ACTION_CLOSE;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_SHOW_WINDOW_MENU:
+        req->action = WOODLAND_ACTION_SHOW_WINDOW_MENU;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_1:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_2:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_3:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_4:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_5:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_6:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_7:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_8:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_9:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_10:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_11:
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_WORKSPACE_12: {
+        char name[16];
+        snprintf(name, sizeof(name), "%u", action);
+        req->action = WOODLAND_ACTION_WORKSPACE_SWITCH;
+        req->workspace = woodland_workspace_by_name(server, name);
+        return true;
+    }
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_PREV_WORKSPACE:
+        req->action = WOODLAND_ACTION_WORKSPACE_PREV;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_NEXT_WORKSPACE:
+        req->action = WOODLAND_ACTION_WORKSPACE_NEXT;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_MOVE_WINDOW_TO_PREV_WORKSPACE:
+        req->action = WOODLAND_ACTION_MOVE_TO_PREV_WORKSPACE;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_MOVE_WINDOW_TO_NEXT_WORKSPACE:
+        req->action = WOODLAND_ACTION_MOVE_TO_NEXT_WORKSPACE;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_OPEN_MULTITASK_VIEW:
+        req->action = WOODLAND_ACTION_MULTITASK_OPEN;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_CLOSE_MULTITASK_VIEW:
+        req->action = WOODLAND_ACTION_MULTITASK_CLOSE;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_TOGGLE_MULTITASK_VIEW:
+        req->action = WOODLAND_ACTION_MULTITASK_TOGGLE;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_SHOW_DESKTOP:
+        req->action = WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE;
+        return true;
+    default: {
+        uint32_t edges = shortcut_tile_edges(action);
+        if (edges) {
+            req->action = WOODLAND_ACTION_TILE;
+            req->tile_edges = edges;
+            return true;
+        }
+        return false;
+    }
+    }
+}
+
+static enum shortcut_outcome shortcut_outcome_for(enum woodland_action action,
+                                                   enum woodland_action_result result)
+{
+    switch (action) {
+    case WOODLAND_ACTION_WORKSPACE_SWITCH:
+    case WOODLAND_ACTION_WORKSPACE_PREV:
+    case WOODLAND_ACTION_WORKSPACE_NEXT:
+        return result == WOODLAND_ACTION_OK ? OUTCOME_SWITCHED : OUTCOME_NO_WORKSPACE;
+    case WOODLAND_ACTION_MOVE_TO_WORKSPACE:
+    case WOODLAND_ACTION_MOVE_TO_PREV_WORKSPACE:
+    case WOODLAND_ACTION_MOVE_TO_NEXT_WORKSPACE:
+        if (result == WOODLAND_ACTION_OK) {
+            return OUTCOME_MOVED_WORKSPACE;
+        }
+        return result == WOODLAND_ACTION_NO_WORKSPACE ? OUTCOME_NO_WORKSPACE
+                                                      : OUTCOME_NO_VIEW;
+    case WOODLAND_ACTION_MULTITASK_OPEN:
+    case WOODLAND_ACTION_MULTITASK_CLOSE:
+    case WOODLAND_ACTION_MULTITASK_TOGGLE:
+        return OUTCOME_MULTITASK;
+    case WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE:
+        return result == WOODLAND_ACTION_OK ? OUTCOME_SHOW_DESKTOP : OUTCOME_NO_VIEW;
+    case WOODLAND_ACTION_TILE:
+        return result == WOODLAND_ACTION_OK ? OUTCOME_TILED : OUTCOME_NO_VIEW;
+    default:
+        return result == WOODLAND_ACTION_NO_VIEW ? OUTCOME_NO_VIEW
+                                                 : OUTCOME_VIEW_ACTION;
+    }
+}
+
 static enum shortcut_outcome shortcut_run_action(struct woodland_proto_shortcut *sc,
                                                   struct shortcut_binding *binding,
                                                   uint32_t trigger_flags)
@@ -666,8 +758,7 @@ static enum shortcut_outcome shortcut_run_action(struct woodland_proto_shortcut 
     enum shortcut_outcome outcome = OUTCOME_INVALID;
     char detail[192];
 
-    switch (woodland_shortcut_action_classify(action)) {
-    case WOODLAND_SC_ACTION_NOTIFY:
+    if (woodland_shortcut_action_classify(action) == WOODLAND_SC_ACTION_NOTIFY) {
         if (sc->owner) {
             treeland_shortcut_manager_v3_send_activated(sc->owner, binding->name,
                                                        trigger_flags);
@@ -677,138 +768,16 @@ static enum shortcut_outcome shortcut_run_action(struct woodland_proto_shortcut 
         } else {
             outcome = OUTCOME_NO_OWNER;
         }
-        break;
-    case WOODLAND_SC_ACTION_WORKSPACE: {
-        char name[16];
-        snprintf(name, sizeof(name), "%u", action);
-        struct woodland_workspace *target = woodland_workspace_by_name(server, name);
-        if (target) {
-            woodland_workspace_switch(server, target);
-            outcome = OUTCOME_SWITCHED;
+    } else {
+        struct woodland_action_request req;
+        if (shortcut_build_request(server, action, &req)) {
+            outcome = shortcut_outcome_for(
+                req.action, woodland_action_run(server, &req));
         } else {
-            outcome = OUTCOME_NO_WORKSPACE;
+            outcome = woodland_shortcut_action_classify(action) == WOODLAND_SC_ACTION_UNSUPPORTED
+                          ? OUTCOME_UNSUPPORTED
+                          : OUTCOME_INVALID;
         }
-        break;
-    }
-    case WOODLAND_SC_ACTION_WORKSPACE_PREV:
-    case WOODLAND_SC_ACTION_WORKSPACE_NEXT: {
-        bool next = action == TREELAND_SHORTCUT_MANAGER_V3_ACTION_NEXT_WORKSPACE;
-        struct woodland_workspace *target =
-            woodland_protocol_action_adjacent_workspace(server, next);
-        if (target) {
-            woodland_workspace_switch(server, target);
-            outcome = OUTCOME_SWITCHED;
-        } else {
-            outcome = OUTCOME_NO_WORKSPACE;
-        }
-        break;
-    }
-    case WOODLAND_SC_ACTION_VIEW: {
-        struct woodland_view *view = shortcut_active_view(server);
-        if (!view) {
-            outcome = OUTCOME_NO_VIEW;
-            break;
-        }
-        switch (action) {
-        case TREELAND_SHORTCUT_MANAGER_V3_ACTION_MAXIMIZE:
-            woodland_view_set_maximized(view, true);
-            break;
-        case TREELAND_SHORTCUT_MANAGER_V3_ACTION_CANCEL_MAXIMIZE:
-            woodland_view_set_maximized(view, false);
-            break;
-        case TREELAND_SHORTCUT_MANAGER_V3_ACTION_MINIMIZE:
-            woodland_view_set_minimized(view, true);
-            break;
-        case TREELAND_SHORTCUT_MANAGER_V3_ACTION_MOVE_WINDOW:
-            woodland_view_begin_interactive(view, WOODLAND_CURSOR_MOVE, 0);
-            break;
-        case TREELAND_SHORTCUT_MANAGER_V3_ACTION_RESIZE_WINDOW:
-            woodland_view_begin_interactive(view, WOODLAND_CURSOR_RESIZE,
-                                            WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT);
-            break;
-        case TREELAND_SHORTCUT_MANAGER_V3_ACTION_CLOSE_WINDOW:
-            woodland_view_close(view);
-            break;
-        case TREELAND_SHORTCUT_MANAGER_V3_ACTION_SHOW_WINDOW_MENU: {
-            if (woodland_window_menu_is_active(server)) {
-                woodland_window_menu_hide(server);
-                break;
-            }
-            if (!woodland_view_is_floating(view)) {
-                break;
-            }
-            struct wlr_box content = {0};
-            woodland_view_content_box(view, &content);
-            struct woodland_ssd_margins margins = {0};
-            woodland_ssd_get_margins(view, &margins);
-            int node_x = view->scene_tree ? view->scene_tree->node.x : 0;
-            int node_y = view->scene_tree ? view->scene_tree->node.y : 0;
-            double lx = node_x + content.x - margins.left;
-            double ly = node_y + content.y;
-            woodland_window_menu_show(view, lx, ly);
-            break;
-        }
-        default:
-            break;
-        }
-        outcome = OUTCOME_VIEW_ACTION;
-        break;
-    }
-    case WOODLAND_SC_ACTION_MOVE_WORKSPACE: {
-        struct woodland_view *view = shortcut_active_view(server);
-        bool next = action ==
-                    TREELAND_SHORTCUT_MANAGER_V3_ACTION_MOVE_WINDOW_TO_NEXT_WORKSPACE;
-        struct woodland_workspace *target =
-            woodland_protocol_action_adjacent_workspace(server, next);
-        if (!view) {
-            outcome = OUTCOME_NO_VIEW;
-        } else if (!target) {
-            outcome = OUTCOME_NO_WORKSPACE;
-        } else {
-            shortcut_move_view_to_workspace(server, view, target);
-            outcome = OUTCOME_MOVED_WORKSPACE;
-        }
-        break;
-    }
-    case WOODLAND_SC_ACTION_MULTITASK: {
-        if (action == TREELAND_SHORTCUT_MANAGER_V3_ACTION_OPEN_MULTITASK_VIEW) {
-            woodland_multitask_view_open(server);
-        } else if (action == TREELAND_SHORTCUT_MANAGER_V3_ACTION_CLOSE_MULTITASK_VIEW) {
-            woodland_multitask_view_close(server, false);
-        } else {
-            woodland_multitask_view_toggle(server);
-        }
-        outcome = OUTCOME_MULTITASK;
-        break;
-    }
-    case WOODLAND_SC_ACTION_SHOW_DESKTOP: {
-        if (woodland_show_desktop_toggle(server)) {
-            outcome = OUTCOME_SHOW_DESKTOP;
-        } else {
-            /* 没有可藏/可还原的窗口：如实报"没有目标"，不假装生效 */
-            outcome = OUTCOME_NO_VIEW;
-        }
-        break;
-    }
-    case WOODLAND_SC_ACTION_TILE: {
-        struct woodland_view *view = shortcut_active_view(server);
-        if (!view) {
-            outcome = OUTCOME_NO_VIEW;
-        } else if (woodland_view_snap_to(view, shortcut_tile_edges(action))) {
-            outcome = OUTCOME_TILED;
-        } else {
-            /* 已最大化/全屏或没有可用工作区时贴不了，属于"不能执行" */
-            outcome = OUTCOME_NO_VIEW;
-        }
-        break;
-    }
-    case WOODLAND_SC_ACTION_UNSUPPORTED:
-        outcome = OUTCOME_UNSUPPORTED;
-        break;
-    case WOODLAND_SC_ACTION_INVALID:
-    default:
-        outcome = OUTCOME_INVALID;
-        break;
     }
 
     snprintf(detail, sizeof(detail), "activate name=%s kind=%s action=%u flags=%u",
