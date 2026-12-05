@@ -6,12 +6,10 @@
  * event，也没有错误枚举。原文要求"做不到的动作应忽略、客户端不得假定已经
  * 生效"，所以这里按能力分档，并且**不装作生效**：
  *
- *   真做：  workspace_1..12 / prev_workspace / next_workspace
- *           -> woodland_workspace_switch()。woodland 只有 10 个工作区，
- *           动作 11/12 找不到目标，按"不能执行"忽略。前后切换在边界上
- *           也不绕回：没有上一个/下一个就是不能执行。
- *           show_desktop(15) -> woodland_show_desktop_toggle()；
- *           16..18 -> 多任务视图的 open / close / toggle。
+ *   真做：  workspace_1..12 / prev_workspace / next_workspace / show_desktop
+ *           / 多任务 open|close|toggle 都映射到 `woodland_action_run()`。
+ *           woodland 只有 10 个工作区，动作 11/12 找不到目标，按“不能执行”
+ *           忽略。前后切换在边界上也不绕回：没有上一个/下一个就是不能执行。
  *   置空：  19..30（缩放、FPS、锁屏、关机菜单的各个默认焦点变体、
  *           用户切换）。woodland 没有这些 shell 状态机，先只记 trace /
  *           日志 / wctl，不改任何状态，也不发事件——协议本来就不允许
@@ -36,10 +34,9 @@
 #include <wayland-server-core.h>
 #include <wlr/util/log.h>
 
-#include "multitask_view.h"
+#include "action.h"
 #include "protocol.h"
 #include "protocol_internal.h"
-#include "show_desktop.h"
 #include "trace.h"
 #include "workspace.h"
 #include "woodland.h"
@@ -225,6 +222,9 @@ static void action_handle_trigger(struct wl_client *client, struct wl_resource *
     enum woodland_protocol_action_class cls = woodland_protocol_action_classify(action);
     enum action_outcome outcome = OUTCOME_INVALID;
     char detail[128] = "";
+    struct woodland_action_request req = {
+        .source = WOODLAND_ACTION_SOURCE_COMPOSITOR_ACTION,
+    };
 
     act->trigger_count++;
     act->last_action = action;
@@ -243,44 +243,51 @@ static void action_handle_trigger(struct wl_client *client, struct wl_resource *
             snprintf(detail, sizeof(detail), "workspace %s does not exist", name);
             break;
         }
-        woodland_workspace_switch(server, target);
-        outcome = OUTCOME_SWITCHED;
+        req.action = WOODLAND_ACTION_WORKSPACE_SWITCH;
+        req.workspace = target;
+        outcome = woodland_action_run(server, &req) == WOODLAND_ACTION_OK
+                      ? OUTCOME_SWITCHED
+                      : OUTCOME_NO_WORKSPACE;
         snprintf(detail, sizeof(detail), "workspace %s", name);
         break;
     }
     case WOODLAND_PROTO_ACTION_WORKSPACE_PREV:
     case WOODLAND_PROTO_ACTION_WORKSPACE_NEXT: {
         bool next = cls == WOODLAND_PROTO_ACTION_WORKSPACE_NEXT;
-        struct woodland_workspace *target =
-            woodland_protocol_action_adjacent_workspace(server, next);
+        struct woodland_workspace *target = woodland_workspace_adjacent(server, next);
         if (!target) {
             outcome = OUTCOME_NO_WORKSPACE;
             snprintf(detail, sizeof(detail), "no %s workspace", next ? "next" : "previous");
             break;
         }
-        woodland_workspace_switch(server, target);
-        outcome = OUTCOME_SWITCHED;
+        req.action = next ? WOODLAND_ACTION_WORKSPACE_NEXT
+                          : WOODLAND_ACTION_WORKSPACE_PREV;
+        outcome = woodland_action_run(server, &req) == WOODLAND_ACTION_OK
+                      ? OUTCOME_SWITCHED
+                      : OUTCOME_NO_WORKSPACE;
         snprintf(detail, sizeof(detail), "%s workspace %s", next ? "next" : "previous",
                  target->name);
         break;
     }
     case WOODLAND_PROTO_ACTION_MULTITASK: {
         if (action == TREELAND_COMPOSITOR_ACTION_V1_ACTION_OPEN_MULTITASK_VIEW) {
-            woodland_multitask_view_open(server);
+            req.action = WOODLAND_ACTION_MULTITASK_OPEN;
             snprintf(detail, sizeof(detail), "open_multitask_view");
         } else if (action == TREELAND_COMPOSITOR_ACTION_V1_ACTION_CLOSE_MULTITASK_VIEW) {
-            woodland_multitask_view_close(server, false);
+            req.action = WOODLAND_ACTION_MULTITASK_CLOSE;
             snprintf(detail, sizeof(detail), "close_multitask_view");
         } else {
-            woodland_multitask_view_toggle(server);
+            req.action = WOODLAND_ACTION_MULTITASK_TOGGLE;
             snprintf(detail, sizeof(detail), "toggle_multitask_view");
         }
+        (void)woodland_action_run(server, &req);
         outcome = OUTCOME_MULTITASK;
         break;
     }
     case WOODLAND_PROTO_ACTION_SHOW_DESKTOP: {
-        bool was_active = woodland_show_desktop_is_active(server);
-        if (woodland_show_desktop_toggle(server)) {
+        bool was_active = woodland_action_show_desktop_is_active(server);
+        req.action = WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE;
+        if (woodland_action_run(server, &req) == WOODLAND_ACTION_OK) {
             outcome = OUTCOME_SHOW_DESKTOP;
             snprintf(detail, sizeof(detail), "show_desktop -> %s",
                      was_active ? "restored" : "hidden");
