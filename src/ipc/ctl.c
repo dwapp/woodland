@@ -6,9 +6,9 @@
  * 共用状态，一个 bug 就会变成"合成器被调试工具搞坏了"，所以必须显式打开。
  *
  * 设计取舍：
- *   - 全部走合成器自己的入口（woodland_focus_view / woodland_view_set_* /
- *     cursor 的 button 信号），不绕过去直接改字段——AI 驱动出来的状态和
- *     真人操作出来的状态必须是同一种。
+ *   - 窗口状态/工作区命令走合成器统一入口（include/action.h 的
+ *     woodland_action_run）；几何原语 move/resize 仍是调试层直接实现，
+ *     因为 action 层建模的是交互式移动/缩放，而不是绝对几何写入。
  *   - key 只送给当前键盘焦点的客户端，不经过合成器的快捷键表：它回答
  *     "客户端收到按键会怎样"，不是"快捷键绑定对不对"。
  *   - 响应一律带 ok 与 cmd；失败带 error，参数错误不会改任何状态。
@@ -26,6 +26,7 @@
 #include <wlr/types/wlr_pointer.h>
 #include <wlr/types/wlr_seat.h>
 
+#include "action.h"
 #include "focus.h"
 #include "ipc.h"
 #include "seat.h"
@@ -197,15 +198,22 @@ static bool ctl_view_cmd(struct woodland_server *server, const char *cmd, const 
         return false;
     }
 
+    struct woodland_action_request req = {
+        .source = WOODLAND_ACTION_SOURCE_DEBUG,
+        .view = view,
+    };
+    bool via_action = true;
+
     if (strcmp(cmd, "focus_view") == 0) {
         if (!woodland_view_focusable(view)) {
             respond(out, cmd, false, "view is not focusable");
             return false;
         }
-        woodland_focus_view(view, true);
+        req.action = WOODLAND_ACTION_FOCUS;
     } else if (strcmp(cmd, "close") == 0) {
-        woodland_view_close(view);
+        req.action = WOODLAND_ACTION_CLOSE;
     } else if (strcmp(cmd, "move") == 0 || strcmp(cmd, "resize") == 0) {
+        via_action = false;
         if (!view->mapped || !view->scene_tree) {
             respond(out, cmd, false, "view is not mapped");
             return false;
@@ -230,13 +238,22 @@ static bool ctl_view_cmd(struct woodland_server *server, const char *cmd, const 
             woodland_view_request_size(view, (int)v[1], (int)v[2]);
         }
     } else if (strcmp(cmd, "maximize") == 0) {
-        woodland_view_set_maximized(view, v[1] == 1);
+        req.action = WOODLAND_ACTION_MAXIMIZE;
+        req.enable = v[1] == 1;
     } else if (strcmp(cmd, "fullscreen") == 0) {
-        woodland_view_set_fullscreen(view, v[1] == 1, NULL);
+        req.action = WOODLAND_ACTION_FULLSCREEN;
+        req.enable = v[1] == 1;
     } else if (strcmp(cmd, "always_on_top") == 0 || strcmp(cmd, "pin") == 0) {
-        woodland_view_set_always_on_top(view, v[1] == 1);
+        req.action = WOODLAND_ACTION_ALWAYS_ON_TOP;
+        req.enable = v[1] == 1;
     } else {
-        woodland_view_set_minimized(view, v[1] == 1);
+        req.action = WOODLAND_ACTION_MINIMIZE;
+        req.enable = v[1] == 1;
+    }
+
+    if (via_action && woodland_action_run(server, &req) != WOODLAND_ACTION_OK) {
+        respond(out, cmd, false, "action rejected");
+        return false;
     }
     woodland_trace_add("action", view->id, "debug-ctl %s", cmd);
     respond(out, cmd, true, NULL);
@@ -258,7 +275,15 @@ static bool ctl_workspace(struct woodland_server *server, const char *args,
         respond(out, "workspace", false, "no such workspace");
         return false;
     }
-    woodland_workspace_switch_focus(server, ws, true);
+    struct woodland_action_request req = {
+        .action = WOODLAND_ACTION_WORKSPACE_SWITCH,
+        .source = WOODLAND_ACTION_SOURCE_DEBUG,
+        .workspace = ws,
+    };
+    if (woodland_action_run(server, &req) != WOODLAND_ACTION_OK) {
+        respond(out, "workspace", false, "action rejected");
+        return false;
+    }
     woodland_trace_add("action", 0, "debug-ctl workspace %s", name);
     respond(out, "workspace", true, NULL);
     return true;
