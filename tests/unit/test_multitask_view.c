@@ -125,6 +125,65 @@ int main(void)
     assert(server.multitask_view->card_count == 2);
     assert(server.multitask_view->selected_index == 0);
 
+    /* 1b. 卡片布局与命中区域：几何落在网格内，关闭热区落在标题栏内且优先于标题栏 */
+    {
+        struct woodland_multitask_view *mv = server.multitask_view;
+        struct wlr_box prev = {0};
+        for (int i = 0; i < mv->card_count; i++) {
+            struct woodland_view_card *card = mv->cards[i];
+            struct wlr_box box = {0};
+            woodland_view_card_geometry(card, &box);
+            assert(box.width > 0 && box.height > 0);
+
+            /* 卡片必须整体落在输出框内，并按行从左到右排开（坐标空间搞错时这条会红） */
+            assert(box.x >= mv->output_box.x && box.y >= mv->output_box.y);
+            assert(box.x + box.width <= mv->output_box.x + mv->output_box.width);
+            assert(box.y + box.height <= mv->output_box.y + mv->output_box.height);
+            if (i > 0) {
+                assert(box.y >= prev.y);
+                if (box.y == prev.y) {
+                    assert(box.x >= prev.x + prev.width);
+                }
+            }
+            prev = box;
+
+            struct wlr_box close_box = {0};
+            woodland_view_card_close_box(card, &close_box);
+            assert(close_box.width > 0 && close_box.height > 0);
+            /* 关闭热区整个落在卡片内 */
+            assert(close_box.x >= box.x);
+            assert(close_box.x + close_box.width <= box.x + box.width);
+            assert(close_box.y >= box.y);
+            assert(close_box.y + close_box.height <= box.y + box.height);
+
+            assert(woodland_view_card_hit_test(card, close_box.x + close_box.width / 2.0,
+                                               close_box.y + close_box.height / 2.0) ==
+                   WOODLAND_VIEW_CARD_HIT_CLOSE);
+            /* 关闭热区正下方仍属标题栏——这条即「close_box 落在标题栏内、两者重叠」的不变量 */
+            assert(woodland_view_card_hit_test(card, close_box.x + close_box.width / 2.0,
+                                               close_box.y + close_box.height) ==
+                   WOODLAND_VIEW_CARD_HIT_HEADER);
+            /* 同一行、关闭热区左侧：同一 y 却必须判成 HEADER */
+            double left_x = box.x + close_box.width / 2.0;
+            assert(left_x + close_box.width < close_box.x);
+            assert(woodland_view_card_hit_test(card, left_x,
+                                               close_box.y + close_box.height / 2.0) ==
+                   WOODLAND_VIEW_CARD_HIT_HEADER);
+
+            /* 标题栏下方是卡片体；四条边外侧一律 NO HIT */
+            assert(woodland_view_card_hit_test(card, box.x + 1, box.y + box.height - 1) ==
+                   WOODLAND_VIEW_CARD_HIT_BODY);
+            assert(woodland_view_card_hit_test(card, box.x - 1, box.y + 1) ==
+                   WOODLAND_VIEW_CARD_HIT_NONE);
+            assert(woodland_view_card_hit_test(card, box.x + 1, box.y - 1) ==
+                   WOODLAND_VIEW_CARD_HIT_NONE);
+            assert(woodland_view_card_hit_test(card, box.x + box.width, box.y + 1) ==
+                   WOODLAND_VIEW_CARD_HIT_NONE);
+            assert(woodland_view_card_hit_test(card, box.x + 1, box.y + box.height) ==
+                   WOODLAND_VIEW_CARD_HIT_NONE);
+        }
+    }
+
     struct woodland_json json;
     woodland_json_init(&json);
     woodland_multitask_view_status(&server, &json);
