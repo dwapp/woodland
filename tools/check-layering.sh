@@ -99,10 +99,10 @@ done
 # 协议层不能碰 shell 的私有头（公开的窗口/工作区 API 是允许的）。
 check_scope src/protocol shell_internal.h "协议层不能依赖 shell 内部状态"
 
-# shortcut 已经改为只映射 action：不能再把头伸进窗口菜单/多任务/桌面等 UI。
-# 这是文件级规则而不是整个 src/protocol，因为其它协议族还在分阶段迁移。
-check_scope_headers src/protocol/shortcut.c \
-    "shortcut 适配器只把协议 action 映射成 woodland_action，执行交给 shell" \
+# 协议适配器只做协议状态翻译；动作执行走 include/action.h。窗口菜单/多任务/
+# 显示桌面/切换器/卡片的头都会把 UI 实现拖进 protocol，必须从这一层消失。
+check_scope_headers src/protocol \
+    "协议适配器只读状态；动作执行走 woodland_action_run()" \
     window_menu.h multitask_view.h show_desktop.h window_switcher.h \
     view_card.h placement.h
 
@@ -134,6 +134,11 @@ check_link_direction() {
     libvar="$2"
     forbidden="$3"
     rules=$((rules + 1))
+    if [ ! -f "$file" ]; then
+        report_hit "$file：文件不存在，这条规则已失效" ""
+        fail=1
+        return
+    fi
     block=$(meson_block "$file" "$libvar")
     if [ -z "$block" ]; then
         report_hit "$file：找不到 $libvar = static_library(...) 块，这条规则已失效" ""
