@@ -238,11 +238,15 @@ bool woodland_protocol_shortcuts_inhibited(struct woodland_server *server) {
 
 bool woodland_protocol_shortcuts_key(struct woodland_server *server,
                                      struct wlr_keyboard *keyboard,
-                                     const struct wlr_keyboard_key_event *event) {
+                                     const struct wlr_keyboard_key_event *event,
+                                     bool *binding_hit) {
+    if (binding_hit) {
+        *binding_hit = false;
+    }
     if (!server || !server->proto) {
         return false;
     }
-    return woodland_proto_shortcut_key(server->proto, keyboard, event);
+    return woodland_proto_shortcut_key(server->proto, keyboard, event, binding_hit);
 }
 
 bool woodland_protocol_shortcuts_pointer(struct woodland_server *server) {

@@ -160,6 +160,23 @@ static void test_matches(void)
     assert(woodland_shortcut_key_matches(&key, WOODLAND_SC_MOD_CTRL, XKB_KEY_a));
     assert(woodland_shortcut_key_matches(&key, WOODLAND_SC_MOD_CTRL, XKB_KEY_A));
     assert(!woodland_shortcut_key_matches(NULL, WOODLAND_SC_MOD_CTRL, XKB_KEY_a));
+
+    /*
+     * Shift+Tab：客户端写 "Tab"，xkb 事件给的是 ISO_Left_Tab。
+     * 不归一化的话 Alt+Shift+Tab 这条默认键位永远配不上（旧内置表是显式
+     * case ISO_Left_Tab 处理的）。
+     */
+    assert(woodland_shortcut_key_parse("Alt+Shift+Tab", &key) == WOODLAND_SC_PARSE_OK);
+    assert(woodland_shortcut_key_matches(&key, WOODLAND_SC_MOD_ALT | WOODLAND_SC_MOD_SHIFT,
+                                          XKB_KEY_ISO_Left_Tab));
+    assert(woodland_shortcut_key_matches(&key, WOODLAND_SC_MOD_ALT | WOODLAND_SC_MOD_SHIFT,
+                                          XKB_KEY_Tab));
+    /* 没有 Shift 时不能命中，否则 Alt+Tab 会被当成反向 */
+    assert(!woodland_shortcut_key_matches(&key, WOODLAND_SC_MOD_ALT, XKB_KEY_Tab));
+    char text[64];
+    assert(woodland_shortcut_key_format(WOODLAND_SC_MOD_ALT | WOODLAND_SC_MOD_SHIFT,
+                                        XKB_KEY_ISO_Left_Tab, text, sizeof(text)));
+    assert(strcmp(text, "Alt+Shift+Tab") == 0);
 }
 
 static void test_classify(void)
@@ -187,7 +204,12 @@ static void test_classify(void)
         assert(woodland_shortcut_action_classify(value) ==
                WOODLAND_SC_ACTION_MULTITASK);
     }
-    for (uint32_t value = 28; value <= 31; value++) {
+    for (uint32_t value = 28; value <= 29; value++) {
+        assert(woodland_shortcut_action_classify(value) ==
+               WOODLAND_SC_ACTION_TASKSWITCH);
+    }
+    /* sameapp 变体要"同 app_id 过滤"，woodland 没有这个选择器 */
+    for (uint32_t value = 30; value <= 31; value++) {
         assert(woodland_shortcut_action_classify(value) ==
                WOODLAND_SC_ACTION_UNSUPPORTED);
     }

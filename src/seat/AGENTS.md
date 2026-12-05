@@ -18,6 +18,9 @@
    - 会话非激活时，渲染循环必须跳过 `handle_frame`；输入设备休眠与恢复由 wlroots session 内部自动处理，严禁手动监听 `session_active` 信号。
 4. **快捷键转发链**：
    - 键盘事件优先经过合成器自身处理与全局快捷键分发（`woodland_protocol_shortcuts_key`），未消费按键才推送到键盘焦点的客户端。
+   - **seat 里没有内置键位表**：`Alt+Tab` / `Alt+F1` / `Alt+S` / `Alt+1..0` 全由 shortcut 客户端（非 DDE 是 `woodland-shortcutd` 默认表，DDE 是 `dde-daemon`）通过 `treeland-shortcut-manager-v3` 注册，命中后走 action 层。加"内置快捷键"要改配置/默认表，不要在 seat 里加 switch。
+   - `Alt+Esc`（直接退出合成器）已删除：合成器不提供"一键退出"键位。
+   - 注意 `WOODLAND_SHORTCUTD` 环境变量的语义是"指向二进制路径"，`off`/空串才表示关闭；冒烟测试默认把它设成 `off`，要验快捷键的用例必须 `unset` 它并等绑定就绪。
 
 ## 3. 相关文档
 

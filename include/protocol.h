@@ -255,6 +255,7 @@ enum woodland_shortcut_action_class {
     WOODLAND_SC_ACTION_MULTITASK,     /* open/close/toggle_multitask_view (25..27) */
     WOODLAND_SC_ACTION_SHOW_DESKTOP,  /* show_desktop (24) */
     WOODLAND_SC_ACTION_TILE,
+    WOODLAND_SC_ACTION_TASKSWITCH,    /* next/prev/sameapp_* (28..31) */
     WOODLAND_SC_ACTION_UNSUPPORTED,    /* woodland 暂无对应 shell 状态机 */
 };
 
@@ -267,15 +268,20 @@ struct woodland_json;
 
 /**
  * 键盘事件先过 shortcut 族：返回 true 表示已被 capture 或某个绑定消费，
- * seat 不再把按键发给焦点 surface，也不再走内置 Alt+ 键位。
+ * seat 不再把按键发给焦点 surface。
  *
- * 由 seat 的 keyboard_handle_key 在处理内置键位**之前**调用；capture 的
- * 优先级高于注册绑定，符合协议「capture intercepts input with priority
- * over registered shortcut bindings」。
+ * 由 seat 的 keyboard_handle_key 在面板钩子之后调用；capture 的优先级高于
+ * 注册绑定，符合协议「capture intercepts input with priority over
+ * registered shortcut bindings」。
+ *
+ * binding_hit 非 NULL 时写回"这次消费来自某个已注册绑定"（capture 与
+ * drain 窗口里的消费都写 false）。seat 用它决定要不要把这次 press 记进
+ * 吞键位图——只有绑定命中的 press 才有必须一起吞掉的 release。
  */
 bool woodland_protocol_shortcuts_key(struct woodland_server *server,
                                      struct wlr_keyboard *keyboard,
-                                     const struct wlr_keyboard_key_event *event);
+                                     const struct wlr_keyboard_key_event *event,
+                                     bool *binding_hit);
 
 /**
  * 指针 button / wheel 事件入口：有 pending capture 时按协议发

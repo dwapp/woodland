@@ -82,7 +82,8 @@ struct wl_listener request_minimize;
 
 - `workspace.c` → `woodland.h` + `view.h`（切换时聚焦视图）。
 - `shell.c` → `workspace.h`（map 时挂到 active_workspace->tree）。
-- `seat.c` → `workspace.h`（Alt+数字键切换）。
+- `seat.c` 不再直接 include `workspace.h`：工作区键位由 shortcut 客户端注册，经
+  `protocol/shortcut.c` → action 层 → `workspace.c` 执行。
 - 链接已用 `--start-group`，静态库循环引用无碍。
 
 ## 4. xdg-shell 行为
@@ -143,10 +144,13 @@ struct wlr_box woodland_view_fullscreen_geometry(struct woodland_server *server,
 2. 更新 `active_workspace` + ext_workspace `set_active` 标志（旧的 false、新的 true）。
 3. 焦点移到新 ws 顶层视图；无视图则清键盘焦点。
 
-### 5.4 键位（seat.c，Alt 修饰）
+### 5.4 键位（shortcut 注册，Alt 修饰）
 
 - `Alt+1` ~ `Alt+9` → 工作区 1~9；`Alt+0` → 工作区 10。
-- 保留 `Alt+Esc`（退出）、`Alt+F1`（切窗，改为只切**当前工作区**内的窗口）。
+- 合成器不再内置这张表：非 DDE 会话由自动拉起的 `woodland-shortcutd` 默认表注册
+  （`workspace_1..10` 动作），DDE 会话由 `dde-daemon` 注册。
+- `Alt+F1`（切窗）也走协议：`taskswitch_next` → 窗口切换器，只切**当前工作区**内的窗口。
+- `Alt+Esc`（退出合成器）已删除。
 
 ## 6. 协议
 

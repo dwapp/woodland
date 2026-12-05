@@ -29,6 +29,7 @@
 - **现象**：测试脚本中断言快捷键绑定数 `binding_count == 0` 或 `occupied`、`last_outcome` 时偶然出现非预期失败。
 - **原因**：合成器启动时若自动拉起 `woodland-shortcutd`，该守护进程会通过 `treeland_shortcut_manager_v3` 独占 acquire 管理器并注册默认键位，破坏测试的不变量环境。
 - **规范**：`tests/smoke/lib.sh` 中的 `smoke_init()` 统一将 `WOODLAND_SHORTCUTD=off` 写入环境。要测试 shortcutd 自身的拉起机制，请参考 `tests/smoke/run_shortcutd_smoke.sh`。
+- **要验内置快捷键的用例必须反着来**：合成器已经没有内置键位表，`Alt+Tab` 这类键只在 shortcutd 注册成功后才存在。做法是启动前 `unset WOODLAND_SHORTCUTD`（注意该变量的语义是"二进制路径"，设成 `on` 会被当成路径覆盖并回退，`off` 或空串才是关闭），启动后轮询 `get_tree` 直到 `.shortcut_manager.bindings[].key` 出现目标组合，再注入按键。参考 `run_debug_ctl_smoke.sh` 的 `wait_for_shortcuts()`：不等就注入，会稳定地"什么都没发生"。
 
 ### 冒烟脚本规范：必须转储现场，严禁 `cat 日志; exit 1`
 - **规范**：每个冒烟脚本必须遵循标准生命周期：

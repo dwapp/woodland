@@ -324,6 +324,24 @@ static void test_defaults_use_path(void)
     const struct wsd_binding *ws9 = find_key(&cfg, "Meta+9");
     assert(ws9 && ws9->command == NULL && ws9->action == WSD_ACTION_WORKSPACE_9);
 
+    /*
+     * 合成器原来的内置 Alt+ 键位表已删除，这批组合由默认表接手；
+     * 少了任何一条都等于"顺手改没了用户手上的快捷键"。
+     */
+    const struct wsd_binding *sw_next = find_key(&cfg, "Alt+Tab");
+    assert(sw_next && sw_next->command == NULL &&
+           sw_next->action == WSD_ACTION_TASKSWITCH_NEXT);
+    const struct wsd_binding *sw_prev = find_key(&cfg, "Alt+Shift+Tab");
+    assert(sw_prev && sw_prev->command == NULL &&
+           sw_prev->action == WSD_ACTION_TASKSWITCH_PREV);
+    const struct wsd_binding *sw_f1 = find_key(&cfg, "Alt+F1");
+    assert(sw_f1 && sw_f1->command == NULL && sw_f1->action == WSD_ACTION_TASKSWITCH_NEXT);
+    const struct wsd_binding *multitask = find_key(&cfg, "Alt+S");
+    assert(multitask && multitask->command == NULL &&
+           multitask->action == WSD_ACTION_TOGGLE_MULTITASK_VIEW);
+    const struct wsd_binding *ws10 = find_key(&cfg, "Alt+0");
+    assert(ws10 && ws10->command == NULL && ws10->action == WSD_ACTION_WORKSPACE_10);
+
     wsd_config_clear(&cfg);
     assert(setenv("PATH", old_path, 1) == 0);
     unlink(foot);

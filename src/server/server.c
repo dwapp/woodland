@@ -411,9 +411,10 @@ bool woodland_server_init(struct woodland_server *server)
  *   那一侧，用户只会看到"DDE 快捷键突然不好使"。
  *
  *   反过来，LXQt / noctalia / quickshell 这些壳体没有 DDE 的 keybinding
- *   服务，桌面里没有任何人能注册快捷键；woodland 内置键位又只有 Alt+Tab
- *   和 Alt+F1..F9，连"Super+Return 开终端"都没有。所以非 DDE 会话里补一个
- *   默认客户端是必要的，而"是不是 DDE"只能靠会话的桌面名判断。
+ *   服务，桌面里没有任何人能注册快捷键；而合成器自身已经没有内置键位表
+ *   （Alt+Tab / Alt+1..0 全交给 shortcut 客户端注册），没人注册就是一台
+ *   连"切窗口"都按不出来的机器。所以非 DDE 会话里补一个默认客户端是必要
+ *   的，而"是不是 DDE"只能靠会话的桌面名判断。
  *
  * 开关：--no-shortcut-client（合成器）、$WOODLAND_SHORTCUTD=off（环境）、
  * 以及 shortcutd 自己配置里的 [general] enabled = false。

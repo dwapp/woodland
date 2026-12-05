@@ -31,6 +31,11 @@ mkdir -p "$XDG_CONFIG_HOME"
 # fx_renderer_create 自己找节点），作用是把软件渲染钉死，面板颜色/圆角与 GPU 无关
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
 
+# 合成器已经没有内置键位表：探针发的是真实 Alt↓Tab↓，必须先有 shortcutd
+# 通过协议注册的 Alt+Tab 绑定，否则面板根本不会开。lib.sh 的 smoke_init
+# 默认把 WOODLAND_SHORTCUTD 设成 off，这里要放开自动拉起。
+unset WOODLAND_SHORTCUTD
+
 SMOKE_LOG="$XDG_RUNTIME_DIR/woodland.log"
 comp_pid=""
 SOCK=""
@@ -64,6 +69,18 @@ while [ "$i" -lt 100 ]; do
     sleep 0.05; i=$((i+1))
 done
 [ -n "$SOCK" ] || smoke_fail "debug socket never appeared"
+
+# 拉起是异步的：绑定就绪之前探针按 Alt+Tab 只会"什么都不发生"，失败信息
+# 会指向面板而不是快捷键链路，所以先把等待做在这里。
+j=0
+while [ "$j" -lt 100 ]; do
+    if "$WCTL" -s "$SOCK" get_tree 2>/dev/null | jq -e \
+        '[.shortcut_manager.bindings[].key] | index("Alt+Tab") != null' >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.05; j=$((j+1))
+done
+[ "$j" -lt 100 ] || smoke_fail "woodland-shortcutd did not register Alt+Tab"
 
 # 探针自己连调试 socket：路径经环境变量传（合成器只对自己和子进程导出
 # WOODLAND_IPC，脚本这边得显式给）

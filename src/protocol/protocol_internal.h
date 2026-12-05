@@ -158,10 +158,17 @@ void woodland_proto_appearance_refresh(struct woodland_proto *proto);
 /* 快捷键族（shortcut.c）：treeland-shortcut-manager-v3 */
 bool woodland_proto_shortcut_init(struct woodland_proto *proto);
 void woodland_proto_shortcut_finish(struct woodland_proto *proto);
-/** 键盘事件先过 capture，再过已注册的 key binding；true 表示事件被消费。 */
+/**
+ * 键盘事件先过 capture，再过已注册的 key binding；true 表示事件被消费。
+ *
+ * binding_hit 非 NULL 时写回"这次消费是某个已注册绑定命中的结果"（capture
+ * 与 drain 窗口里的消费都算 false）。seat 需要用它决定要不要把这次 press
+ * 记进吞键位图——只有绑定命中的 press 才会有"必须一起吞掉的 release"。
+ */
 bool woodland_proto_shortcut_key(struct woodland_proto *proto,
                                  struct wlr_keyboard *keyboard,
-                                 const struct wlr_keyboard_key_event *event);
+                                 const struct wlr_keyboard_key_event *event,
+                                 bool *binding_hit);
 /** 指针 button / wheel 事件：pending capture 时被 interrupted 并消费。 */
 bool woodland_proto_shortcut_pointer(struct woodland_proto *proto);
 

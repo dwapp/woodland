@@ -43,6 +43,23 @@ smoke_cleanup() {
 # wctl 在 ok=false 时退出码为 1：这里要读响应，不能被 set -e 吃掉
 w() { "$WCTL" -s "$SOCK" "$@" 2>&1 || true; }
 
+# 内置键位表已经不在合成器里了：Alt+ 系快捷键由 woodland-shortcutd 通过
+# treeland-shortcut-manager-v3 注册，而自动拉起是异步的。绑定就绪之前按
+# Alt+Tab 什么都不会发生，所以断言之前先等默认表落进协议绑定列表。
+wait_for_shortcuts() {
+    _i=0
+    while [ "$_i" -lt 100 ]; do
+        if w get_tree 2>/dev/null | jq -e \
+            '[.shortcut_manager.bindings[].key] | index("Alt+Tab") != null' >/dev/null 2>&1; then
+            return 0
+        fi
+        sleep 0.05
+        _i=$((_i + 1))
+    done
+    smoke_fail "woodland-shortcutd did not register Alt+Tab: $(w get_tree | jq -c '.shortcut_manager')"
+}
+
+
 # ---------- 1. 默认只读 ----------
 echo "== disabled by default =="
 smoke_start_compositor --self-check --trace -s "$CLIENT"
@@ -64,7 +81,13 @@ stop_comp
 
 # ---------- 2. 打开之后 ----------
 echo "== enabled =="
+# lib.sh 默认把 shortcutd 关掉（它会独占 shortcut manager）；这一段要验的
+# 正是"快捷键由 shortcutd 注册"，所以这个实例必须让它自动拉起。
+# 注意 WOODLAND_SHORTCUTD 的语义是"指向二进制路径"或"关掉"，不是 on/off：
+# 置空等于关，unset 才会走默认拉起逻辑。
+unset WOODLAND_SHORTCUTD
 smoke_start_compositor --debug-ctl --self-check --trace
+wait_for_shortcuts
 "$CLIENT" --log-keys >"$XDG_RUNTIME_DIR/client1.log" 2>&1 &
 client1_pid=$!
 "$WCTL" -s "$SOCK" -t 5000 wait view_mapped >/dev/null || smoke_fail "client never mapped"
@@ -136,6 +159,15 @@ w key 2 tap | jq -e '.ok == true' >/dev/null || smoke_fail "1 tap failed"
 w key 56 release | jq -e '.ok == true' >/dev/null || smoke_fail "Alt release failed"
 "$WCTL" -s "$SOCK" -t 2000 wait workspace name=1 >/dev/null || smoke_fail "Alt+1 did not switch back"
 
+# 1b) Alt+0 -> 第 10 个工作区（工作区按名字存在，"10" 要先建出来）
+w workspace 10 | jq -e '.ok == true' >/dev/null || smoke_fail "workspace 10 failed"
+w workspace 1 | jq -e '.ok == true' >/dev/null || smoke_fail "back to workspace 1 failed"
+w key 56 press | jq -e '.ok == true' >/dev/null || smoke_fail "Alt press failed"
+w key 11 tap | jq -e '.ok == true' >/dev/null || smoke_fail "0 tap failed"
+w key 56 release | jq -e '.ok == true' >/dev/null || smoke_fail "Alt release failed"
+"$WCTL" -s "$SOCK" -t 2000 wait workspace name=10 >/dev/null || smoke_fail "Alt+0 did not switch to workspace 10"
+w workspace 1 | jq -e '.ok == true' >/dev/null || smoke_fail "back to workspace 1 failed"
+
 # 2) Alt+S 多任务视图 + Esc 关闭
 w key 56 press | jq -e '.ok == true' >/dev/null || smoke_fail "Alt press failed"
 w key 31 tap | jq -e '.ok == true' >/dev/null || smoke_fail "S tap failed"
@@ -179,7 +211,7 @@ w get_tree | jq -e ".views[] | select(.id == $ID) | .outer[0] == 0" >/dev/null \
     || smoke_fail "view did not snap to left edge"
 
 # 5) Alt+Tab 窗口切换器
-"$CLIENT" --title simple-ssd-2 >"$XDG_RUNTIME_DIR/client2.log" 2>&1 &
+"$CLIENT" --title simple-ssd-2 --log-keys >"$XDG_RUNTIME_DIR/client2.log" 2>&1 &
 client2_pid=$!
 "$WCTL" -s "$SOCK" -t 5000 wait view_mapped title=simple-ssd-2 >/dev/null || smoke_fail "2nd client never mapped"
 "$WCTL" -s "$SOCK" -t 2000 wait focus title=simple-ssd-2 >/dev/null || smoke_fail "2nd client never focused"
@@ -191,6 +223,22 @@ w key 56 release | jq -e '.ok == true' >/dev/null || smoke_fail "Alt release fai
 "$WCTL" -s "$SOCK" -t 2000 wait window_switcher active=0 >/dev/null || smoke_fail "Alt release did not commit switcher"
 AFTER_FOCUS="$(w get_focus | jq -r '.view')"
 [ "$AFTER_FOCUS" != "$BEFORE_FOCUS" ] || smoke_fail "Alt+Tab did not switch focus ($BEFORE_FOCUS -> $AFTER_FOCUS)"
+
+# 5b) Alt+F1 是同一个 taskswitch_next 动作的老键位：也开面板、松 Alt 提交
+BEFORE_F1="$(w get_focus | jq -r '.view')"
+w key 56 press | jq -e '.ok == true' >/dev/null || smoke_fail "Alt press failed (F1)"
+w key 59 tap | jq -e '.ok == true' >/dev/null || smoke_fail "F1 tap failed"
+"$WCTL" -s "$SOCK" -t 2000 wait window_switcher active=1 >/dev/null || smoke_fail "Alt+F1 did not open switcher"
+w key 56 release | jq -e '.ok == true' >/dev/null || smoke_fail "Alt release failed (F1)"
+"$WCTL" -s "$SOCK" -t 2000 wait window_switcher active=0 >/dev/null || smoke_fail "Alt release did not commit switcher (F1)"
+AFTER_F1="$(w get_focus | jq -r '.view')"
+[ "$AFTER_F1" != "$BEFORE_F1" ] || smoke_fail "Alt+F1 did not switch focus ($BEFORE_F1 -> $AFTER_F1)"
+
+# 5c) 被绑定吃掉的 Tab 不该漏给客户端：press 和它配对的 release 都要吞掉，
+#     否则客户端拿到的是没有 press 的孤儿 release。
+if grep -q '^KEY 15 ' "$XDG_RUNTIME_DIR/client1.log" "$XDG_RUNTIME_DIR/client2.log" 2>/dev/null; then
+    smoke_fail "client received a Tab key event that the shortcut should have consumed"
+fi
 smoke_stop_pid "$client2_pid" 10
 client2_pid=""
 "$WCTL" -s "$SOCK" -t 3000 wait view_count count=1 >/dev/null || smoke_fail "2nd client did not unmap"
