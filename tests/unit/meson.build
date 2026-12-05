@@ -356,6 +356,12 @@ test_dnd = executable('test_dnd', 'test_dnd.c',
   include_directories: woodland_inc,
   link_with: [dnd_lib, trace_lib, util_lib])
 test('dnd', test_dnd, suite: ['unit', 'quick'])
+test_action = executable('test_action', ['test_action.c', test_harness_src],
+  dependencies: [scene_deps, wayland_server, pangocairo, cairo, xkbcommon],
+  include_directories: woodland_inc,
+  link_with: [shell_lib, output_lib, cursor_lib, workspace_lib, ssd_lib, effect_lib, layer_lib, session_lock_lib, capture_lib, util_lib, trace_lib, dnd_lib] + xwayland_libs)
+test('action', test_action, suite: ['unit', 'quick'])
+
 test_window_menu = executable('test_window_menu', ['test_window_menu.c', test_harness_src],
   dependencies: [scene_deps, wayland_server, pangocairo, cairo, xkbcommon],
   include_directories: woodland_inc,

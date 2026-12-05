@@ -18,6 +18,7 @@
 #include <linux/input-event-codes.h>
 #include <xkbcommon/xkbcommon.h>
 
+#include "action.h"
 #include "effect.h"
 #include "scene.h"
 #include "output.h"
@@ -654,108 +655,72 @@ static void window_menu_execute_action(struct woodland_server *server,
         return;
     }
 
+    struct woodland_action_request req = {
+        .source = WOODLAND_ACTION_SOURCE_MENU,
+        .view = view,
+    };
+
     switch (it->action) {
-    case WINDOW_MENU_ACTION_MAXIMIZE: {
-        bool next_max = !woodland_view_is_maximized(view);
-        woodland_trace_add("menu", view->id, "action=maximize toggle=%d", next_max);
-        woodland_view_set_maximized(view, next_max);
+    case WINDOW_MENU_ACTION_MAXIMIZE:
+        req.action = WOODLAND_ACTION_MAXIMIZE;
+        req.enable = !woodland_view_is_maximized(view);
+        woodland_trace_add("menu", view->id, "action=maximize toggle=%d", req.enable);
         break;
-    }
     case WINDOW_MENU_ACTION_MINIMIZE:
+        req.action = WOODLAND_ACTION_MINIMIZE;
+        req.enable = true;
         woodland_trace_add("menu", view->id, "action=minimize");
-        woodland_view_set_minimized(view, true);
         break;
-    case WINDOW_MENU_ACTION_MOVE: {
+    case WINDOW_MENU_ACTION_MOVE:
+        req.action = WOODLAND_ACTION_MOVE;
+        req.warp_cursor = true;
         woodland_trace_add("menu", view->id, "action=move");
-        struct wlr_box content;
-        woodland_view_content_box(view, &content);
-        struct woodland_ssd_margins margins;
-        woodland_ssd_get_margins(view, &margins);
-        int node_x = view->scene_tree ? view->scene_tree->node.x : 0;
-        int node_y = view->scene_tree ? view->scene_tree->node.y : 0;
-        double target_x = node_x + content.x + content.width / 2.0;
-        double target_y = node_y + content.y - margins.top / 2.0;
-        if (server->cursor) {
-            wlr_cursor_warp(server->cursor, NULL, target_x, target_y);
-        }
-        server->interactive_click_to_finish = true;
-        woodland_view_begin_interactive(view, WOODLAND_CURSOR_MOVE, 0);
         break;
-    }
-    case WINDOW_MENU_ACTION_RESIZE: {
+    case WINDOW_MENU_ACTION_RESIZE:
+        req.action = WOODLAND_ACTION_RESIZE;
+        req.warp_cursor = true;
         woodland_trace_add("menu", view->id, "action=resize");
-        struct wlr_box content;
-        woodland_view_content_box(view, &content);
-        struct woodland_ssd_margins margins;
-        woodland_ssd_get_margins(view, &margins);
-        int node_x = view->scene_tree ? view->scene_tree->node.x : 0;
-        int node_y = view->scene_tree ? view->scene_tree->node.y : 0;
-        double target_x = node_x + content.x + content.width + margins.right;
-        double target_y = node_y + content.y + content.height + margins.bottom;
-        if (server->cursor) {
-            wlr_cursor_warp(server->cursor, NULL, target_x, target_y);
-        }
-        server->interactive_click_to_finish = true;
-        woodland_view_begin_interactive(view, WOODLAND_CURSOR_RESIZE,
-                                        WLR_EDGE_BOTTOM | WLR_EDGE_RIGHT);
         break;
-    }
-    case WINDOW_MENU_ACTION_FULLSCREEN: {
-        bool next_full = !woodland_view_is_fullscreen(view);
-        woodland_trace_add("menu", view->id, "action=fullscreen toggle=%d", next_full);
-        woodland_view_set_fullscreen(view, next_full, NULL);
+    case WINDOW_MENU_ACTION_FULLSCREEN:
+        req.action = WOODLAND_ACTION_FULLSCREEN;
+        req.enable = !woodland_view_is_fullscreen(view);
+        woodland_trace_add("menu", view->id, "action=fullscreen toggle=%d", req.enable);
         break;
-    }
     case WINDOW_MENU_ACTION_WORKSPACE: {
         struct woodland_workspace *target = it->action_data;
-        if (target && view->workspace != target) {
-            woodland_trace_add("menu", view->id, "action=workspace target=%s",
-                               target->name ? target->name : "");
-            woodland_view_move_to_workspace(view, target, true);
+        if (!target) {
+            return;
         }
+        req.action = WOODLAND_ACTION_MOVE_TO_WORKSPACE;
+        req.workspace = target;
+        woodland_trace_add("menu", view->id, "action=workspace target=%s",
+                           target->name ? target->name : "");
         break;
     }
     case WINDOW_MENU_ACTION_OUTPUT: {
-        struct woodland_output *target_out = it->action_data;
-        if (target_out) {
-            woodland_trace_add("menu", view->id, "action=output target=%s",
-                               target_out->wlr_output ? target_out->wlr_output->name : "");
-            struct wlr_box workarea = {0};
-            woodland_output_workarea(target_out, &workarea);
-            if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
-                shell_view_move_restore_position(view, workarea.x + 50, workarea.y + 50);
-                woodland_view_set_mode(view, woodland_view_mode(view), target_out->wlr_output);
-            } else {
-                if (view->snapped_edges != 0) {
-                    woodland_view_clear_snap(view);
-                }
-                struct woodland_ssd_margins margins;
-                woodland_ssd_get_margins(view, &margins);
-                struct wlr_box cur;
-                woodland_view_content_box(view, &cur);
-                int outer_w = cur.width + margins.left + margins.right;
-                int outer_h = cur.height + margins.top + margins.bottom;
-                struct wlr_box new_box = {
-                    .x = workarea.x + (workarea.width - outer_w) / 2,
-                    .y = workarea.y + (workarea.height - outer_h) / 2,
-                    .width = outer_w,
-                    .height = outer_h,
-                };
-                woodland_view_apply_outer_geometry(view, &new_box);
-                shell_view_schedule_configure(view);
-                woodland_view_sync_visuals(view);
-            }
-            woodland_view_update_outputs(view);
-            woodland_focus_view(view, true);
+        struct woodland_output *target = it->action_data;
+        if (!target) {
+            return;
         }
+        req.action = WOODLAND_ACTION_MOVE_TO_OUTPUT;
+        req.output = target;
+        woodland_trace_add("menu", view->id, "action=output target=%s",
+                           target->wlr_output ? target->wlr_output->name : "");
         break;
     }
     case WINDOW_MENU_ACTION_CLOSE:
+        req.action = WOODLAND_ACTION_CLOSE;
         woodland_trace_add("menu", view->id, "action=close");
-        woodland_view_close(view);
         break;
     default:
-        break;
+        return;
+    }
+
+    enum woodland_action_result result = woodland_action_run(server, &req);
+    if ((req.action == WOODLAND_ACTION_MOVE || req.action == WOODLAND_ACTION_RESIZE) &&
+        result == WOODLAND_ACTION_OK) {
+        /* 菜单触发时没有按住鼠标：下一次点击结束交互（与旧行为一致） */
+        server->interactive_click_to_finish = true;
     }
 }
 
@@ -884,6 +849,22 @@ void woodland_window_menu_show(struct woodland_view *view, double lx, double ly)
     }
 
     woodland_trace_add("menu", view->id, "show at %d,%d", x, y);
+}
+
+void woodland_window_menu_show_for_view(struct woodland_view *view)
+{
+    if (!view) {
+        return;
+    }
+    struct wlr_box content = {0};
+    woodland_view_content_box(view, &content);
+    struct woodland_ssd_margins margins = {0};
+    woodland_ssd_get_margins(view, &margins);
+    int node_x = view->scene_tree ? view->scene_tree->node.x : 0;
+    int node_y = view->scene_tree ? view->scene_tree->node.y : 0;
+    double lx = node_x + content.x - margins.left;
+    double ly = node_y + content.y;
+    woodland_window_menu_show(view, lx, ly);
 }
 
 void woodland_window_menu_hide(struct woodland_server *server)

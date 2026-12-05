@@ -97,6 +97,11 @@ bool woodland_window_menu_is_active(const struct woodland_server *server);
 void woodland_window_menu_show(struct woodland_view *view, double lx, double ly);
 
 /**
+ * 在视图标题栏左端弹出菜单（快捷键/协议触发用，锚点算法只在这里维护）。
+ */
+void woodland_window_menu_show_for_view(struct woodland_view *view);
+
+/**
  * 隐藏当前窗口菜单。
  */
 void woodland_window_menu_hide(struct woodland_server *server);

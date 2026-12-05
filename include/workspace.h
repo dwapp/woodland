@@ -26,6 +26,15 @@ void woodland_workspace_switch(struct woodland_server *server,
                                struct woodland_workspace *target);
 
 /**
+ * 相邻工作区：next=true 取后一个，否则前一个。
+ *
+ * 环形链表走到表头即表示越界，返回 NULL，不绕回（协议与快捷键都要求
+ * “不能执行的动作直接忽略”）。
+ */
+struct woodland_workspace *woodland_workspace_adjacent(struct woodland_server *server,
+                                                       bool next);
+
+/**
  * 切换工作区并处理键盘焦点。
  *
  * restore_focus=true：切完把焦点交给新工作区 z 序最上的窗口（用户按
