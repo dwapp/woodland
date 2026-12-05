@@ -78,7 +78,19 @@ int main(void)
     assert(woodland_action_run(&server, &req) == WOODLAND_ACTION_OK);
     assert(!woodland_view_is_maximized(&view));
 
-    /* 最小化 / 置顶 */
+    /* 最小化 / 全屏 / 置顶 */
+    req = (struct woodland_action_request){
+        .action = WOODLAND_ACTION_FULLSCREEN,
+        .source = WOODLAND_ACTION_SOURCE_DEBUG,
+        .view = &view,
+        .enable = true,
+    };
+    assert(woodland_action_run(&server, &req) == WOODLAND_ACTION_OK);
+    assert(woodland_view_is_fullscreen(&view));
+    req.enable = false;
+    assert(woodland_action_run(&server, &req) == WOODLAND_ACTION_OK);
+    assert(!woodland_view_is_fullscreen(&view));
+
     req = (struct woodland_action_request){
         .action = WOODLAND_ACTION_MINIMIZE,
         .source = WOODLAND_ACTION_SOURCE_DEBUG,

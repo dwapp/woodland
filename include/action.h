@@ -19,8 +19,9 @@ struct wlr_output;
  * 依赖方向是 protocol/ipc/seat/menu → action → shell 状态 API；action 不认识
  * 任何协议枚举，shell 也不 include protocol.h。
  *
- * 目前只有窗口菜单和 shortcut 接入；compositor-action、IPC ctl、foreign-toplevel
- * 仍走原来的直接调用，后续按同一接口收敛。
+ * 目前窗口菜单、shortcut、compositor-action、foreign-toplevel 的窗口/工作区/
+ * 浮层动作，以及 IPC ctl 的窗口状态与工作区命令都已接入；`move`/`resize`
+ * 这类直接几何原语仍是调试层的独立实现。
  */
 
 enum woodland_action_source {
@@ -79,6 +80,13 @@ struct woodland_action_request {
     bool enable;         /* MAXIMIZE / MINIMIZE / FULLSCREEN / ALWAYS_ON_TOP */
 
     /*
+     * FOCUS 的两种语义：
+     * - false：普通聚焦（调试 ctl 的 focus_view，调用方已保证可聚焦）；
+     * - true：强制激活（foreign-toplevel activate，需要处理锁屏/最小化）。
+     */
+    bool force_focus;
+
+    /*
      * MOVE / RESIZE 是否把光标 warp 到窗口标题栏/右下角。
      * 菜单触发的交互需要（没有按住鼠标）；快捷键触发保持原行为时传 false。
      */
@@ -102,5 +110,13 @@ enum woodland_action_result {
  */
 enum woodland_action_result woodland_action_run(struct woodland_server *server,
                                                 const struct woodland_action_request *request);
+
+/**
+ * 显示桌面当前是否处于“已隐藏”态。
+ *
+ * 只给协议适配器写 trace/结果文案用：执行仍然必须走
+ * WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE，不要拿这个查询去绕过 action 层。
+ */
+bool woodland_action_show_desktop_is_active(const struct woodland_server *server);
 
 #endif /* WOODLAND_ACTION_H */
