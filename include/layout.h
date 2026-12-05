@@ -26,8 +26,9 @@ struct woodland_output;
  *
  * 2. **stacking 是"不排"的布局，不是"没有布局"。** woodland 现有的浮动行为
  *    （层叠放置、贴边、最大化、用户拖出来的位置）全部归 stacking：它的 arrange
- *    什么都不做，窗口几何只由用户与 placement 决定。master / scrolling 则接管
- *    几何并向客户端下发 tiled 状态。所以 stacking 必须走同一个接口——否则
+ *    什么都不做，窗口几何只由用户与 placement 决定。master / scrolling /
+ *    monocle 则接管几何并向客户端下发 tiled 状态。所以 stacking 必须走同一个
+ *    接口——否则
  *    "这个工作区要不要重排"就会散成一堆 if (mode == STACKING)。
  *
  * 3. **布局只管成员。** 全屏、最大化、贴边、最小化、transient 对话框、
@@ -40,6 +41,9 @@ enum woodland_layout_mode {
     WOODLAND_LAYOUT_STACKING = 0,
     WOODLAND_LAYOUT_MASTER,
     WOODLAND_LAYOUT_SCROLLING,
+    WOODLAND_LAYOUT_MONOCLE,
+    /** 不是布局模式，只用于校验外部传入的数值；新增模式必须插在它前面。 */
+    WOODLAND_LAYOUT_MODE_COUNT,
 };
 
 /** 布局成员：一个参与平铺的窗口，以及布局自己挂在它身上的每窗口状态。 */
@@ -67,7 +71,7 @@ struct woodland_layout_member {
     struct wlr_box target;
 };
 
-/** 布局实例（每工作区一个）。ops 决定行为，其余字段是三种布局共用的状态。 */
+/** 布局实例（每工作区一个）。ops 决定行为，其余字段是各布局共用的状态。 */
 struct woodland_layout {
     const struct woodland_layout_ops *ops;
     struct woodland_workspace *workspace;

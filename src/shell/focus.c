@@ -450,11 +450,23 @@ void woodland_focus_view(struct woodland_view *view, bool raise)
     /* 由 view_state.c 统一投影（含刚从 layer 焦点退回时校正 SSD/FT 外观） */
     view_set_focused_look(view, true);
 
-    if (raise) {
+    /*
+     * monocle 的所有成员完全重叠：焦点窗口必须在 Z 序最上层，即使调用方
+     * 传了 raise=false（layer 退焦、X11 激活、焦点回退等路径也会这样调）。
+     * 否则键盘焦点和肉眼可见的窗口会是两个不同的窗口。
+     */
+    bool monocle_member = view->workspace &&
+        woodland_layout_mode(&view->workspace->layout) == WOODLAND_LAYOUT_MONOCLE &&
+        woodland_layout_view_is_tiled(view);
+    if (raise || monocle_member) {
         view_raise(view);
     }
     server->focused_view = view;
-    /* scrolling 以焦点列定位视口；焦点变化必须重排，否则新焦点可能在屏外。 */
+    /*
+     * scrolling 以焦点列定位视口；焦点变化必须重排，否则新焦点可能在屏外。
+     * monocle 的几何对全部成员相同，只要上面的 view_raise() 把焦点窗口抬到
+     * 最上层，不需要再发一轮 configure。
+     */
     if (view->workspace && prev != view &&
         woodland_layout_mode(&view->workspace->layout) == WOODLAND_LAYOUT_SCROLLING &&
         woodland_layout_view_is_tiled(view)) {

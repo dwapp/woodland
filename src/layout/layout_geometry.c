@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * 三种布局共享的几何工具：成员计数、应用外框、尺寸夹取。
+ * 各布局共享的几何工具：成员计数、应用外框、尺寸夹取。
  *
  * 应用外框走 placement 的 woodland_view_apply_outer_geometry()——它已经处理
  * 了"外框减去 SSD 边距 = 内容尺寸"这条换算，布局不该再实现一遍（两套换算

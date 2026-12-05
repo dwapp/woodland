@@ -1,14 +1,14 @@
 # 工作区布局与平铺几何规格
 
 > 日期：2026-12-06
-> 状态：已实现（stacking / master / scrolling）
-> 参考语义：mango 的 `scroller`、焦点列定位、列/区权重归一化与 smartgaps；
-> 接口与生命周期为 woodland 自有设计。
+> 状态：已实现（stacking / master / scrolling / monocle）
+> 参考语义：mango 的 `scroller`、`monocle`、焦点列定位、列/区权重归一化与
+> smartgaps；接口与生命周期为 woodland 自有设计。
 
 ## 1. 目标与边界
 
-每个工作区独立选择布局。`stacking` 保持既有浮动行为，`master` 与
-`scrolling` 接管普通 toplevel 的几何；切换布局不改变窗口归属。
+每个工作区独立选择布局。`stacking` 保持既有浮动行为，`master`、`scrolling`
+与 `monocle` 接管普通 toplevel 的几何；切换布局不改变窗口归属。
 
 布局层只回答两个问题：
 
@@ -22,7 +22,8 @@
 
 非目标：
 
-- 不做 tab 组、dwindle、交互式拖边调比例。
+- 不做 tab 组、dwindle、交互式拖边调比例；monocle 只实现窗口重叠与焦点
+  轮换，不实现 mango 的 tab bar 合并。
 - 不做 launch token 预留或 per-workspace 布局持久化。
 - shortcut 协议适配器尚未翻译 `LAYOUT_SET` / `LAYOUT_FOCUS_DIR`，运行时入口
   是 `wctl`，默认值入口是配置。
@@ -38,6 +39,7 @@ src/layout/layout_geometry.c  workarea、尺寸夹取、外框下发
 src/layout/layout_stacking.c no-op 真布局
 src/layout/layout_master.c   master/stack 两区
 src/layout/layout_scrolling.c 横向列与焦点视口
+src/layout/layout_monocle.c  全区域重叠与焦点轮换
 ```
 
 `src/shell/meson.build` 把这些源文件编入 `shell_lib`，而不是另建循环依赖
@@ -61,7 +63,8 @@ struct woodland_layout_ops {
 
 只有 `arrange` 必需。`attach` 在成员入表时调用；切换布局时，保留下来的成员
 也会重新 `attach`，例如 master → scrolling 必须分配列号。`detach` 在成员
-移除前调用。方向导航到边界返回 `NULL`，不绕回。
+移除前调用。master/scrolling 的方向导航到边界返回 `NULL`，不绕回；monocle
+没有空间方向，按成员表顺序首尾相接。
 
 `woodland_layout_arrange()` 的顺序固定：
 
@@ -97,10 +100,13 @@ initial commit 时 `view->workspace` 可能仍为 NULL，`would_tile` 允许调�
 给出目标工作区；一旦已有归属且不同，立即拒绝。
 
 成员增删、状态变化、unmap/destroy、跨工作区迁移、输出换绑、焦点进入
-scrolling 成员都会触发布局重排。unmap/destroy 必须先摘成员、摘
-`server->views` 并清 `mapped`，再重排原工作区，避免把正在销毁的窗口加回来。
+scrolling 成员都会触发布局重排。monocle 的所有成员几何相同，焦点切换只由
+`woodland_focus_view()` 提升 Z 序（包括 `raise=false` 的焦点回退路径），不再发
+configure；切入该布局或激活该工作区时也会主动补齐一次。unmap/destroy 必须先摘
+成员、摘 `server->views` 并清 `mapped`，再重排原工作区，避免把正在销毁的
+窗口加回来。
 
-## 5. 三种布局的几何
+## 5. 四种布局的几何
 
 ### 5.1 Master
 
@@ -117,7 +123,19 @@ smartgaps 生效。列内成员纵向按权重堆叠。
 
 焦点落到另一个成员时立即重排，使新焦点列进入视口。没有焦点时退回第一列。
 
-### 5.3 权重与上限
+### 5.3 Monocle
+
+所有成员都拿到同一份工作区可用区外框，四边均发送 tiled 状态；合成器不隐藏
+成员，而是由焦点层保证当前焦点窗口位于 Z 序最上层，即使调用方传了
+`raise=false`。因此焦点切换没有 configure 往返，也不会出现新窗口从旧几何跳到整块可用区的
+一帧。尺寸仍经过客户端 min/max 夹取；最小尺寸大于可用区时贴左上，右侧/底部
+允许被裁。
+
+方向导航不区分横纵：forward 沿成员表切到下一个，backward 切到上一个，首尾
+相接；只有一个成员或来源不在成员表时返回 `NULL`。它不是 fullscreen 或
+maximized，layer-shell 的 exclusive zone 仍然生效。
+
+### 5.4 权重与上限
 
 新成员的 `weight = 0` 表示未设置。排布时，未设置成员取"已有正权重的平均
 值"，而不是恒定 1.0。归一化只在局部数组里计算，不写回成员；否则自动补的
@@ -174,7 +192,7 @@ X11 `ConfigureRequest` 收到平铺窗口的位置/尺寸请求时，不应用�
 ```toml
 [general]
 workspace_count = 4
-default_layout = "master"   # stacking / master / scrolling
+default_layout = "master"   # stacking / master / scrolling / monocle
 ```
 
 `default_layout` 用于新建工作区，不追溯修改已有工作区。运行时：
@@ -183,6 +201,7 @@ default_layout = "master"   # stacking / master / scrolling
 woodland --debug-ctl
 wctl layout master
 wctl layout scrolling 2
+wctl layout monocle 3
 wctl layout stacking 1
 ```
 
@@ -192,12 +211,17 @@ wctl layout stacking 1
 ## 9. 验证
 
 `tests/unit/test_layout.c` 覆盖模式解析、stacking no-op、master 两区/邻居、
-scrolling 列/焦点/邻居、权重归一化不写回、成员排除、65 成员无硬上限、
-每工作区独立、初始协商预判、离开成员撤销 tiled、SSD/margins 与请求拦截。
+scrolling 列/焦点/邻居、monocle 全区域重叠与循环邻居、平铺布局间往返、
+权重归一化不写回、成员排除、65 成员无硬上限、每工作区独立、初始协商预判、
+离开成员撤销 tiled、SSD/margins 与请求拦截；`test_config.c` 覆盖
+`default_layout="monocle"`。
 
 协议级验证使用 `tests/smoke/deco_probe`：master 下 `tiled=true`、协商为
 `server_side`、SSD 不存在且 margins 为零；最大化退出成员表后恢复 SSD，
-取消最大化及切回 stacking 后状态按预期往返。
+取消最大化及切回 stacking 后状态按预期往返。monocle 另用两个 `deco_probe`
+做过本地手工验证：运行时切换后两个客户端取得同一可用区外框，均不画 SSD，
+`focus_view` 与最小化触发的 `raise=false` 焦点回退都会把焦点窗口抬到 Z 序
+最上层。
 
 本地基线：
 

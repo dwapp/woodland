@@ -413,8 +413,8 @@ void woodland_view_map(struct woodland_view *view)
         woodland_view_place_initial(view);
     }
     /*
-     * 平铺布局接管几何：place_initial 只管浮动窗口，master/scrolling 的成员
-     * 由所在工作区的布局排布。stacking 工作区下这条是 no-op（成员表恒空）。
+     * 平铺布局接管几何：place_initial 只管浮动窗口，master/scrolling/monocle
+     * 的成员由所在工作区的布局排布。stacking 工作区下这条是 no-op（成员表恒空）。
      *
      * 排在建 SSD **之前**：arrange 会重建成员表并对齐装饰状态，平铺成员在那里
      * 就已经把 SSD 摘掉了；先建后毁是白折腾一轮节点创建。

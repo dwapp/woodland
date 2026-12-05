@@ -5,6 +5,7 @@
 #include <string.h>
 #include <unistd.h>
 
+#include "layout.h"
 #include "placement.h"
 #include "util/json.h"
 #include "woodland.h"
@@ -73,6 +74,7 @@ static void test_parse_valid_toml(void)
                        "[general]\n"
                        "placement_policy = \"center\"\n"
                        "workspace_count = 8\n"
+                       "default_layout = \"monocle\"\n"
                        "focus_policy = \"sloppy\"\n"
                        "snap_distance = 35\n"
                        "allow_tearing = true\n"
@@ -138,6 +140,7 @@ static void test_parse_valid_toml(void)
     assert(cfg->general.placement_policy == WOODLAND_PLACE_CENTER);
     assert(cfg->general.placement_specified);
     assert(cfg->general.workspace_count == 8);
+    assert(cfg->general.default_layout == WOODLAND_LAYOUT_MONOCLE);
     assert(cfg->general.focus_follows_mouse);
     assert(cfg->general.snap_distance == 35);
     assert(cfg->general.allow_tearing);
