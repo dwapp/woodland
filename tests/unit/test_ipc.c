@@ -94,6 +94,25 @@ int main(void) {
     assert(strstr(buf, "\"name\":\"wait\"") != NULL);
     assert(strstr(buf, "\"fields\":[{\"name\":") != NULL);
 
+    /*
+     * 别名路由：命令表化之后，别名只活在 ipc_commands[].names[] 里——写错一个
+     * 字符、或者漏了一条，既没有编译期报错，也不会被 canonical 名的用例发现。
+     * 这里只断言"路由到了正确 handler"（响应里的 cmd 字段），不假设 handler
+     * 本身成功（self_check 在空 server 上会真报 failures，reload 无配置文件返回
+     * ok:false，都属于正常）。
+     */
+    (void)dispatch_cmd(&server, "self-check", buf, sizeof(buf));
+    assert(strstr(buf, "\"cmd\":\"self_check\"") != NULL);
+    assert(strstr(buf, "unknown command") == NULL);
+
+    assert(dispatch_cmd(&server, "config", buf, sizeof(buf)));
+    assert(strstr(buf, "\"cmd\":\"get_config\"") != NULL);
+    assert(strstr(buf, "unknown command") == NULL);
+
+    (void)dispatch_cmd(&server, "reload", buf, sizeof(buf));
+    assert(strstr(buf, "\"cmd\":\"reload_config\"") != NULL);
+    assert(strstr(buf, "unknown command") == NULL);
+
     /* pixel: 参数错误与无渲染器安全报错 */
     assert(!dispatch_cmd(&server, "pixel", buf, sizeof(buf)));
     assert(strstr(buf, "\"ok\":false") != NULL);
