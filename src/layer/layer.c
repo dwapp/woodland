@@ -198,6 +198,16 @@ static void seat_set_focus_layer(struct woodland_server *server,
         return;
     }
     server->focused_layer = layer_surface;
+    /*
+     * active_group 的语义是"键盘焦点所在输出的工作区组"。layer 可以在第二
+     * 输出上拿焦点（点击、map 时的 on-demand），此时必须把记账切过去，
+     * 否则工作区动作 / get_tree / show-desktop 仍指向旧输出。
+     * 只同步记账，不切工作区树：layer 浮在所有工作区之上。
+     */
+    if (layer_surface->output) {
+        struct woodland_output *output = layer_surface->output->data;
+        woodland_workspace_set_focus_output(server, output);
+    }
     woodland_focus_yield_to_layer(server);
     woodland_seat_focus_surface(server, layer_surface->surface);
 }

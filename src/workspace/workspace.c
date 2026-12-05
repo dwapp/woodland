@@ -205,6 +205,10 @@ static bool output_is_live(struct woodland_server *server,
     if (!server || !output || !server->outputs.next) {
         return false;
     }
+    /* 被 --off 禁用的输出仍在链表里，但不能承载可见的工作区组。 */
+    if (output->wlr_output && !output->wlr_output->enabled) {
+        return false;
+    }
     struct woodland_output *it;
     wl_list_for_each(it, &server->outputs, link) {
         if (it == output) {
@@ -217,7 +221,7 @@ static bool output_is_live(struct woodland_server *server,
 static void workspace_group_bind(struct woodland_workspace_group *group,
                                  struct woodland_output *output)
 {
-    if (!group || !output || !output->wlr_output) {
+    if (!group || !output || !output->wlr_output || !output->wlr_output->enabled) {
         return;
     }
     if (group->output == output) {
@@ -295,6 +299,21 @@ struct woodland_workspace *woodland_workspace_active_for_output(
     return server ? server->active_workspace : NULL;
 }
 
+void woodland_workspace_set_focus_output(struct woodland_server *server,
+                                         struct woodland_output *output)
+{
+    if (!server || !output) {
+        return;
+    }
+    struct woodland_workspace_group *group =
+        woodland_workspace_group_for_output(server, output);
+    if (!group) {
+        return;
+    }
+    server->active_group = group;
+    server->active_workspace = group->active;
+}
+
 bool woodland_workspace_is_active(const struct woodland_workspace *workspace)
 {
     if (!workspace) {
@@ -329,7 +348,7 @@ void woodland_workspace_sync_outputs(struct woodland_server *server)
     if (server->outputs.next) {
         struct woodland_output *output;
         wl_list_for_each(output, &server->outputs, link) {
-            if (!output->wlr_output) {
+            if (!output->wlr_output || !output->wlr_output->enabled) {
                 continue;
             }
             if (woodland_workspace_group_for_output(server, output)) {
@@ -351,12 +370,12 @@ void woodland_workspace_sync_outputs(struct woodland_server *server)
         }
     }
 
-    if (!server->active_group) {
-        struct woodland_workspace_group *first = NULL;
-        server->active_group = wl_container_of(server->workspace_groups.next,
-                                               first, link);
-    }
-    if (server->active_group && !server->active_group->output) {
+    /*
+     * active_group 优先落在有绑定输出的组上，避免指向一个被禁用/拔掉输出
+     * 的隐藏组（那时 active_workspace 指向的树显示不出来，且没有 visible
+     * 的窗口可聚焦）。所有输出都不可用时才退回第一组。
+     */
+    if (!server->active_group || !server->active_group->output) {
         struct woodland_workspace_group *bound = NULL;
         wl_list_for_each(group, &server->workspace_groups, link) {
             if (group->output) {
@@ -366,6 +385,10 @@ void woodland_workspace_sync_outputs(struct woodland_server *server)
         }
         if (bound) {
             server->active_group = bound;
+        } else if (!server->active_group) {
+            struct woodland_workspace_group *first = NULL;
+            server->active_group = wl_container_of(server->workspace_groups.next,
+                                                   first, link);
         }
     }
     server->active_workspace = server->active_group ? server->active_group->active : NULL;
@@ -385,6 +408,14 @@ static void handle_output_removed(struct wl_listener *listener, void *data)
 {
     struct woodland_server *server =
         wl_container_of(listener, server, workspace_output_removed);
+    woodland_workspace_sync_outputs(server);
+    (void)data;
+}
+
+static void handle_output_enabled_changed(struct wl_listener *listener, void *data)
+{
+    struct woodland_server *server =
+        wl_container_of(listener, server, workspace_output_enabled_changed);
     woodland_workspace_sync_outputs(server);
     (void)data;
 }
@@ -425,6 +456,9 @@ bool woodland_workspace_init(struct woodland_server *server)
     if (!server->output_removed.listener_list.next) {
         wl_signal_init(&server->output_removed);
     }
+    if (!server->output_enabled_changed.listener_list.next) {
+        wl_signal_init(&server->output_enabled_changed);
+    }
 
     server->ext_workspace_manager =
         wlr_ext_workspace_manager_v1_create(server->display, EXT_WORKSPACE_VERSION);
@@ -450,6 +484,9 @@ bool woodland_workspace_init(struct woodland_server *server)
     woodland_listener_connect(&server->workspace_output_removed,
                           &server->output_removed, handle_output_removed,
                           "workspace.output_removed");
+    woodland_listener_connect(&server->workspace_output_enabled_changed,
+                          &server->output_enabled_changed, handle_output_enabled_changed,
+                          "workspace.output_enabled_changed");
 
     woodland_workspace_sync_outputs(server);
     return true;
@@ -459,6 +496,15 @@ void woodland_workspace_finish(struct woodland_server *server)
 {
     if (!server) {
         return;
+    }
+    /*
+     * server_finish 会在 init 的任何阶段失败后调用，包括 workspace_init 之前
+     * （场景守卫、backend、renderer 等早期失败）。那时这条链表还是零初始化的，
+     * wl_list_for_each_safe 会解引用 NULL。server_create 已经 init 过一次，
+     * 这里再兜底是给绕过 server_create 的单测/嵌用方用的。
+     */
+    if (!server->workspace_groups.next) {
+        wl_list_init(&server->workspace_groups);
     }
     if (server->ext_workspace_manager &&
         server->ext_workspace_commit.link.next && server->ext_workspace_commit.link.prev) {
@@ -471,6 +517,10 @@ void woodland_workspace_finish(struct woodland_server *server)
     if (server->workspace_output_removed.link.next &&
         server->workspace_output_removed.link.prev) {
         wl_list_remove(&server->workspace_output_removed.link);
+    }
+    if (server->workspace_output_enabled_changed.link.next &&
+        server->workspace_output_enabled_changed.link.prev) {
+        wl_list_remove(&server->workspace_output_enabled_changed.link);
     }
 
     struct woodland_workspace_group *group, *tmp;
@@ -530,6 +580,16 @@ void woodland_workspace_switch_focus(struct woodland_server *server,
         return;
     }
     struct woodland_workspace_group *group = target->group;
+    /*
+     * 输出被拔掉后组的 ext-workspace handle 按设计继续存在，客户端仍可能
+     * 发 ACTIVATE。若接受，active_group/active_workspace 会指向一个隐藏的
+     * 场景树，而 sync_outputs 要等下一次输出事件才会纠正——期间用户看到
+     * 的是黑屏、焦点也回不来。这里直接拒绝这类游离组。
+     */
+    if (!group->output) {
+        wlr_log(WLR_INFO, "rejecting activation of detached workspace %s", target->name);
+        return;
+    }
     bool group_changed = server->active_group != group;
     if (!group_changed && target == group->active) {
         return;
@@ -565,7 +625,12 @@ void woodland_workspace_switch_focus(struct woodland_server *server,
     woodland_layer_update_top_layer_visibility(server);
 
     if (restore_focus) {
-        woodland_focus_fallback(server);
+        /*
+         * 限定在目标组：全局 fallback 的 topmost 会扫所有绑定输出的活动
+         * 工作区，若旧输出有更高 z 的视图，聚焦它会把 active_group 又切回
+         * 旧输出，抵消这次切换（甚至让键盘焦点和场景树不一致）。
+         */
+        woodland_focus_fallback_in_group(server, group);
     }
 
     woodland_signal_emit(&server->workspace_changed, target);
