@@ -52,7 +52,7 @@ smoke_cleanup() {
 }
 
 SMOKE_FLAGS="--self-check --trace"
-"$BIN" --self-check --trace >"$SMOKE_LOG" 2>&1 &
+"$BIN" --self-check --trace -c "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 comp_pid=$!
 
 # 等 wayland socket 与调试 socket 都就绪

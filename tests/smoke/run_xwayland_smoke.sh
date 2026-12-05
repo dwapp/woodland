@@ -72,7 +72,7 @@ smoke_cleanup() {
 
 SMOKE_LOG="$WORK/comp.log"
 WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 \
-    "$BIN" >"$SMOKE_LOG" 2>&1 &
+    "$BIN" --config "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 SMOKE_COMP_PID=$!
 
 smoke_wait_wayland 50 || { echo "wayland socket did not appear" >&2; exit 1; }

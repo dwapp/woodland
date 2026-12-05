@@ -63,7 +63,7 @@ EOF
 {"corner_radius":12}
 EOF
     SMOKE_LOG="$XDG_RUNTIME_DIR/compositor.$2.log"
-    "$BIN" --self-check --trace >"$SMOKE_LOG" 2>&1 &
+    "$BIN" --self-check --trace -c "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
     comp_pid=$!
 
     SOCK=""

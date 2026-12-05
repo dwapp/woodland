@@ -31,6 +31,15 @@
 - **规范**：`tests/smoke/lib.sh` 中的 `smoke_init()` 统一将 `WOODLAND_SHORTCUTD=off` 写入环境。要测试 shortcutd 自身的拉起机制，请参考 `tests/smoke/run_shortcutd_smoke.sh`。
 - **要验内置快捷键的用例必须反着来**：合成器已经没有内置键位表，`Alt+Tab` 这类键只在 shortcutd 注册成功后才存在。做法是启动前 `unset WOODLAND_SHORTCUTD`（注意该变量的语义是"二进制路径"，设成 `on` 会被当成路径覆盖并回退，`off` 或空串才是关闭），启动后轮询 `get_tree` 直到 `.shortcut_manager.bindings[].key` 出现目标组合，再注入按键。参考 `run_debug_ctl_smoke.sh` 的 `wait_for_shortcuts()`：不等就注入，会稳定地"什么都没发生"。
 
+### 宿主 `~/.config/woodland/config.toml` 会泄漏进冒烟测试
+- **现象**：本机 `~/.config/woodland/config.toml` 里写了 `workspace_count = 4`、`default_layout = "master"` 时，`smoke-compositor-action` 的"10 个工作区"断言挂掉；本机没有这份配置时一切正常。
+- **原因**：`woodland_config_resolve_path()` 按 `$XDG_CONFIG_HOME/woodland/config.toml` → `$HOME/.config/woodland/config.toml` → `$XDG_CONFIG_DIRS` → `/etc/xdg` 顺序回退。脚本把 `XDG_CONFIG_HOME` 指向空目录只是屏蔽了第一站，第二站仍会读回宿主的真实 `$HOME`。
+- **规范**：`smoke_init()` 统一把 `HOME` 指到 `mktemp -d` 的临时目录，并在退出时清理；同时 `tests/smoke/lib.sh` 提供 `smoke_config_path()`，返回当前隔离目录下 `woodland/config.toml` 的绝对路径（不存在就建空文件）。
+- **启动合成器必须带显式配置文件**：
+  - 优先用 `smoke_start_compositor`，它会在调用方没给 `-c/--config` 时自动注入 `--config "$(smoke_config_path)"`；
+  - 自己直接起 `"$BIN"` 的脚本（如 `run_action_smoke.sh`、`run_bg_effect_smoke.sh`）必须显式写 `-c "$(smoke_config_path)"`（或等价的 `--config`）。需要自定义配置时，先写回同一个路径再启动，见 `run_bg_effect_smoke.sh` 的两轮特效开关；`run_multitask_smoke.sh` 已自带 `-c`，helper 不会重复注入。
+- **验证**：故意在宿主 `~/.config/woodland/config.toml` 里写非默认 `workspace_count`，跑 `meson test -C build --suite quick`，所有冒烟仍应通过。失败现场的 `meta.txt` 会记录 `home` 与 `config` 两项，便于确认隔离是否生效。
+
 ### 冒烟脚本规范：必须转储现场，严禁 `cat 日志; exit 1`
 - **规范**：每个冒烟脚本必须遵循标准生命周期：
   ```bash

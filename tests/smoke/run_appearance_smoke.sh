@@ -35,7 +35,7 @@ mkdir -p "$XDG_CONFIG_HOME/woodland" "$XDG_DATA_HOME"
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
 SMOKE_FLAGS="--trace"
 SMOKE_LOG="$XDG_RUNTIME_DIR/log"
-"$BIN" --trace >"$SMOKE_LOG" 2>&1 &
+"$BIN" --trace -c "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 pid=$!
 deco_pid=""
 smoke_cleanup() {
@@ -264,7 +264,7 @@ kill -TERM "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
 
 # 重启时保留同一个 XDG_CONFIG_HOME / XDG_RUNTIME_DIR，让 appearance.json 还在
-"$BIN" --trace >"$SMOKE_LOG" 2>&1 &
+"$BIN" --trace -c "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 pid=$!
 i=0
 while [ "$(ls "$XDG_RUNTIME_DIR/" 2>/dev/null | grep -c '^wayland-')" -eq 0 ] \

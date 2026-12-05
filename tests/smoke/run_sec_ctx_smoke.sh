@@ -29,7 +29,7 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 SMOKE_FLAGS="--trace"
 SMOKE_LOG="$XDG_RUNTIME_DIR/log"
-"$BIN" --trace >"$SMOKE_LOG" 2>&1 &
+"$BIN" --trace -c "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 pid=$!
 
 probe_pid=""

@@ -29,7 +29,7 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
 SMOKE_FLAGS="--trace --debug-ctl"
 SMOKE_LOG="$XDG_RUNTIME_DIR/log"
-"$BIN" --trace --debug-ctl >"$SMOKE_LOG" 2>&1 &
+"$BIN" --trace --debug-ctl -c "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 pid=$!
 smoke_cleanup() {
     kill -TERM "$pid" 2>/dev/null || true

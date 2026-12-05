@@ -29,7 +29,7 @@ mkdir -p "$XDG_CONFIG_HOME" "$XDG_DATA_HOME"
 export WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1
 
 SMOKE_LOG="$XDG_RUNTIME_DIR/log"
-"$BIN" >"$SMOKE_LOG" 2>&1 &
+"$BIN" --config "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 pid=$!
 smoke_cleanup() {
     kill -TERM "$pid" 2>/dev/null || true
@@ -87,7 +87,7 @@ kill -TERM "$pid" 2>/dev/null || true
 wait "$pid" 2>/dev/null || true
 rm -f "$XDG_RUNTIME_DIR"/wayland-* "$XDG_RUNTIME_DIR"/*.lock
 
-"$BIN" >"$SMOKE_LOG.restart" 2>&1 &
+"$BIN" --config "$(smoke_config_path)" >"$SMOKE_LOG.restart" 2>&1 &
 pid=$!
 i=0
 while [ "$(ls "$XDG_RUNTIME_DIR/" 2>/dev/null | grep -c '^wayland-')" -eq 0 ] \
@@ -138,7 +138,7 @@ mv "$config.new" "$config"
 grep -q 'smoke-workspace-2.jpg' "$config" \
     || smoke_fail "could not patch the second workspace in the config"
 
-"$BIN" >"$SMOKE_LOG.workspace" 2>&1 &
+"$BIN" --config "$(smoke_config_path)" >"$SMOKE_LOG.workspace" 2>&1 &
 pid=$!
 i=0
 while [ "$(ls "$XDG_RUNTIME_DIR/" 2>/dev/null | grep -c '^wayland-')" -eq 0 ] \

@@ -52,7 +52,7 @@ WORK="$(mktemp -d)"
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 SMOKE_FLAGS="--trace"
 SMOKE_LOG="$WORK/comp.log"
-"$BIN" --trace >"$SMOKE_LOG" 2>&1 &
+"$BIN" --trace -c "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 pid=$!
 x_pids=""
 

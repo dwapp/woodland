@@ -10,7 +10,7 @@ BIN="${1:-./build/src/woodland}"
 # 日志落到文件而不是终端：退出码之外的东西（启动告警、崩溃栈）才是证据
 SMOKE_LOG="$(mktemp)"
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 "$BIN" \
-    >"$SMOKE_LOG" 2>&1 &
+    --config "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 pid=$!
 
 # 等待事件循环就绪
@@ -56,7 +56,7 @@ else
     FAIL_LOG="$(mktemp)"
     fail_rc=0
     WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 WLR_RENDERER_FORCE_SOFTWARE=1 \
-        timeout 3 "$BIN" >"$FAIL_LOG" 2>&1 || fail_rc=$?
+        timeout 3 "$BIN" --config "$(smoke_config_path)" >"$FAIL_LOG" 2>&1 || fail_rc=$?
     if [ "$fail_rc" -ge 128 ]; then
         echo "--- startup-failure log:" >&2
         tail -5 "$FAIL_LOG" >&2 || :
