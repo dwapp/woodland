@@ -27,13 +27,18 @@ struct wlr_output;
  * 仍走各自原有路径。
  */
 
+/*
+ * 动作来源：调用方自报“谁发起的”，纯诊断元数据 —— 执行路径不读它。
+ *
+ * 合成器已经没有内置键位表了（`Alt+Tab` 那批全由 shortcut 协议注册进来），
+ * 所以这里没有 BUILTIN：键位来源只剩 SHORTCUT，别再加回去。
+ */
 enum woodland_action_source {
     WOODLAND_ACTION_SOURCE_SHORTCUT,
     WOODLAND_ACTION_SOURCE_MENU,
     WOODLAND_ACTION_SOURCE_COMPOSITOR_ACTION,
     WOODLAND_ACTION_SOURCE_FOREIGN_TOPLEVEL,
     WOODLAND_ACTION_SOURCE_DEBUG,
-    WOODLAND_ACTION_SOURCE_BUILTIN,
     WOODLAND_ACTION_SOURCE_XDG_ACTIVATION,
     WOODLAND_ACTION_SOURCE_WINE,
     WOODLAND_ACTION_SOURCE_DDE_SHELL,
@@ -72,7 +77,10 @@ enum woodland_action {
     /*
      * 打开窗口切换器（“按住 Alt 连按 Tab、松开才提交”那个模型）。
      * enable 是方向：true 沿 z 序往后选（Alt+Tab），false 往前（Alt+Shift+Tab）。
-     * 没有可切候选时返回 NO_VIEW —— 调用方据此决定不要吞掉这一下按键。
+     * same_app 只对这一个动作有效：候选只留 app_id 与当前窗口相同的那批
+     * （treeland 的 taskswitch_sameapp_next/prev，习惯键 Alt+`）。
+     * 没有可切候选时返回 NO_VIEW —— 调用方据此决定不要吞掉这一下按键；
+     * 同 app 只剩自己一个时也算没有候选（不弹“只有一行”的面板）。
      */
     WOODLAND_ACTION_WINDOW_SWITCHER,
 };
@@ -91,6 +99,7 @@ struct woodland_action_request {
 
     uint32_t tile_edges; /* TILE */
     bool enable;         /* MAXIMIZE / MINIMIZE / FULLSCREEN / ALWAYS_ON_TOP */
+    bool same_app;       /* WINDOW_SWITCHER：只切 app_id 相同的窗口 */
 
     /*
      * FOCUS 的两种语义：

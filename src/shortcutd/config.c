@@ -450,6 +450,12 @@ static const struct wsd_default wsd_defaults[] = {
     {"Alt+Shift+Tab", WSD_FLAG_PRESS, WSD_ACTION_TASKSWITCH_PREV, NULL},
     /* 老键位：等价于"下一个窗口"，现在和 Alt+Tab 一样走切换器面板 */
     {"Alt+F1", WSD_FLAG_PRESS, WSD_ACTION_TASKSWITCH_NEXT, NULL},
+    /*
+     * 同 app 切换（Windows / KDE 的 Alt+` 习惯）：候选只留 app_id 与当前窗口
+     * 相同的那些。只剩自己一个窗口时什么都不会发生（不弹"只有一行"的面板）。
+     */
+    {"Alt+grave", WSD_FLAG_PRESS, WSD_ACTION_TASKSWITCH_SAMEAPP_NEXT, NULL},
+    {"Alt+Shift+grave", WSD_FLAG_PRESS, WSD_ACTION_TASKSWITCH_SAMEAPP_PREV, NULL},
     {"Alt+S", WSD_FLAG_PRESS, WSD_ACTION_TOGGLE_MULTITASK_VIEW, NULL},
     {"Alt+1", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_1, NULL},
     {"Alt+2", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_2, NULL},

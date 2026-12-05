@@ -154,6 +154,7 @@ PortableText 解析对这两者都不敏感。
 | `Alt+Space` | `show_window_menu` | 合成器动作 |
 | `Alt+Tab` / `Alt+Shift+Tab` | `taskswitch_next` / `taskswitch_prev` | 合成器动作（窗口切换器） |
 | `Alt+F1` | `taskswitch_next`（老键位，等同"下一个窗口"） | 合成器动作 |
+| `Alt+grave` / `Alt+Shift+grave` | `taskswitch_sameapp_next` / `_prev`（只切同 `app_id` 的窗口，只剩自己一个时什么都不发生） | 合成器动作（窗口切换器过滤变体） |
 | `Alt+S` | `toggle_multitask_view` | 合成器动作 |
 | `Meta+Up` / `Meta+Down` | `maximize` / `cancel_maximize` | 合成器动作 |
 | `Meta+M` | `minimize` | 合成器动作 |

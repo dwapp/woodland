@@ -204,14 +204,14 @@ static void test_classify(void)
         assert(woodland_shortcut_action_classify(value) ==
                WOODLAND_SC_ACTION_MULTITASK);
     }
-    for (uint32_t value = 28; value <= 29; value++) {
+    /*
+     * 28..31 全归 TASKSWITCH：next/prev 切全部窗口，sameapp_next/prev 先按
+     * 当前窗口的 app_id 过滤。分类相同很关键——seat 只在 TASKSWITCH 这类上
+     * 做"没候选就不吞键"，sameapp 只剩自己一个窗口时同样不许吞。
+     */
+    for (uint32_t value = 28; value <= 31; value++) {
         assert(woodland_shortcut_action_classify(value) ==
                WOODLAND_SC_ACTION_TASKSWITCH);
-    }
-    /* sameapp 变体要"同 app_id 过滤"，woodland 没有这个选择器 */
-    for (uint32_t value = 30; value <= 31; value++) {
-        assert(woodland_shortcut_action_classify(value) ==
-               WOODLAND_SC_ACTION_UNSUPPORTED);
     }
     for (uint32_t value = 32; value <= 39; value++) {
         assert(woodland_shortcut_action_classify(value) == WOODLAND_SC_ACTION_TILE);
