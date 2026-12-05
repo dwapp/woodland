@@ -198,7 +198,7 @@ static void mv_render_workspace_item(struct woodland_multitask_view *mv, int ind
     bool is_selected = (it->workspace == mv->selected_workspace);
     bool is_hovered = (index == mv->hovered_workspace);
     double ar, ag, ab;
-    woodland_ui_accent_rgb(mv->server, &ar, &ag, &ab);
+    woodland_ui_accent_rgb(mv->server ? mv->server->config : NULL, &ar, &ag, &ab);
 
     woodland_ui_rounded_rect(cr, 1.0, 1.0, it->box.width - 2.0, it->box.height - 2.0, 8.0);
     if (is_selected) {
@@ -228,7 +228,8 @@ static void mv_render_workspace_item(struct woodland_multitask_view *mv, int ind
     }
 
     PangoLayout *layout = pango_cairo_create_layout(cr);
-    PangoFontDescription *desc = pango_font_description_from_string(woodland_ui_font_desc(mv->server));
+    PangoFontDescription *desc = pango_font_description_from_string(
+        woodland_ui_font_desc(mv->server ? mv->server->config : NULL));
     if (desc) {
         pango_layout_set_font_description(layout, desc);
         pango_font_description_free(desc);
@@ -289,7 +290,8 @@ static void mv_render_empty_hint(struct woodland_multitask_view *mv)
 
     const char *msg = woodland_ui_is_zh_locale() ? "当前工作区无打开窗口" : "No Open Windows";
     PangoLayout *layout = pango_cairo_create_layout(cr);
-    PangoFontDescription *desc = pango_font_description_from_string(woodland_ui_font_desc(mv->server));
+    PangoFontDescription *desc = pango_font_description_from_string(
+        woodland_ui_font_desc(mv->server ? mv->server->config : NULL));
     if (desc) {
         pango_layout_set_font_description(layout, desc);
         pango_font_description_free(desc);
