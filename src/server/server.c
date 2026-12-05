@@ -290,6 +290,16 @@ bool woodland_server_init(struct woodland_server *server)
         wlr_log(WLR_ERROR, "failed to create popup tree");
         return false;
     }
+    /*
+     * 工作区根必须早于 output 层的 layer tree 创建：output.c 会把 background
+     * 压到底、把 top/overlay 抬到最高，工作区根自然落在 bottom 与 top 之间。
+     * 若等工作区初始化时才建，它会排到 overlay 之上，普通窗口会盖住面板。
+     */
+    server->workspace_root = wlr_scene_tree_create(&server->scene->tree);
+    if (!server->workspace_root) {
+        wlr_log(WLR_ERROR, "failed to create workspace root");
+        return false;
+    }
     if (!woodland_output_init(server)) {
         wlr_log(WLR_ERROR, "failed to init output");
         return false;
@@ -320,6 +330,20 @@ bool woodland_server_init(struct woodland_server *server)
     if (!woodland_shell_init(server)) {
         wlr_log(WLR_ERROR, "failed to init shell");
         return false;
+    }
+
+    /*
+     * 配置要在 workspace 之前装载：workspace_init 按 general.workspace_count
+     * 建组，放到 init 末尾的话它只能看到默认值。
+     *
+     * 位置选在 shell_init 之后，是因为 woodland_config_apply 的 effects 分支会
+     * 遍历 server->views —— 那条链表在 shell_init 里才初始化，早一步就是空指针。
+     * 此时 cursor / seat / shell 都已就位，keyboards 与 views 还是空的，
+     * apply_* 内部都有空判，协议层刷新也在 server->proto 为 NULL 时跳过。
+     */
+    if (!server->config) {
+        struct woodland_config *cfg = woodland_config_load(server->config_path);
+        woodland_config_apply(server, cfg);
     }
 
     if (!woodland_workspace_init(server)) {
@@ -387,10 +411,6 @@ bool woodland_server_init(struct woodland_server *server)
                               &server->cursor_shape_manager->events.request_set_shape,
                               handle_request_set_shape, "server.request_set_shape");
 
-    if (!server->config) {
-        struct woodland_config *cfg = woodland_config_load(server->config_path);
-        woodland_config_apply(server, cfg);
-    }
     /* 协议层 set_* 后要落盘：config 的写入口经钩子暴露，避免 protocol_lib
      * 链接 config_lib 成环（见 woodland.h 的 woodland_config_ops 注释）。 */
     server->hooks.config = &config_ops;

@@ -142,7 +142,10 @@ static int current_workspace_index(struct woodland_server *server) {
 }
 
 static size_t workspace_count(struct woodland_server *server) {
-    return (size_t)wl_list_length(&server->workspaces);
+    if (!server->active_group) {
+        return (size_t)wl_list_length(&server->workspaces);
+    }
+    return (size_t)wl_list_length(&server->active_group->workspaces);
 }
 
 /* ==================== 源集合 ==================== */

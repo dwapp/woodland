@@ -32,6 +32,7 @@
 #include "shell_internal.h"
 #include "ssd.h"
 #include "view.h"
+#include "workspace.h"
 #include "multitask_view.h"
 #include "window_menu.h"
 #include "window_switcher.h"
@@ -156,7 +157,8 @@ struct woodland_view *woodland_cursor_ssd_at(struct woodland_server *server,
     struct woodland_view *v;
     wl_list_for_each(v, &server->views, link)
     {
-        if (!v->mapped || woodland_view_is_minimized(v) || v->workspace != server->active_workspace ||
+        if (!v->mapped || woodland_view_is_minimized(v) ||
+            !woodland_workspace_is_active(v->workspace) ||
             !v->scene_tree || !v->scene_tree->node.enabled) {
             continue;
         }

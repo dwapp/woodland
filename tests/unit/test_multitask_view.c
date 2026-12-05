@@ -67,19 +67,38 @@ int main(void)
     struct wlr_output *out = test_server_init(&server, 1280, 720);
     (void)out;
 
+    /*
+     * 多任务视图按 server->active_group 枚举工作区，所以这里要真的建一个组：
+     * 只往扁平链表 server->workspaces 里塞节点的话，视图一个工作区都看不到。
+     */
+    struct woodland_workspace_group group = {0};
+    group.server = &server;
+    wl_list_init(&group.workspaces);
+    group.tree = wlr_scene_tree_create(&server.scene->tree);
+    struct woodland_output *test_output =
+        wl_container_of(server.outputs.next, test_output, link);
+    group.output = test_output;
+    group.wlr_output = test_output->wlr_output;
+    server.active_group = &group;
+
     struct woodland_workspace ws1 = {0};
     ws1.name = strdup("1");
     ws1.server = &server;
+    ws1.group = &group;
     ws1.tree = wlr_scene_tree_create(&server.scene->tree);
     wl_list_insert(server.workspaces.prev, &ws1.link);
+    wl_list_insert(group.workspaces.prev, &ws1.group_link);
 
     struct woodland_workspace ws2 = {0};
     ws2.name = strdup("2");
     ws2.server = &server;
+    ws2.group = &group;
     ws2.tree = wlr_scene_tree_create(&server.scene->tree);
     wlr_scene_node_set_enabled(&ws2.tree->node, false);
     wl_list_insert(server.workspaces.prev, &ws2.link);
+    wl_list_insert(group.workspaces.prev, &ws2.group_link);
 
+    group.active = &ws1;
     server.active_workspace = &ws1;
 
     assert(woodland_multitask_view_init(&server));
@@ -383,9 +402,11 @@ int main(void)
         snprintf(nm, sizeof(nm), "%d", i + 3);
         extra_ws[i].name = strdup(nm);
         extra_ws[i].server = &server;
+        extra_ws[i].group = &group;
         extra_ws[i].tree = wlr_scene_tree_create(&server.scene->tree);
         wlr_scene_node_set_enabled(&extra_ws[i].tree->node, false);
         wl_list_insert(server.workspaces.prev, &extra_ws[i].link);
+        wl_list_insert(group.workspaces.prev, &extra_ws[i].group_link);
     }
     struct woodland_view extra_views[WOODLAND_MULTITASK_MAX_CARDS + 1];
     for (int i = 0; i < WOODLAND_MULTITASK_MAX_CARDS + 1; i++) {

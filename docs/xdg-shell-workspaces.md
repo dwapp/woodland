@@ -190,3 +190,79 @@ struct wlr_box woodland_view_fullscreen_geometry(struct woodland_server *server,
 4. maximize / fullscreen 产生真实几何变化并可恢复。
 5. minimize 隐藏窗口；foreign-toplevel `request_activate` 可恢复。
 6. wayland-info 可见 `ext_workspace_manager_v1` 与 `zwlr_foreign_toplevel_manager_v1` 全局。
+
+## 9. 变更记录（每输出一个工作区组）
+
+> 日期：2026-12-05
+> 本节覆盖前文与之冲突的描述（§1.2、§3.1、§3.2、§5.1、§5.2、§6.1 里
+> “固定 10 个工作区 / 全局只有一组”的说法）。
+
+### 9.1 数据模型
+
+工作区不再挂在 `server->scene->tree` 上，而是每输出一个组：
+
+```
+server->workspace_root          // 一次创建，位置在 popup_tree 之后、layer tree 之前
+└── group->tree                 // 每输出一个；未绑定输出时整棵禁用
+    └── workspace->tree         // 组内只有活动工作区 enabled
+        └── view->scene_tree
+```
+
+```c
+struct woodland_workspace_group {
+    struct wl_list link;         // server->workspace_groups
+    struct woodland_output *output;   // NULL = 已脱离输出
+    struct wlr_output *wlr_output;
+    struct wl_list workspaces;    // struct woodland_workspace.group_link
+    struct woodland_workspace *active, *previous;
+    struct wlr_scene_tree *tree;
+    struct wlr_ext_workspace_group_handle_v1 *ext_group;
+    uint32_t serial;              // 稳定 id 前缀
+};
+
+struct woodland_workspace {
+    struct wl_list link;         // server->workspaces（扁平索引，兼容旧迭代）
+    struct wl_list group_link;   // group->workspaces
+    struct woodland_workspace_group *group;
+    char id[64];                 // "ws-<组序号>-<组内序号>"，ext-workspace 的 handle id
+    char *name;                  // "1".."<workspace_count>"
+    struct wlr_scene_tree *tree;
+};
+```
+
+`workspace_root` 必须在 `server.c` 里早于 `woodland_output_init()` 创建：layer tree
+是 output 初始化时挂在 `scene->tree` 下的，工作区树晚建就会盖住面板。
+
+### 9.2 工作区数量
+
+`general.workspace_count` 在运行期真正生效，范围 1..12
+（`WOODLAND_WORKSPACE_COUNT_DEFAULT` / `_MAX`，定义在 `woodland_config.h`）：
+上限 12 来自 treeland-compositor-action 的工作区动作编码，下限 1 是无意义会话的下界。
+`workspace.c` 建组时按同一范围夹取，配置缺失时退回 10。
+
+### 9.3 可见性与切换
+
+- `woodland_workspace_is_active(ws)`：属于某组、是该组活动工作区、且该组仍绑着输出。
+  焦点判定、SSD 命中测试、TOP layer 遮挡判定统一走它，不再比较全局 `active_workspace`。
+- 没有组归属的对象（单测手工构造 / 组销毁过渡态）退回“等于 `server->active_workspace`”。
+- `woodland_workspace_switch_focus()` 跨组时只改目标组自己的活动工作区，
+  其它输出当前显示什么不受影响；`woodland_workspace_adjacent()` 只在 `active_group` 内移动，
+  组边界返回 NULL，不绕回。
+- `woodland_workspace_by_name()` 先查 `active_group`，再按组顺序兜底；多输出同名工作区时
+  协议/UI 要枚举某个具体输出请用 `woodland_workspace_by_name_in_group()`。
+
+### 9.4 输出热插拔
+
+`woodland_workspace_sync_outputs()` 由 `server->output_added` / `output_removed` 驱动：
+
+1. 组绑定的输出已不在 `server->outputs` 里 → `workspace_group_unbind()`：
+   ext `output_leave` + 禁用组树，**工作区、窗口、稳定 id 全部保留**。
+2. 新输出没有组 → 优先复用游离组（按链表顺序第一个），没有才新建。
+3. `active_group` 若已脱离输出，回落到第一个仍绑着输出的组，并同步 `active_workspace`。
+
+### 9.5 测试
+
+`test_workspace` 覆盖：默认 10 个、`workspace_count=4` 生效、稳定 id、单组内切换、
+相邻边界、第二输出成组、跨组切换、拔掉输出后组脱离而工作区保留、重新插回复用游离组。
+其它单测用 `harness.h` 的 `test_workspace_group_init()` / `test_workspace_attach()`
+把手工工作区挂进组，避免“不在屏上”的判定误伤。

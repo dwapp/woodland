@@ -404,8 +404,14 @@ static void window_menu_set_shortcut(struct woodland_server *server,
 static void populate_workspace_submenu(struct woodland_window_menu *menu)
 {
     bool zh = woodland_ui_is_zh_locale();
+    struct woodland_workspace_group *group =
+        (menu->view && menu->view->workspace) ? menu->view->workspace->group
+                                              : menu->server->active_group;
+    if (!group) {
+        return;
+    }
     struct woodland_workspace *ws;
-    wl_list_for_each(ws, &menu->server->workspaces, link) {
+    wl_list_for_each(ws, &group->workspaces, group_link) {
         if (menu->sub.item_count >= MAX_MENU_ITEMS) {
             break;
         }
@@ -532,7 +538,8 @@ static void populate_root_menu(struct woodland_window_menu *menu)
     memset(it, 0, sizeof(*it));
     snprintf(it->text, sizeof(it->text), "%s", zh ? "工作区(_W)" : "Workspace(_W)");
     it->accel_key = 'w';
-    it->enabled = !wl_list_empty(&menu->server->workspaces);
+    it->enabled = menu->server->active_group &&
+                  !wl_list_empty(&menu->server->active_group->workspaces);
     it->has_submenu = true;
     it->action = WINDOW_MENU_ACTION_WORKSPACE;
 

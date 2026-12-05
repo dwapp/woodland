@@ -18,6 +18,7 @@
 #endif
 
 #include "focus.h"
+#include "harness.h"
 #include "view.h"
 #include "woodland.h"
 #include "workspace.h"
@@ -145,7 +146,13 @@ int main(void) {
         .tree = wlr_scene_tree_create(&f_srv.scene->tree),
     };
     wlr_scene_node_set_enabled(&f_ws2.tree->node, false);
-    f_srv.active_workspace = &f_ws1;
+
+    /* 强制激活要切工作区，而切工作区按组走：两个工作区挂进同一个组 */
+    struct woodland_workspace_group f_group = {0};
+    test_workspace_group_init(&f_srv, &f_group);
+    test_workspace_attach(&f_group, &f_ws1);
+    test_workspace_attach(&f_group, &f_ws2);
+    assert(f_srv.active_workspace == &f_ws1);
 
     struct wlr_surface s_other = {0};
     struct wlr_surface s_parent = {0};
@@ -210,7 +217,8 @@ int main(void) {
     v_modal.presentation.minimized = true;
     wlr_scene_node_set_enabled(&v_parent.scene_tree->node, false);
     wlr_scene_node_set_enabled(&v_modal.scene_tree->node, false);
-    f_srv.active_workspace = &f_ws1;
+    /* 回不到 f_ws1 的“组内活动工作区”上，切工作区就是空操作：一起改 */
+    test_workspace_set_active(&f_group, &f_ws1);
     wlr_scene_node_set_enabled(&f_ws2.tree->node, false);
     wlr_scene_node_set_enabled(&f_ws1.tree->node, true);
 

@@ -17,6 +17,7 @@
 #include "ssd.h"
 #include "view.h"
 #include "woodland.h"
+#include "workspace.h"
 
 /*
  * VT 切换键识别（XF86Switch_VT_1..12 → 1..12）。
@@ -183,6 +184,14 @@ int main(void) {
 
     /* 光标模式初始为 passthrough */
     assert(server.cursor_mode == WOODLAND_CURSOR_PASSTHROUGH);
+
+    /*
+     * SSD 命中测试按“视图是否在活动工作区”过滤。这里不建完整的工作区组，
+     * 只给 server 一个活动工作区：没有组归属的对象按全局活动工作区判定
+     * （见 woodland_workspace_is_active）。
+     */
+    struct woodland_workspace ws = { .server = &server, .name = "1" };
+    server.active_workspace = &ws;
 
     test_vt_from_keysym();
     test_cursor_ssd_at_z_order(&server);

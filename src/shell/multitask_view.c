@@ -371,12 +371,12 @@ static void mv_clear_workspaces(struct woodland_multitask_view *mv)
 static void mv_build_workspaces(struct woodland_multitask_view *mv)
 {
     mv_clear_workspaces(mv);
-    if (!mv || !mv->server || !mv->server->workspaces.next) {
+    if (!mv || !mv->server || !mv->server->active_group) {
         return;
     }
 
     struct woodland_workspace *ws;
-    wl_list_for_each(ws, &mv->server->workspaces, link) {
+    wl_list_for_each(ws, &mv->server->active_group->workspaces, group_link) {
         if (mv->workspace_count >= WOODLAND_MULTITASK_MAX_WORKSPACES) {
             mv->dropped_workspaces++;
             continue;
@@ -778,10 +778,10 @@ void woodland_multitask_view_open(struct woodland_server *server)
 
     mv->active = true;
     mv->selected_workspace = server->active_workspace;
-    if (!mv->selected_workspace && server->workspaces.next &&
-        !wl_list_empty(&server->workspaces)) {
-        mv->selected_workspace =
-            wl_container_of(server->workspaces.next, mv->selected_workspace, link);
+    if (!mv->selected_workspace && server->active_group &&
+        !wl_list_empty(&server->active_group->workspaces)) {
+        mv->selected_workspace = wl_container_of(
+            server->active_group->workspaces.next, mv->selected_workspace, group_link);
     }
 
     mv_rebuild_all(mv, server->focused_view);
@@ -1273,12 +1273,14 @@ bool woodland_multitask_view_handle_key(struct woodland_server *server, xkb_keys
     }
     case XKB_KEY_Prior:
     case XKB_KEY_Next: {
-        if (mv->selected_workspace && server->workspaces.next &&
-            !wl_list_empty(&server->workspaces)) {
-            struct wl_list *link = (sym == XKB_KEY_Next) ? mv->selected_workspace->link.next
-                                                         : mv->selected_workspace->link.prev;
-            if (link != &server->workspaces) {
-                struct woodland_workspace *adj = wl_container_of(link, adj, link);
+        if (mv->selected_workspace && server->active_group &&
+            !wl_list_empty(&server->active_group->workspaces)) {
+            struct wl_list *link = (sym == XKB_KEY_Next)
+                                       ? mv->selected_workspace->group_link.next
+                                       : mv->selected_workspace->group_link.prev;
+            if (link != &server->active_group->workspaces) {
+                struct woodland_workspace *adj =
+                    wl_container_of(link, adj, group_link);
                 mv_select_workspace(mv, adj);
             }
         }

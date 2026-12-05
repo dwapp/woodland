@@ -48,6 +48,8 @@
 #include "woodland.h"
 #include "workspace.h"
 
+#include "harness.h"
+
 struct test_xdg_view {
     struct woodland_view view;
     struct wlr_xdg_toplevel toplevel;
@@ -202,7 +204,13 @@ int main(void)
     wlr_scene_node_set_enabled(&ws2.tree->node, false);
     wl_list_insert(server.workspaces.prev, &ws1.link);
     wl_list_insert(server.workspaces.prev, &ws2.link);
-    server.active_workspace = &ws1;
+
+    /* 显示桌面会按组隐藏活动工作区里的窗口，两个工作区挂进同一个组 */
+    struct woodland_workspace_group wsg = {0};
+    test_workspace_group_init(&server, &wsg);
+    test_workspace_attach(&wsg, &ws1);
+    test_workspace_attach(&wsg, &ws2);
+    assert(server.active_workspace == &ws1);
 
     assert(woodland_window_menu_init(&server));
     assert(woodland_multitask_view_init(&server));

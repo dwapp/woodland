@@ -83,7 +83,7 @@ static bool view_focusable_ex(const struct woodland_view *view, bool ignore_mini
         return false;
     }
     if (!view->mapped || (!ignore_minimized && woodland_view_is_minimized(view)) ||
-        view->override_redirect || view->workspace != view->server->active_workspace) {
+        view->override_redirect || !woodland_workspace_is_active(view->workspace)) {
         return false;
     }
     enum woodland_view_wants_focus wants = woodland_view_wants_focus(view);

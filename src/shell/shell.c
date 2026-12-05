@@ -281,7 +281,21 @@ void woodland_view_map(struct woodland_view *view)
     if (view->parent && view->parent->mapped && view->parent->workspace) {
         view->workspace = view->parent->workspace;
     } else if (!(!view->placed && view->workspace)) {
-        view->workspace = server->active_workspace;
+        /*
+         * 新窗口落在光标所在输出的活动工作区；光标不在任何输出上时退回
+         * 第一个输出。这样多屏下在副屏打开应用不会跑到主屏的工作区。
+         */
+        struct woodland_output *output = NULL;
+        if (server->cursor) {
+            output = woodland_output_at(server, server->cursor->x, server->cursor->y);
+        }
+        if (!output) {
+            output = woodland_output_first(server);
+        }
+        view->workspace = woodland_workspace_active_for_output(server, output);
+        if (!view->workspace) {
+            view->workspace = server->active_workspace;
+        }
     }
     if (view->scene_tree && view->workspace && view->workspace->tree) {
         wlr_scene_node_reparent(&view->scene_tree->node, view->workspace->tree);
