@@ -5,6 +5,7 @@
 #include "ssd.h"
 #include "util/json.h"
 #include "view.h"
+#include "view_card.h"
 #include "woodland.h"
 #include "workspace.h"
 
@@ -194,8 +195,10 @@ int main(void)
     assert(server.multitask_view->card_count == 1);
     {
         struct woodland_multitask_view *mv = server.multitask_view;
-        double start_x = mv->output_box.x + mv->cards[0].box.x + 12.0;
-        double start_y = mv->output_box.y + mv->cards[0].box.y + 10.0;
+        struct wlr_box card_box = {0};
+        woodland_view_card_geometry(mv->cards[0], &card_box);
+        double start_x = mv->output_box.x + card_box.x + 12.0;
+        double start_y = mv->output_box.y + card_box.y + 10.0;
 
         /* 按下标题栏 -> 移动超过阈值 -> Esc 取消拖拽（不关闭总览） */
         assert(woodland_multitask_view_handle_button(
@@ -249,17 +252,17 @@ int main(void)
         woodland_multitask_view_open(&server);
         struct woodland_multitask_view *mv = server.multitask_view;
         assert(mv->card_count == 1);
-        assert(!mv->cards[0].dirty);
+        assert(!woodland_view_card_is_dirty(mv->cards[0]));
         assert(!mv->thumb_timer_armed);
 
         /* 触发一次主 surface commit：卡片标脏并武装 33ms 节流定时器 */
         wl_signal_emit_mutable(&fake_surf.events.commit, &fake_surf);
-        assert(mv->cards[0].dirty);
+        assert(woodland_view_card_is_dirty(mv->cards[0]));
         assert(mv->thumb_timer_armed);
 
         /* 刷新脏缩略图：消费脏标记并复位节流定时器 */
         woodland_multitask_view_flush_thumbnails(&server);
-        assert(!mv->cards[0].dirty);
+        assert(!woodland_view_card_is_dirty(mv->cards[0]));
         assert(!mv->thumb_timer_armed);
 
         /* 新增异步 subsurface 并由子表面单独 commit：同样应标脏卡片 */
@@ -272,7 +275,7 @@ int main(void)
         struct wlr_subsurface fake_sub = {.surface = &fake_sub_surf, .parent = &fake_surf};
         wl_signal_emit_mutable(&fake_surf.events.new_subsurface, &fake_sub);
         wl_signal_emit_mutable(&fake_sub_surf.events.commit, &fake_sub_surf);
-        assert(mv->cards[0].dirty);
+        assert(woodland_view_card_is_dirty(mv->cards[0]));
         assert(mv->thumb_timer_armed);
 
         /* 关闭总览：应撤掉定时器与主/子表面全部监听器 */
