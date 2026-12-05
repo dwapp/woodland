@@ -485,7 +485,7 @@ void woodland_multitask_view_flush_thumbnails(struct woodland_server *server)
             continue;
         }
         woodland_view_card_clear_dirty(card);
-        woodland_view_card_capture_thumbnail(card, mv->output);
+        woodland_view_card_capture_thumbnail(card);
     }
     mv_refresh_thumb_count(mv);
 }
@@ -1025,13 +1025,15 @@ void woodland_multitask_view_handle_motion(struct woodland_server *server, doubl
     int new_close = -1;
     for (int i = 0; i < mv->card_count; i++) {
         struct woodland_view_card *card = mv->cards[i];
-        if (card && woodland_view_card_contains(card, rx, ry)) {
-            new_card = i;
-            if (woodland_view_card_close_contains(card, rx, ry)) {
-                new_close = i;
-            }
-            break;
+        enum woodland_view_card_hit hit = woodland_view_card_hit_test(card, rx, ry);
+        if (hit == WOODLAND_VIEW_CARD_HIT_NONE) {
+            continue;
         }
+        new_card = i;
+        if (hit == WOODLAND_VIEW_CARD_HIT_CLOSE) {
+            new_close = i;
+        }
+        break;
     }
 
     int old_card = mv->hovered_card;
@@ -1098,7 +1100,7 @@ bool woodland_multitask_view_handle_button(struct woodland_server *server, uint3
     if (button == BTN_MIDDLE) {
         for (int i = 0; i < mv->card_count; i++) {
             struct woodland_view_card *card = mv->cards[i];
-            if (card && woodland_view_card_contains(card, rx, ry)) {
+            if (woodland_view_card_hit_test(card, rx, ry) != WOODLAND_VIEW_CARD_HIT_NONE) {
                 struct woodland_view *v = woodland_view_card_view(card);
                 if (v) {
                     woodland_trace_add("multitask", v->id, "close_view button=middle");
@@ -1125,18 +1127,19 @@ bool woodland_multitask_view_handle_button(struct woodland_server *server, uint3
     /* 2. 命中窗口卡片或其关闭按钮 / 标题栏 */
     for (int i = 0; i < mv->card_count; i++) {
         struct woodland_view_card *card = mv->cards[i];
-        if (!card || !woodland_view_card_contains(card, rx, ry)) {
+        enum woodland_view_card_hit hit = woodland_view_card_hit_test(card, rx, ry);
+        if (hit == WOODLAND_VIEW_CARD_HIT_NONE) {
             continue;
         }
         struct woodland_view *v = woodland_view_card_view(card);
-        if (woodland_view_card_close_contains(card, rx, ry)) {
+        if (hit == WOODLAND_VIEW_CARD_HIT_CLOSE) {
             if (v) {
                 woodland_trace_add("multitask", v->id, "close_view button=close_icon");
                 woodland_view_close(v);
             }
             return true;
         }
-        if (woodland_view_card_header_contains(card, rx, ry)) {
+        if (hit == WOODLAND_VIEW_CARD_HIT_HEADER) {
             struct wlr_box box;
             mv_card_box(card, &box);
             mv->drag_card = i;

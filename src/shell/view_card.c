@@ -59,6 +59,8 @@ struct card_surface_watch {
 struct woodland_view_card {
     struct woodland_server *server;
     struct woodland_view *view;
+    /* 只用于挑缩略图渲染格式；可为 NULL，创建后不再变 */
+    struct woodland_output *output;
     struct wlr_scene_tree *tree;
     struct wlr_scene_buffer *frame_buffer;
     struct wlr_scene_buffer *thumb_buffer;
@@ -238,7 +240,6 @@ static void card_fit_box_within(int src_w, int src_h, const struct wlr_box *boun
 
 /* 把 view 的实时表面树渲染成缩略图；失败返回 NULL。fitted 是卡片内坐标。 */
 static struct wlr_buffer *card_render_thumbnail(struct woodland_view_card *card,
-                                                struct woodland_output *output,
                                                 struct wlr_box *fitted)
 {
     if (!card || !card->server || !card->view || !card->view->scene_tree) {
@@ -274,7 +275,7 @@ static struct wlr_buffer *card_render_thumbnail(struct woodland_view_card *card,
         return NULL;
     }
 
-    const struct wlr_drm_format *format = card_pick_render_format(server, output);
+    const struct wlr_drm_format *format = card_pick_render_format(server, card->output);
     if (!format) {
         return NULL;
     }
@@ -606,6 +607,7 @@ struct woodland_view_card *woodland_view_card_create(
     card->server = server;
     card->view = view;
     card->scale = scale > 0.0f ? scale : 1.0f;
+    card->output = output;
     card->opacity = 1.0f;
     card->on_dirty = on_dirty;
     card->on_dirty_data = on_dirty_data;
@@ -619,7 +621,7 @@ struct woodland_view_card *woodland_view_card_create(
     card_update_geometry(card, box);
 
     struct wlr_box fitted = {0};
-    struct wlr_buffer *thumb = card_render_thumbnail(card, output, &fitted);
+    struct wlr_buffer *thumb = card_render_thumbnail(card, &fitted);
     card_render_frame(card, thumb != NULL);
     if (thumb) {
         card->thumb_buffer = wlr_scene_buffer_create(card->tree, thumb);
@@ -682,7 +684,22 @@ void woodland_view_card_geometry(const struct woodland_view_card *card, struct w
     *out = card ? card->box : (struct wlr_box){0};
 }
 
-bool woodland_view_card_contains(const struct woodland_view_card *card, double x, double y)
+void woodland_view_card_close_box(const struct woodland_view_card *card, struct wlr_box *out)
+{
+    if (!out) {
+        return;
+    }
+    if (!card) {
+        *out = (struct wlr_box){0};
+        return;
+    }
+    /* close_box 存在卡片局部坐标里，这里换回 geometry 的坐标系 */
+    *out = card->close_box;
+    out->x += card->box.x;
+    out->y += card->box.y;
+}
+
+static bool card_body_contains(const struct woodland_view_card *card, double x, double y)
 {
     if (!card) {
         return false;
@@ -692,23 +709,22 @@ bool woodland_view_card_contains(const struct woodland_view_card *card, double x
            y >= box->y && y < box->y + box->height;
 }
 
-bool woodland_view_card_header_contains(const struct woodland_view_card *card, double x,
-                                        double y)
+enum woodland_view_card_hit woodland_view_card_hit_test(
+    const struct woodland_view_card *card, double x, double y)
 {
-    return woodland_view_card_contains(card, x, y) &&
-           y < card->box.y + CARD_HEADER_H;
-}
-
-bool woodland_view_card_close_contains(const struct woodland_view_card *card, double x,
-                                       double y)
-{
-    if (!card) {
-        return false;
+    if (!card_body_contains(card, x, y)) {
+        return WOODLAND_VIEW_CARD_HIT_NONE;
     }
-    double bx = card->box.x + card->close_box.x;
-    double by = card->box.y + card->close_box.y;
-    return x >= bx && x < bx + card->close_box.width &&
-           y >= by && y < by + card->close_box.height;
+    struct wlr_box close_box;
+    woodland_view_card_close_box(card, &close_box);
+    if (x >= close_box.x && x < close_box.x + close_box.width && y >= close_box.y &&
+        y < close_box.y + close_box.height) {
+        return WOODLAND_VIEW_CARD_HIT_CLOSE;
+    }
+    if (y < card->box.y + CARD_HEADER_H) {
+        return WOODLAND_VIEW_CARD_HIT_HEADER;
+    }
+    return WOODLAND_VIEW_CARD_HIT_BODY;
 }
 
 void woodland_view_card_set_state(struct woodland_view_card *card, bool selected,
@@ -775,15 +791,14 @@ bool woodland_view_card_has_thumbnail(const struct woodland_view_card *card)
     return card && card->thumb_buffer && card->thumb_buffer->node.enabled;
 }
 
-void woodland_view_card_capture_thumbnail(struct woodland_view_card *card,
-                                          struct woodland_output *output)
+void woodland_view_card_capture_thumbnail(struct woodland_view_card *card)
 {
     if (!card || !card->tree) {
         return;
     }
     bool had = card_has_live_thumb(card);
     struct wlr_box fitted = {0};
-    struct wlr_buffer *thumb = card_render_thumbnail(card, output, &fitted);
+    struct wlr_buffer *thumb = card_render_thumbnail(card, &fitted);
     if (thumb) {
         if (!card->thumb_buffer) {
             card->thumb_buffer = wlr_scene_buffer_create(card->tree, thumb);
