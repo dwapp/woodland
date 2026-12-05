@@ -341,6 +341,13 @@ static void test_defaults_use_path(void)
            multitask->action == WSD_ACTION_TOGGLE_MULTITASK_VIEW);
     const struct wsd_binding *ws10 = find_key(&cfg, "Alt+0");
     assert(ws10 && ws10->command == NULL && ws10->action == WSD_ACTION_WORKSPACE_10);
+    /* 同 app 切换：Action 30/31 现在真能落到切换器的过滤候选上 */
+    const struct wsd_binding *same_next = find_key(&cfg, "Alt+grave");
+    assert(same_next && same_next->command == NULL &&
+           same_next->action == WSD_ACTION_TASKSWITCH_SAMEAPP_NEXT);
+    const struct wsd_binding *same_prev = find_key(&cfg, "Alt+Shift+grave");
+    assert(same_prev && same_prev->command == NULL &&
+           same_prev->action == WSD_ACTION_TASKSWITCH_SAMEAPP_PREV);
 
     wsd_config_clear(&cfg);
     assert(setenv("PATH", old_path, 1) == 0);

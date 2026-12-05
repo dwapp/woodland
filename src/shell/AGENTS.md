@@ -28,6 +28,7 @@
    - 吸附半屏判定**仅看光标是否撞击工作区边沿**（`woodland_snap_determine_edges()`），严禁恢复窗口外框碰边判定。跨屏接缝必须保持 200ms 防抖，且定时器到期时二次校验抓取状态。
 3. **切换器候选机制**：
    - 切换器遍历所有工作区可用窗口，**最小化窗口不剔除**（以 `(已最小化)` 标记展示），确认切换时执行恢复并聚焦。
+   - 同 app 变体（`begin_same_app()` / `taskswitch_sameapp_next|prev`）在这份候选上再按 `app_id` 压紧一次；**过滤后只剩自己一个就不开面板并返回 false**（协议据此不吞键），`app_id` 为空视为判断不了同 app。
 4. **跨层信号发射规范**：
    - 发射 `view_mapped`、`view_unmapped`、`view_changed` 信号时必须调用 `woodland_signal_emit()` 辅助函数，防止空指针崩溃。
 5. **显示桌面只借用最小化状态**：

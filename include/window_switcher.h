@@ -10,8 +10,10 @@
  * Alt+Tab 窗口切换器（按住 Alt 期间显示的窗口列表）。
  *
  * 键位来源：treeland-shortcut-manager-v3 的 taskswitch_next/prev 动作
- * （shortcutd 默认表绑定 Alt+Tab / Alt+Shift+Tab / Alt+F1），合成器内置
- * 键位表已经没有了。action 层把动作翻译成 WINDOW_SWITCHER 再调本模块。
+ * （shortcutd 默认表绑定 Alt+Tab / Alt+Shift+Tab / Alt+F1）与
+ * taskswitch_sameapp_next/prev（默认表绑 Alt+` / Alt+Shift+`），合成器内置
+ * 键位表已经没有了。action 层把动作翻译成 WINDOW_SWITCHER（同 app 变体带
+ * same_app）再调本模块。
  *
  * 为什么不是"按一下直接切焦点"：那样没有"我在选谁"这一段，连按 Tab 会在
  * 两个窗口之间来回弹。本模块是"按住 Alt 连按 Tab"的交互：打开时把候选
@@ -62,6 +64,18 @@ bool woodland_window_switcher_is_active(const struct woodland_server *server);
  */
 bool woodland_window_switcher_begin(struct woodland_server *server, bool forward);
 
+/**
+ * 同 app 变体（treeland 的 taskswitch_sameapp_next/prev，习惯键 Alt+`）。
+ *
+ * 语义取自 treeland 的 TaskSwitcher：过滤器设成"当前窗口的 app_id"，进入面板
+ * 后 Tab/Shift+Tab 只在这批窗口里走。和普通变体的两点差别：
+ *   - 候选先按 app_id 过滤（app_id 为空则视为没法判断同 app：不开面板）；
+ *   - **只剩自己一个候选时返回 false**（treeland `prejudgment()` 在 count<=1
+ *     时同样直接返回）——不弹"只有一行"的面板，也不吞掉这一下按键。
+ * 已经在切换中时同样退化为 step()（快照已过滤，方向参数够用）。
+ */
+bool woodland_window_switcher_begin_same_app(struct woodland_server *server, bool forward);
+
 /** 在候选列表里前/后移动一格并重绘。没有激活或只有一个候选时是空操作。 */
 bool woodland_window_switcher_step(struct woodland_server *server, bool forward);
 
@@ -111,5 +125,16 @@ int woodland_switcher_next_index(int count, int from, bool forward);
  */
 int woodland_switcher_initial_index(struct woodland_view *const *views, int count,
                                     const struct woodland_view *origin, bool forward);
+
+/**
+ * 同 app 过滤：把 views[0..count) 就地压紧，只留 app_id 与 app_id 完全相同的项，
+ * minimized 同步压紧（两个数组必须一一对应，漏一个会让"已最小化"标到别人头上）。
+ * 返回过滤后的个数。
+ *
+ * app_id 为 NULL 或空串时返回 0：没有 app_id 就无法判断"同 app"，这时宁可
+ * 当作没有候选（不开面板），也不要把整个列表当成同一个应用。
+ */
+int woodland_switcher_filter_same_app(struct woodland_view *views[], bool minimized[],
+                                      int count, const char *app_id);
 
 #endif /* WOODLAND_WINDOW_SWITCHER_H */

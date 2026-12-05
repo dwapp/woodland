@@ -17,6 +17,11 @@
 #define HEIGHT 250
 
 static const char *opt_title = "simple-ssd";
+/*
+ * app_id 可覆盖：同 app 切换（taskswitch_sameapp）的用例需要两个"不同应用"
+ * 的窗口，而默认写死的 app_id 会让所有探针窗口都算同一个应用。
+ */
+static const char *opt_app_id = "org.woodland.simple-ssd";
 static bool opt_log_keys = false;
 
 static struct wl_display *display;
@@ -252,6 +257,8 @@ int main(int argc, char *argv[])
             opt_log_keys = true;
         } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
             opt_title = argv[++i];
+        } else if (strcmp(argv[i], "--app-id") == 0 && i + 1 < argc) {
+            opt_app_id = argv[++i];
         }
     }
     display = wl_display_connect(NULL);
@@ -276,7 +283,7 @@ int main(int argc, char *argv[])
     xdg_toplevel = xdg_surface_get_toplevel(xdg_surface);
     xdg_toplevel_add_listener(xdg_toplevel, &toplevel_listener, NULL);
     xdg_toplevel_set_title(xdg_toplevel, opt_title);
-    xdg_toplevel_set_app_id(xdg_toplevel, "org.woodland.simple-ssd");
+    xdg_toplevel_set_app_id(xdg_toplevel, opt_app_id);
 
     if (deco_mgr) {
         toplevel_deco = zxdg_decoration_manager_v1_get_toplevel_decoration(deco_mgr, xdg_toplevel);

@@ -46,17 +46,19 @@ w() { "$WCTL" -s "$SOCK" "$@" 2>&1 || true; }
 # 内置键位表已经不在合成器里了：Alt+ 系快捷键由 woodland-shortcutd 通过
 # treeland-shortcut-manager-v3 注册，而自动拉起是异步的。绑定就绪之前按
 # Alt+Tab 什么都不会发生，所以断言之前先等默认表落进协议绑定列表。
+# Alt+grave（同 app 切换）一并等：它是"键位表里有没有这条"的活证据。
 wait_for_shortcuts() {
     _i=0
     while [ "$_i" -lt 100 ]; do
         if w get_tree 2>/dev/null | jq -e \
-            '[.shortcut_manager.bindings[].key] | index("Alt+Tab") != null' >/dev/null 2>&1; then
+            '[.shortcut_manager.bindings[].key]
+             | (index("Alt+Tab") != null) and (index("Alt+grave") != null)' >/dev/null 2>&1; then
             return 0
         fi
         sleep 0.05
         _i=$((_i + 1))
     done
-    smoke_fail "woodland-shortcutd did not register Alt+Tab: $(w get_tree | jq -c '.shortcut_manager')"
+    smoke_fail "woodland-shortcutd did not register Alt+Tab / Alt+grave: $(w get_tree | jq -c '.shortcut_manager')"
 }
 
 
@@ -211,7 +213,10 @@ w get_tree | jq -e ".views[] | select(.id == $ID) | .outer[0] == 0" >/dev/null \
     || smoke_fail "view did not snap to left edge"
 
 # 5) Alt+Tab 窗口切换器
-"$CLIENT" --title simple-ssd-2 --log-keys >"$XDG_RUNTIME_DIR/client2.log" 2>&1 &
+# 第二个客户端故意用不同的 app_id：同 app 切换（Alt+`）要能区分"同一个应用
+# 的另一个窗口"和"另一个应用"，两边 app_id 一样就测不出过滤有没有生效。
+"$CLIENT" --title simple-ssd-2 --app-id org.woodland.simple-ssd.other --log-keys \
+    >"$XDG_RUNTIME_DIR/client2.log" 2>&1 &
 client2_pid=$!
 "$WCTL" -s "$SOCK" -t 5000 wait view_mapped title=simple-ssd-2 >/dev/null || smoke_fail "2nd client never mapped"
 "$WCTL" -s "$SOCK" -t 2000 wait focus title=simple-ssd-2 >/dev/null || smoke_fail "2nd client never focused"
@@ -239,6 +244,25 @@ AFTER_F1="$(w get_focus | jq -r '.view')"
 if grep -q '^KEY 15 ' "$XDG_RUNTIME_DIR/client1.log" "$XDG_RUNTIME_DIR/client2.log" 2>/dev/null; then
     smoke_fail "client received a Tab key event that the shortcut should have consumed"
 fi
+
+# 5d) 同 app 切换（Alt+`，协议动作 taskswitch_sameapp_next）：
+#     焦点在 client2，它的 app_id 与 client1 不同 → 同 app 候选只剩自己一个
+#     → 不弹"只有一行"的面板，而且这一下按键必须照常发给客户端（不能被吞）。
+#     这一条同时钉住三件事：默认表确实注册了 Alt+grave、协议 30 号动作映射
+#     成带 same_app 的切换器动作、过滤后没候选时走 NO_VIEW 而非"吞掉"。
+#     焦点此时在 client2（上一步 Alt+F1 提交后）。
+[ "$(w get_focus | jq -r '.view')" = "$(w get_tree | jq -r '.views[] | select(.title == "simple-ssd-2") | .id')" ] \
+    || smoke_fail "same-app case expects focus on the second client"
+w key 56 press | jq -e '.ok == true' >/dev/null || smoke_fail "Alt press failed (same-app)"
+w key 41 tap | jq -e '.ok == true' >/dev/null || smoke_fail "grave tap failed (same-app)"
+sleep 0.2
+if w get_tree | jq -e '.window_switcher.active == true' >/dev/null 2>&1; then
+    smoke_fail "Alt+grave opened the switcher although no other window of this app exists"
+fi
+w key 56 release | jq -e '.ok == true' >/dev/null || smoke_fail "Alt release failed (same-app)"
+grep -q '^KEY 41 ' "$XDG_RUNTIME_DIR/client2.log" \
+    || smoke_fail "Alt+grave press was swallowed although the switcher refused to open"
+
 smoke_stop_pid "$client2_pid" 10
 client2_pid=""
 "$WCTL" -s "$SOCK" -t 3000 wait view_count count=1 >/dev/null || smoke_fail "2nd client did not unmap"

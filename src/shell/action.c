@@ -226,14 +226,16 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
     case WOODLAND_ACTION_FOCUS_NONE:
         woodland_focus_none(server);
         return WOODLAND_ACTION_OK;
-    case WOODLAND_ACTION_WINDOW_SWITCHER:
+    case WOODLAND_ACTION_WINDOW_SWITCHER: {
         /*
          * begin() 自己挡掉锁屏、多任务视图开着、拖拽/缩放进行中、以及
          * 一个候选都没有这几种情况；它返回 false 时调用方（协议/seat）
-         * 不该把这一下按键吞掉。
+         * 不该把这一下按键吞掉。同 app 变体额外要求过滤后至少两个候选。
          */
-        return woodland_window_switcher_begin(server, req->enable) ? WOODLAND_ACTION_OK
-                                                                   : WOODLAND_ACTION_NO_VIEW;
+        bool opened = req->same_app ? woodland_window_switcher_begin_same_app(server, req->enable)
+                                    : woodland_window_switcher_begin(server, req->enable);
+        return opened ? WOODLAND_ACTION_OK : WOODLAND_ACTION_NO_VIEW;
+    }
     default:
         return WOODLAND_ACTION_UNSUPPORTED;
     }

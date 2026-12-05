@@ -79,6 +79,32 @@ int main(void)
     assert(woodland_switcher_initial_index(list, 3, NULL, false) == 2);
     assert(woodland_switcher_initial_index(list, 0, &va, true) == -1);
 
+    /* ---------- 2b. 同 app 过滤（纯函数） ---------- */
+    {
+        struct woodland_view a1 = {0}, b1 = {0}, a2 = {0}, noname = {0};
+        a1.app_id = "org.a";
+        b1.app_id = "org.b";
+        a2.app_id = "org.a";
+        /* noname 没有 app_id：既不该匹配别人，也不该被当成参照 */
+        struct woodland_view *cand[4] = {&a1, &b1, &a2, &noname};
+        bool mini[4] = {false, true, false, false};
+
+        /* 只留 org.a，顺序保持 z 序 */
+        assert(woodland_switcher_filter_same_app(cand, mini, 4, "org.a") == 2);
+        assert(cand[0] == &a1 && cand[1] == &a2);
+        /* minimized 必须跟着被留下的那一项搬：原 mini[2]=false，不是 b1 的 true */
+        assert(mini[0] == false && mini[1] == false);
+
+        /* 参照为空/不存在/非法参数：一律 0（不开面板，而不是把整表当成同一个 app） */
+        struct woodland_view *cand2[4] = {&a1, &b1, &a2, &noname};
+        bool mini2[4] = {false, true, false, false};
+        assert(woodland_switcher_filter_same_app(cand2, mini2, 4, "org.none") == 0);
+        assert(woodland_switcher_filter_same_app(cand2, mini2, 4, "") == 0);
+        assert(woodland_switcher_filter_same_app(cand2, mini2, 4, NULL) == 0);
+        assert(woodland_switcher_filter_same_app(cand2, mini2, 0, "org.a") == 0);
+        assert(woodland_switcher_filter_same_app(NULL, mini2, 4, "org.a") == 0);
+    }
+
     /* ---------- 3. 真状态机（要 scene：面板要画出来） ---------- */
     struct woodland_server server = {0};
     struct wlr_output *out = test_server_init(&server, 800, 600);
@@ -471,6 +497,35 @@ int main(void)
         wlr_scene_node_destroy(&buf_b->node);
         wlr_scene_node_destroy(&buf_c->node);
     }
+
+    /* ---------- 7c. 同 app 变体：只切 app_id 相同的窗口 ---------- */
+    /*
+     * va/vb 同属 org.alpha，vc 是 org.beta，焦点在 va。
+     * 同 app 打开时 vc 不该进候选：count=2、预选 vb（和普通 Alt+Tab 一样
+     * "越过自己一格"）。
+     */
+    va.app_id = "org.alpha";
+    vb.app_id = "org.alpha";
+    vc.app_id = "org.beta";
+    server.focused_view = &va;
+    assert(woodland_window_switcher_begin_same_app(&server, true));
+    expect_status(&server, "\"active\":true", "\"count\":2", "\"index\":1");
+    assert(woodland_window_switcher_handle_key(&server, XKB_KEY_Escape,
+                                               WL_KEYBOARD_KEY_STATE_PRESSED, 0));
+    assert(!woodland_window_switcher_is_active(&server));
+
+    /* vb 也换成 org.beta：同 app 只剩自己 → 不弹面板、返回 false（键不该被吞） */
+    vb.app_id = "org.beta";
+    assert(!woodland_window_switcher_begin_same_app(&server, true));
+    assert(!woodland_window_switcher_is_active(&server));
+    expect_status(&server, "\"active\":false", "\"count\":0", "\"index\":-1");
+
+    /* 没有 app_id 的窗口：判断不了"同 app"，同样不开面板 */
+    va.app_id = NULL;
+    vb.app_id = NULL;
+    vc.app_id = NULL;
+    assert(!woodland_window_switcher_begin_same_app(&server, true));
+    assert(!woodland_window_switcher_is_active(&server));
 
     /* ---------- 8. 切换中候选被卸载：从快照里摘掉，不悬空 ---------- */
     server.focused_view = &va;

@@ -28,6 +28,26 @@
 这条链和面板自身的键位是两回事：协议的绑定只负责**第一次 press**，面板一开，键盘就整体交给
 切换器（见 §4），连按的 `Tab` / 方向键 / 松开 `Alt` 都走 `handle_key`，不再过协议。
 
+### 2.1 同 app 切换（``Alt+` ``）
+
+`taskswitch_sameapp_next` / `_prev`（默认表 `Alt+grave` / `Alt+Shift+grave`）是同一个面板的
+**过滤变体**：打开时把候选按 `app_id` 过滤成"和当前窗口同一个应用"的那批，其余（预选、连按
+`Tab`、松开 `Alt` 提交）完全一致。action 层只多传一个 `same_app`，切换器侧对应
+`woodland_window_switcher_begin_same_app()`。
+
+三条边界，改之前先读：
+
+- **过滤器取当前窗口的 `app_id`**；焦点不在窗口上（layer surface、没有焦点）时退回候选里
+  最上面那个——等价于 treeland 用 `currentItem.surface.appId`（打开那一刻 currentItem 就是首项）。
+- **过滤后只剩自己一个就不开面板**：`begin_same_app()` 返回 false → action 返回 `NO_VIEW` →
+  协议不吞这一下按键，键照常落到客户端。treeland 的 `prejudgment()` 在 `count<=1` 时同样直接
+  返回，这里与它对齐；顺带避免了"只有一行"的面板。
+- **`app_id` 为空的窗口不参与匹配**（既不匹配别人，也不能当参照）：判断不了"同 app"时宁可
+  当作没有候选，也不要把整张列表当成同一个应用。
+
+X11 客户端的 `app_id` 取 `WM_CLASS` 的 instance（`src/xwayland/xwayland.c`），和 Wayland 客户端
+`xdg_toplevel.app_id` 是同一个字段，所以这条过滤对 Xwayland 窗口一样成立。
+
 ## 3. 状态机
 
 三个动作，全部在 `window_switcher.c`：

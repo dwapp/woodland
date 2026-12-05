@@ -472,12 +472,13 @@ woodland_shortcut_action_classify(uint32_t action)
         return WOODLAND_SC_ACTION_TILE;
     }
     /*
-     * taskswitch：next/prev 能落到窗口切换器上；sameapp 变体需要"同 app_id
-     * 过滤"，woodland 没有这个选择器，明确算 unsupported（客户端会看到
-     * unsupported 结果，而不是被当成非法动作）。
+     * taskswitch 四个动作都落到窗口切换器：next/prev 切全部窗口，sameapp
+     * 变体先按当前窗口的 app_id 过滤（treeland 的 TaskSwitcher 同样把过滤器
+     * 设成当前项的 appId）。同 app 只剩自己一个候选时不弹面板，所以这一支
+     * 也要走"没候选就不吞键"的处理——靠这里的分类判断，别在 seat 里另判。
      */
-    if (action == TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_NEXT ||
-        action == TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_PREV) {
+    if (action >= TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_NEXT &&
+        action <= TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_SAMEAPP_PREV) {
         return WOODLAND_SC_ACTION_TASKSWITCH;
     }
     if (action <= SC_ACTION_MAX) {
@@ -734,6 +735,10 @@ static bool shortcut_build_request(struct woodland_server *server, uint32_t acti
      * Tab/Shift+Tab 由 seat 的切换器键盘钩子接管，松开 Alt 才提交"。
      * 所以这里只映射首次 press，协议侧的 REPEAT 触发走不到（面板一开，
      * seat 就把键盘交给切换器了）。方向借 enable 表达。
+     *
+     * sameapp 变体只多一个 same_app：候选按当前窗口的 app_id 过滤，其余
+     * （面板、方向、松开提交）完全同一条路。treeland 那边的区别只是它给
+     * 列表模型设了 filterAppId，交互是一样的。
      */
     case TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_NEXT:
         req->action = WOODLAND_ACTION_WINDOW_SWITCHER;
@@ -742,6 +747,16 @@ static bool shortcut_build_request(struct woodland_server *server, uint32_t acti
     case TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_PREV:
         req->action = WOODLAND_ACTION_WINDOW_SWITCHER;
         req->enable = false;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_SAMEAPP_NEXT:
+        req->action = WOODLAND_ACTION_WINDOW_SWITCHER;
+        req->enable = true;
+        req->same_app = true;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_SAMEAPP_PREV:
+        req->action = WOODLAND_ACTION_WINDOW_SWITCHER;
+        req->enable = false;
+        req->same_app = true;
         return true;
     default: {
         uint32_t edges = shortcut_tile_edges(action);

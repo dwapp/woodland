@@ -143,6 +143,29 @@ int woodland_switcher_next_index(int count, int from, bool forward)
     return (from + (forward ? 1 : count - 1)) % count;
 }
 
+int woodland_switcher_filter_same_app(struct woodland_view *views[], bool minimized[],
+                                      int count, const char *app_id)
+{
+    if (!views || !minimized || count <= 0 || !app_id || !app_id[0]) {
+        return 0;
+    }
+    int n = 0;
+    for (int i = 0; i < count; i++) {
+        const char *candidate = views[i] ? views[i]->app_id : NULL;
+        if (!candidate || strcmp(candidate, app_id) != 0) {
+            continue;
+        }
+        /*
+         * 就地压紧：n <= i 恒成立，写自己或更靠前的槽位都不会提前覆盖还没读的项。
+         * minimized 必须跟着一起搬，否则"已最小化"会标到过滤后另一个窗口头上。
+         */
+        views[n] = views[i];
+        minimized[n] = minimized[i];
+        n++;
+    }
+    return n;
+}
+
 int woodland_switcher_initial_index(struct woodland_view *const *views, int count,
                                     const struct woodland_view *origin, bool forward)
 {
@@ -1116,7 +1139,7 @@ bool woodland_window_switcher_is_active(const struct woodland_server *server)
     return server && server->window_switcher && server->window_switcher->active;
 }
 
-bool woodland_window_switcher_begin(struct woodland_server *server, bool forward)
+static bool switcher_begin(struct woodland_server *server, bool forward, bool same_app)
 {
     /*
      * 正在拖动 / 缩放窗口时不接这一下。
@@ -1154,6 +1177,26 @@ bool woodland_window_switcher_begin(struct woodland_server *server, bool forward
 
     struct woodland_view *origin = woodland_focus_current(server);
     sw->count = switcher_collect(server, sw->views, sw->minimized, WOODLAND_SWITCHER_MAX_ITEMS);
+    if (same_app) {
+        /*
+         * 过滤器取"当前窗口的 app_id"。焦点不在窗口上（layer surface、没有
+         * 焦点）时退回候选里最上面那个——和 treeland 用 currentItem 的 appId
+         * 等效：打开那一刻 currentItem 就是列表首项。
+         *
+         * 只剩一个候选（就是自己）时不开面板：treeland 的 prejudgment() 在
+         * count<=1 时同样直接返回。这里也顺手把 count 清零，别让"上次的
+         * 快照长度"留在状态里被 status/selfcheck 读到。
+         */
+        const char *app_id = NULL;
+        if (origin && origin->app_id && origin->app_id[0]) {
+            app_id = origin->app_id;
+        } else if (sw->count > 0 && sw->views[0]->app_id && sw->views[0]->app_id[0]) {
+            app_id = sw->views[0]->app_id;
+        }
+        int matched =
+            woodland_switcher_filter_same_app(sw->views, sw->minimized, sw->count, app_id);
+        sw->count = matched > 1 ? matched : 0;
+    }
     if (sw->count == 0) {
         /*
          * 一个能切的目标都没有：不弹空面板，也不吞这一下 Alt+Tab。
@@ -1179,9 +1222,20 @@ bool woodland_window_switcher_begin(struct woodland_server *server, bool forward
         wlr_seat_pointer_notify_clear_focus(server->seat);
     }
 
-    woodland_trace_add("switcher", origin ? origin->id : 0, "begin n=%d dir=%s sel=%d", sw->count,
-                       forward ? "fwd" : "back", sw->selected);
+    woodland_trace_add("switcher", origin ? origin->id : 0, "begin n=%d dir=%s sel=%d%s",
+                       sw->count, forward ? "fwd" : "back", sw->selected,
+                       same_app ? " same-app" : "");
     return true;
+}
+
+bool woodland_window_switcher_begin(struct woodland_server *server, bool forward)
+{
+    return switcher_begin(server, forward, false);
+}
+
+bool woodland_window_switcher_begin_same_app(struct woodland_server *server, bool forward)
+{
+    return switcher_begin(server, forward, true);
 }
 
 bool woodland_window_switcher_step(struct woodland_server *server, bool forward)
