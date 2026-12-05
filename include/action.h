@@ -19,9 +19,11 @@ struct wlr_output;
  * 依赖方向是 protocol/ipc/seat/menu → action → shell 状态 API；action 不认识
  * 任何协议枚举，shell 也不 include protocol.h。
  *
- * 目前窗口菜单、shortcut、compositor-action、foreign-toplevel 的窗口/工作区/
- * 浮层动作，以及 IPC ctl 的窗口状态与工作区命令都已接入；`move`/`resize`
- * 这类直接几何原语仍是调试层的独立实现。
+ * 目前窗口菜单、shortcut、compositor-action、foreign-toplevel、wine
+ * window management/state、xdg activation、dde-shell 的窗口/工作区/浮层动作，
+ * 以及 IPC ctl 的窗口状态与工作区命令都已接入；协议状态同步（attention、
+ * tag、dde role、taskbar presence、z-order）和调试层的 move/resize 几何原语
+ * 仍走各自原有路径。
  */
 
 enum woodland_action_source {
@@ -31,6 +33,9 @@ enum woodland_action_source {
     WOODLAND_ACTION_SOURCE_FOREIGN_TOPLEVEL,
     WOODLAND_ACTION_SOURCE_DEBUG,
     WOODLAND_ACTION_SOURCE_BUILTIN,
+    WOODLAND_ACTION_SOURCE_XDG_ACTIVATION,
+    WOODLAND_ACTION_SOURCE_WINE,
+    WOODLAND_ACTION_SOURCE_DDE_SHELL,
 };
 
 enum woodland_action {
@@ -62,6 +67,7 @@ enum woodland_action {
     WOODLAND_ACTION_MULTITASK_TOGGLE,
     WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE,
     WOODLAND_ACTION_FOCUS,
+    WOODLAND_ACTION_FOCUS_NONE,
 };
 
 struct woodland_action_request {

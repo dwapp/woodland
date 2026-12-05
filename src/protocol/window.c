@@ -14,7 +14,7 @@
 #include <wlr/types/wlr_xdg_toplevel_tag_v1.h>
 #include <wlr/util/log.h>
 
-#include "focus.h"
+#include "action.h"
 #include "protocol_internal.h"
 #include "view.h"
 #include "woodland.h"
@@ -47,7 +47,12 @@ static void window_handle_activate(struct wl_listener *listener, void *data) {
         /* layer surface / 尚未建视图的 surface：不抢焦点 */
         return;
     }
-    woodland_focus_view(view, true);
+    struct woodland_action_request req = {
+        .action = WOODLAND_ACTION_FOCUS,
+        .source = WOODLAND_ACTION_SOURCE_XDG_ACTIVATION,
+        .view = view,
+    };
+    (void)woodland_action_run(view->server, &req);
     (void)window;
 }
 

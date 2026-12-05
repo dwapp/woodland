@@ -13,6 +13,7 @@
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 
+#include "action.h"
 #include "focus.h"
 #include "protocol.h"
 #include "protocol_internal.h"
@@ -158,6 +159,17 @@ static void control_handle_set_position(struct wl_client *client,
     treeland_wine_window_control_v1_send_configure_position(resource, x, y, serial);
 }
 
+static void wine_set_always_on_top(struct woodland_view *view, bool enable)
+{
+    struct woodland_action_request req = {
+        .action = WOODLAND_ACTION_ALWAYS_ON_TOP,
+        .source = WOODLAND_ACTION_SOURCE_WINE,
+        .view = view,
+        .enable = enable,
+    };
+    (void)woodland_action_run(view->server, &req);
+}
+
 static void control_handle_set_z_order(struct wl_client *client,
                                       struct wl_resource *resource,
                                       uint32_t op,
@@ -190,7 +202,7 @@ static void control_handle_set_z_order(struct wl_client *client,
 
     case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_BOTTOM:
         if (view->always_on_top) {
-            woodland_view_set_always_on_top(view, false);
+            wine_set_always_on_top(view, false);
         }
         if (view->scene_tree) {
             wlr_scene_node_lower_to_bottom(&view->scene_tree->node);
@@ -206,14 +218,14 @@ static void control_handle_set_z_order(struct wl_client *client,
         break;
 
     case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_TOPMOST:
-        woodland_view_set_always_on_top(view, true);
+        wine_set_always_on_top(view, true);
         control->last_reported_topmost = 1;
         wm->last_topmost = 1;
         treeland_wine_window_control_v1_send_configure_stacking(resource, 1);
         break;
 
     case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_NOTOPMOST:
-        woodland_view_set_always_on_top(view, false);
+        wine_set_always_on_top(view, false);
         control->last_reported_topmost = 0;
         wm->last_topmost = 0;
         treeland_wine_window_control_v1_send_configure_stacking(resource, 0);
