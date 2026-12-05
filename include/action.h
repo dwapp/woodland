@@ -14,7 +14,7 @@ struct wlr_output;
 /*
  * 合成器动作层：把“做什么”从协议适配器里抽出来。
  *
- * 协议（shortcut / compositor-action / foreign-toplevel）、窗口菜单、内置键位
+ * 协议（shortcut / compositor-action / foreign-toplevel）、窗口菜单
  * 只负责把请求翻译成 `struct woodland_action_request`，执行统一落在这里。
  * 依赖方向是 protocol/ipc/seat/menu → action → shell 状态 API；action 不认识
  * 任何协议枚举，shell 也不 include protocol.h。
