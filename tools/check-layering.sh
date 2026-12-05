@@ -7,9 +7,18 @@
 # 访问协议层。这些约束以前只靠评审，现在在 CI 里跑一遍：违反时直接点名文件和
 # 行号。规则只覆盖已经稳定的边界，协议层调用 shell 状态机这类待重构的双向
 # 耦合不在这里一刀切（见后续 action 层工作）。
+#
+# 用法：check-layering.sh [仓库根目录]
+#
+# 不给参数就查本脚本所在的仓库；给参数则查那棵树——tests/layering/ 用它对着
+# 最小夹具跑「该红的必须红」，否则这个脚本本身没人回归（它坏掉时 CI 依旧绿）。
 set -eu
 
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+if [ "$#" -gt 0 ]; then
+    REPO_ROOT="$(cd "$1" && pwd)"
+else
+    REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+fi
 cd "$REPO_ROOT"
 
 fail=0

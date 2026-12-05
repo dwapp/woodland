@@ -13,6 +13,13 @@ if get_option('test').enabled()
   endif
   subdir('unit')
 
+  # 分层检查脚本的自测：用一棵最小夹具树钉住「该红的必须红、该绿的必须绿」。
+  # 规则本身退化时 CI 依旧是绿的，所以这条得跟着脚本一起进 CI（脚本一改就回归）。
+  test('layering-fixtures',
+       find_program('sh'),
+       args: [meson.current_source_dir() / 'layering' / 'run_layering_fixtures.sh'],
+       suite: ['unit', 'quick'])
+
   # wltop：仓库自带的 toplevel 列举客户端，取代外部 lswt（capture/xwayland
   # 冒烟要用它读 ext-foreign-toplevel-list-v1，拿到 app_id 与 identifier）。
   # 过去这两个用例因本机没装 lswt 而 SKIP；自带客户端后不再依赖发行版打包。
