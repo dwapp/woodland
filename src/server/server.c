@@ -46,6 +46,7 @@
 #include "selfcheck.h"
 #include "server.h"
 #include "session_lock.h"
+#include "scene_guard.h"
 #include "trace.h"
 #include "util/env.h"
 #include "view.h"
@@ -281,6 +282,12 @@ bool woodland_server_init(struct woodland_server *server)
      * 的生命周期问题。wlroots 0.20.2 只实现 version 1（ack_global_remove 为
      * since=2），版本号对齐 labwc。 */
     wlr_fixes_create(server->display, 1);
+
+    const char *scene_guard_error = woodland_scene_guard_check();
+    if (scene_guard_error) {
+        wlr_log(WLR_ERROR, "%s", scene_guard_error);
+        return false;
+    }
 
     server->scene = wlr_scene_create();
     if (!server->scene) {
