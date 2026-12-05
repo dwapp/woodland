@@ -20,7 +20,7 @@ mkdir -p "$XDG_CONFIG_HOME"
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 
 SMOKE_LOG="$XDG_RUNTIME_DIR/log"
-"$BIN" >"$SMOKE_LOG" 2>&1 &
+"$BIN" --config "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 pid=$!
 smoke_cleanup() {
     kill -TERM "$pid" 2>/dev/null || true

@@ -25,6 +25,7 @@ SMOKE_DUMPED=0
 SMOKE_EXITING=0
 SMOKE_COMP_PID=""
 SMOKE_CFG_DIR=""
+SMOKE_HOME_DIR=""
 
 # 脚本可以覆盖它；默认什么也不做
 smoke_cleanup() {
@@ -46,6 +47,13 @@ smoke_init() {
     fi
     # 上一轮的产物必须清掉，否则会把旧现场当成这次的
     rm -rf "$SMOKE_DIR"
+    # 配置查找会沿 $XDG_CONFIG_HOME → $HOME/.config → $XDG_CONFIG_DIRS →
+    # /etc/xdg 回退。只把 XDG_CONFIG_HOME 指向空目录挡不住宿主的
+    # ~/.config/woodland/config.toml（workspace_count、default_layout 会悄悄
+    # 改掉默认行为，smoke-compositor-action 的"10 个工作区"就栽在这里）。
+    # 统一隔离 HOME，让所有子进程（合成器、shortcutd、探针）都落在沙箱里。
+    SMOKE_HOME_DIR="$(mktemp -d /tmp/woodland-smoke-home-XXXXXX 2>/dev/null || mktemp -d)"
+    export HOME="$SMOKE_HOME_DIR"
     if [ -z "${XDG_CONFIG_HOME:-}" ]; then
         SMOKE_CFG_DIR="$(mktemp -d /tmp/woodland-smoke-cfg-XXXXXX 2>/dev/null || mktemp -d)"
         export XDG_CONFIG_HOME="$SMOKE_CFG_DIR"
@@ -66,6 +74,9 @@ _smoke_exit() {
     smoke_cleanup
     if [ -n "${SMOKE_CFG_DIR:-}" ] && [ -d "$SMOKE_CFG_DIR" ]; then
         rm -rf "$SMOKE_CFG_DIR"
+    fi
+    if [ -n "${SMOKE_HOME_DIR:-}" ] && [ -d "$SMOKE_HOME_DIR" ]; then
+        rm -rf "$SMOKE_HOME_DIR"
     fi
     exit "$_rc"
 }
@@ -94,6 +105,8 @@ smoke_dump() {
         echo "kernel: $(uname -srm 2>/dev/null || echo '-')"
         echo "bin: ${BIN:-'-'}"
         echo "flags: ${SMOKE_FLAGS:-'-'}"
+        echo "home: ${HOME:-'-'}"
+        echo "config: ${XDG_CONFIG_HOME:-'-'}/woodland/config.toml"
         echo "wctl: ${WCTL:-'-'}"
         echo "socket: ${SOCK:-'-'}"
         echo "log: ${SMOKE_LOG:-'-'}"
@@ -185,17 +198,38 @@ smoke_stop_pid() {
     wait "$_pid" 2>/dev/null || true
 }
 
+# 隔离配置文件的绝对路径，供各脚本给合成器传 --config/-c。
+# 始终落在当前 XDG_CONFIG_HOME（脚本自己设的临时目录优先），确保即使宿主
+# ~/.config/woodland/config.toml 存在也不会被回退读到。文件不存在时建一个
+# 空文件：woodland_config_resolve_path() 对可读的 override 直接用它，测试拿到
+# 的就是内置默认值。需要自定义配置的用例写同一个路径即可（见 bg-effect）。
+smoke_config_path() {
+    _smoke_cfg_home="${XDG_CONFIG_HOME:-${SMOKE_CFG_DIR:-}}"
+    [ -n "$_smoke_cfg_home" ] || _smoke_cfg_home="$SMOKE_HOME_DIR"
+    _smoke_cfg="$_smoke_cfg_home/woodland/config.toml"
+    mkdir -p "${_smoke_cfg%/*}" 2>/dev/null || :
+    [ -e "$_smoke_cfg" ] || : >"$_smoke_cfg" 2>/dev/null || :
+    printf '%s\n' "$_smoke_cfg"
+}
+
 # 拉起 headless woodland 并等 Wayland/IPC 两个 socket 就绪。
 # 调用方需提前设好 $BIN、$XDG_RUNTIME_DIR、$SMOKE_LOG。
+# 未显式给出 -c/--config 时自动钉住隔离配置文件，不再依赖环境变量回退。
 smoke_start_compositor() {
     SOCK=""
     unset WAYLAND_DISPLAY
     if [ -z "${XDG_CONFIG_HOME:-}" ] && [ -n "${XDG_RUNTIME_DIR:-}" ]; then
         export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
     fi
-    if [ -n "${XDG_CONFIG_HOME:-}" ] && [ ! -e "$XDG_CONFIG_HOME/woodland/config.toml" ]; then
-        mkdir -p "$XDG_CONFIG_HOME/woodland"
-        : >"$XDG_CONFIG_HOME/woodland/config.toml"
+    _cfg="$(smoke_config_path)"
+    _cfg_given=0
+    for _arg in "$@"; do
+        case "$_arg" in
+            -c*|--config*) _cfg_given=1 ;;
+        esac
+    done
+    if [ "$_cfg_given" -eq 0 ]; then
+        set -- -c "$_cfg" "$@"
     fi
     SMOKE_FLAGS="$*"
     "$BIN" "$@" >"$SMOKE_LOG" 2>&1 &

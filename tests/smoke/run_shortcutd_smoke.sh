@@ -93,7 +93,7 @@ EOF
 
     SMOKE_LOG="$LOG_DIR/compositor-$comp_count.log"
     export WOODLAND_SHORTCUTD="$SD"
-    XDG_CURRENT_DESKTOP="$_desktop" "$BIN" --trace "$@" >"$SMOKE_LOG" 2>&1 &
+    XDG_CURRENT_DESKTOP="$_desktop" "$BIN" --trace --config "$(smoke_config_path)" "$@" >"$SMOKE_LOG" 2>&1 &
     comp_pid=$!
 
     SOCK=""

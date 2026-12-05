@@ -20,7 +20,7 @@ export XDG_RUNTIME_DIR="$(mktemp -d)"
 
 SMOKE_LOG="$XDG_RUNTIME_DIR/woodland.log"
 WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1 "$BIN" \
-    >"$SMOKE_LOG" 2>&1 &
+    --config "$(smoke_config_path)" >"$SMOKE_LOG" 2>&1 &
 pid=$!
 
 # 这个脚本原来没有收尾：跑完把合成器留在后台了。接上 lib 之后由它负责。
