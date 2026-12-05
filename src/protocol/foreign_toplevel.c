@@ -45,6 +45,7 @@
 #include <wlr/xwayland.h>
 #endif
 
+#include "action.h"
 #include "focus.h"
 #include "output.h"
 #include "protocol.h"
@@ -727,6 +728,19 @@ static void entry_close(struct toplevel_entry *e)
 
 /* ==================== handle 请求 ==================== */
 
+static bool ftl_apply_state(struct woodland_view *view, enum woodland_action action,
+                            bool enable, struct wlr_output *output)
+{
+    struct woodland_action_request req = {
+        .action = action,
+        .source = WOODLAND_ACTION_SOURCE_FOREIGN_TOPLEVEL,
+        .view = view,
+        .enable = enable,
+        .fullscreen_output = output,
+    };
+    return woodland_action_run(view->server, &req) == WOODLAND_ACTION_OK;
+}
+
 static void handle_handle_destroy(struct wl_client *client, struct wl_resource *resource)
 {
     (void)client;
@@ -741,8 +755,8 @@ static void handle_set_maximized(struct wl_client *client, struct wl_resource *r
     if (!view) {
         return;
     }
-    woodland_view_set_maximized(view, true);
-    record_request(h->ftl, view->id, "set_maximized", "applied");
+    bool ok = ftl_apply_state(view, WOODLAND_ACTION_MAXIMIZE, true, NULL);
+    record_request(h->ftl, view->id, "set_maximized", ok ? "applied" : "ignored");
 }
 
 static void handle_unset_maximized(struct wl_client *client, struct wl_resource *resource)
@@ -753,8 +767,8 @@ static void handle_unset_maximized(struct wl_client *client, struct wl_resource 
     if (!view) {
         return;
     }
-    woodland_view_set_maximized(view, false);
-    record_request(h->ftl, view->id, "unset_maximized", "applied");
+    bool ok = ftl_apply_state(view, WOODLAND_ACTION_MAXIMIZE, false, NULL);
+    record_request(h->ftl, view->id, "unset_maximized", ok ? "applied" : "ignored");
 }
 
 static void handle_set_minimized(struct wl_client *client, struct wl_resource *resource)
@@ -765,8 +779,8 @@ static void handle_set_minimized(struct wl_client *client, struct wl_resource *r
     if (!view) {
         return;
     }
-    woodland_view_set_minimized(view, true);
-    record_request(h->ftl, view->id, "set_minimized", "applied");
+    bool ok = ftl_apply_state(view, WOODLAND_ACTION_MINIMIZE, true, NULL);
+    record_request(h->ftl, view->id, "set_minimized", ok ? "applied" : "ignored");
 }
 
 static void handle_unset_minimized(struct wl_client *client, struct wl_resource *resource)
@@ -777,8 +791,8 @@ static void handle_unset_minimized(struct wl_client *client, struct wl_resource 
     if (!view) {
         return;
     }
-    woodland_view_set_minimized(view, false);
-    record_request(h->ftl, view->id, "unset_minimized", "applied");
+    bool ok = ftl_apply_state(view, WOODLAND_ACTION_MINIMIZE, false, NULL);
+    record_request(h->ftl, view->id, "unset_minimized", ok ? "applied" : "ignored");
 }
 
 static void handle_set_fullscreen(struct wl_client *client, struct wl_resource *resource,
@@ -793,10 +807,12 @@ static void handle_set_fullscreen(struct wl_client *client, struct wl_resource *
     /* output 只是 hint：认不出来就退回"合成器自己挑输出" */
     struct wlr_output *output =
         output_resource ? wlr_output_from_resource(output_resource) : NULL;
-    woodland_view_set_fullscreen(view, true, output);
+    bool ok = ftl_apply_state(view, WOODLAND_ACTION_FULLSCREEN, true, output);
     /* null 输出是协议允许的"合成器挑"，别和"指定了输出"一起报成 applied */
     record_request(h->ftl, view->id, "set_fullscreen",
-                   output_resource ? "applied" : "applied on compositor choice");
+                   !ok                                ? "ignored"
+                   : output_resource                  ? "applied"
+                                                      : "applied on compositor choice");
 }
 
 static void handle_unset_fullscreen(struct wl_client *client, struct wl_resource *resource)
@@ -807,8 +823,8 @@ static void handle_unset_fullscreen(struct wl_client *client, struct wl_resource
     if (!view) {
         return;
     }
-    woodland_view_set_fullscreen(view, false, NULL);
-    record_request(h->ftl, view->id, "unset_fullscreen", "applied");
+    bool ok = ftl_apply_state(view, WOODLAND_ACTION_FULLSCREEN, false, NULL);
+    record_request(h->ftl, view->id, "unset_fullscreen", ok ? "applied" : "ignored");
 }
 
 static void handle_activate(struct wl_client *client, struct wl_resource *resource,
@@ -830,7 +846,13 @@ static void handle_activate(struct wl_client *client, struct wl_resource *resour
         record_request(h->ftl, view->id, "activate", "ignored: not this seat");
         return;
     }
-    if (!woodland_focus_force_activate(view)) {
+    struct woodland_action_request req = {
+        .action = WOODLAND_ACTION_FOCUS,
+        .source = WOODLAND_ACTION_SOURCE_FOREIGN_TOPLEVEL,
+        .view = view,
+        .force_focus = true,
+    };
+    if (woodland_action_run(view->server, &req) != WOODLAND_ACTION_OK) {
         record_request(h->ftl, view->id, "activate",
                        woodland_session_lock_is_locked(view->server)
                            ? "ignored: session locked"
@@ -848,8 +870,13 @@ static void handle_close(struct wl_client *client, struct wl_resource *resource)
     if (!view) {
         return;
     }
-    woodland_view_close(view);
-    record_request(h->ftl, view->id, "close", "sent to client");
+    struct woodland_action_request req = {
+        .action = WOODLAND_ACTION_CLOSE,
+        .source = WOODLAND_ACTION_SOURCE_FOREIGN_TOPLEVEL,
+        .view = view,
+    };
+    bool ok = woodland_action_run(view->server, &req) == WOODLAND_ACTION_OK;
+    record_request(h->ftl, view->id, "close", ok ? "sent to client" : "ignored");
 }
 
 static void handle_set_icon_geometry(struct wl_client *client, struct wl_resource *resource,
