@@ -47,6 +47,8 @@
 #include "trace.h"
 #include "view.h"
 #include "woodland.h"
+#include "layout.h"
+#include "woodland_config.h"
 #include "multitask_view.h"
 #include "window_menu.h"
 #include "window_switcher.h"
@@ -248,18 +250,115 @@ struct woodland_view *woodland_view_at(struct woodland_server *server, double lx
 /* ==================== toplevel 视图事件 ==================== */
 
 /*
+ * 窗口将要落在哪个工作区：map 之后用已定的归属，map 之前按光标所在输出猜
+ * （与 woodland_view_map 的落位规则同源）。装饰协商在 initial commit 就要给
+ * 出模式，那时 map 还没发生，不能只信 view->workspace。
+ */
+static struct woodland_workspace *view_target_workspace(const struct woodland_view *view)
+{
+    if (view->workspace) {
+        return view->workspace;
+    }
+    struct woodland_server *server = view->server;
+    if (!server) {
+        return NULL;
+    }
+    struct woodland_output *output = NULL;
+    if (server->cursor) {
+        output = woodland_output_at(server, server->cursor->x, server->cursor->y);
+    }
+    if (!output) {
+        output = woodland_output_first(server);
+    }
+    struct woodland_workspace *ws = woodland_workspace_active_for_output(server, output);
+    return ws ? ws : server->active_workspace;
+}
+
+/*
+ * 平铺布局下的装饰策略：**协议上按 SSD 协商，合成器自己一像素都不画**。
+ *
+ * 两件事必须同时成立，缺一个都不对：
+ *   - 回 SERVER_SIDE：客户端据此撤掉自绘标题栏。平铺窗口的标题栏只会白占
+ *     布局给的格子，而且 GTK/Qt 的 CSD 还会自己改窗口最小尺寸，和布局打架。
+ *   - 不建 SSD、margins 归零：装饰位留着就是"协议说服务端画、实际没人画"，
+ *     外框到内容框的换算却仍然减掉标题栏高度，窗口会缩在格子中间偏下。
+ *
+ * 用 would_tile 而不是 is_tiled：协商发生在 initial commit（早于 map、成员表
+ * 里还没有它），只看成员表会把平铺窗口误判成浮动，回一个 CLIENT_SIDE。
+ */
+static bool view_is_tiling(const struct woodland_view *view)
+{
+    if (woodland_layout_view_is_tiled(view)) {
+        return true;
+    }
+    if (view->mapped) {
+        return false; /* 已 map 却不成员表：真的不归布局管 */
+    }
+    return woodland_layout_view_would_tile(view, view_target_workspace(view));
+}
+
+/* 该窗口现在该不该有服务端装饰 */
+static bool view_wants_ssd(const struct woodland_view *view)
+{
+    if (!view || view->deco_csd) {
+        return false;
+    }
+    if (woodland_layout_view_is_tiled(view)) {
+        return false;
+    }
+    return !(view->server && view->server->config && !view->server->config->ssd.enabled);
+}
+
+/*
  * 服务端最终采用的装饰模式。
  *
  * 只看策略位 deco_csd，**不能**看 view->ssd 是否存在：SSD 对象在 map 时才创建，
  * 而 zxdg 协商发生在 initial commit（早于 map），那时 ssd 必为 NULL，
  * 拿它判断会给"请求 server-side"的客户端回一个 client-side configure，
  * 客户端于是自己再画一条标题栏 —— 叠加我们的 SSD 就是双标题栏（foot 即此例）。
+ *
+ * 平铺窗口是例外：策略位是 CSD 也回 SERVER_SIDE（见 view_is_tiling）。
  */
 static enum wlr_xdg_toplevel_decoration_v1_mode
 view_decoration_mode(const struct woodland_view *view)
 {
+    if (view_is_tiling(view)) {
+        return WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+    }
     return view->deco_csd ? WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
                           : WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+}
+
+enum wlr_xdg_toplevel_decoration_v1_mode
+woodland_view_decoration_mode(const struct woodland_view *view)
+{
+    return view_decoration_mode(view);
+}
+
+void woodland_view_sync_layout_decoration(struct woodland_view *view)
+{
+    if (!view || view->destroying) {
+        return;
+    }
+    bool want_ssd = view->mapped && view_wants_ssd(view);
+    if (want_ssd && !view->ssd) {
+        woodland_ssd_create(view);
+    } else if (!want_ssd && view->ssd) {
+        woodland_ssd_destroy(view);
+    }
+    /*
+     * 重新协商：进出平铺都要通知客户端换模式。scheduled_mode 相同就不重复
+     * schedule configure —— 每次 arrange 都走这里，无谓的 configure 会让
+     * 客户端反复重绘。
+     */
+    if (view->deco && view->xdg_toplevel && view->xdg_toplevel->base &&
+        view->xdg_toplevel->base->initialized) {
+        enum wlr_xdg_toplevel_decoration_v1_mode want = view_decoration_mode(view);
+        if (view->deco->scheduled_mode != want) {
+            wlr_xdg_toplevel_decoration_v1_set_mode(view->deco, want);
+        }
+    }
+    woodland_view_sync_visuals(view);
 }
 
 void woodland_view_mark_placed(struct woodland_view *view)
@@ -308,14 +407,24 @@ void woodland_view_map(struct woodland_view *view)
     woodland_trace_add("map", view->id, "ws=%s parent=%u",
                        view->workspace ? view->workspace->name : "-",
                        view->parent ? view->parent->id : 0);
-    /* 首次 map 时创建 SSD（未 map 前不显示空装饰，同 labwc handle_map） */
-    if (!view->ssd && !view->deco_csd) {
-        woodland_ssd_create(view);
-    }
     /* 只在首次 map 放置；remap 保留用户摆好的位置 */
     if (!view->placed) {
         woodland_view_mark_placed(view);
         woodland_view_place_initial(view);
+    }
+    /*
+     * 平铺布局接管几何：place_initial 只管浮动窗口，master/scrolling 的成员
+     * 由所在工作区的布局排布。stacking 工作区下这条是 no-op（成员表恒空）。
+     *
+     * 排在建 SSD **之前**：arrange 会重建成员表并对齐装饰状态，平铺成员在那里
+     * 就已经把 SSD 摘掉了；先建后毁是白折腾一轮节点创建。
+     */
+    if (view->workspace) {
+        woodland_workspace_layout_arrange(view->workspace);
+    }
+    /* 首次 map 时创建 SSD（未 map 前不显示空装饰，同 labwc handle_map） */
+    if (!view->ssd && view_wants_ssd(view)) {
+        woodland_ssd_create(view);
     }
     /*
      * 仅当窗口落在活动工作区时才主动聚焦，避免后台工作区预设窗抢切桌面。
@@ -345,6 +454,14 @@ void woodland_view_map(struct woodland_view *view)
 static bool view_detach_from_desktop(struct woodland_view *view)
 {
     struct woodland_server *server = view->server;
+    /*
+     * 先把窗口从布局里摘掉，再做后面的状态清理：布局成员持有 view 指针，
+     * 晚一步摘就会在 arrange 里摸到已经卸载的窗口。
+     */
+    struct woodland_workspace *old_workspace = view->workspace;
+    if (old_workspace) {
+        woodland_workspace_layout_remove(old_workspace, view);
+    }
     if (view == server->grabbed_view) {
         woodland_cursor_reset_mode(server);
     }
@@ -392,6 +509,11 @@ static bool view_detach_from_desktop(struct woodland_view *view)
         woodland_layer_update_top_layer_visibility(server);
     } else {
         view->workspace = NULL;
+    }
+    /* 从 server->views 摘除且 mapped=false 后再排：sync_members 不会把正在
+     * 销毁的窗口重新加回来，剩余成员立刻补上它让出的空间。 */
+    if (old_workspace) {
+        woodland_workspace_layout_arrange(old_workspace);
     }
     woodland_multitask_view_handle_view_unmap(view);
     return was_focused;
@@ -777,25 +899,22 @@ static void deco_apply_mode(struct woodland_view *view,
     switch (requested) {
     case WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE:
         view->deco_csd = false;
-        if (view->mapped && !view->ssd) {
-            woodland_ssd_create(view);
-        }
         break;
     case WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE:
         view->deco_csd = true;
-        if (view->ssd) {
-            woodland_ssd_destroy(view);
-        }
         break;
     case WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_NONE:
     default:
         /* 未指定：默认 SSD（见设计决策） */
         view->deco_csd = false;
-        if (view->mapped && !view->ssd) {
-            woodland_ssd_create(view);
-        }
         break;
     }
+    /*
+     * 只记策略位，SSD 的去留交给 woodland_view_sync_layout_decoration()：
+     * 平铺成员即使策略位是 SSD 也不画装饰，判定必须收口在一处，否则这里
+     * 建一个、arrange 里又拆一个。
+     */
+    woodland_view_sync_layout_decoration(view);
 }
 
 /* 客户端 set_mode/unset_mode 时触发：更新状态，set_mode 延迟到 initial commit */

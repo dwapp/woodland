@@ -28,6 +28,14 @@ struct woodland_config_general {
     enum woodland_placement_policy placement_policy;
     bool placement_specified;
     uint32_t workspace_count;
+    /*
+     * 新建工作区的默认布局（enum woodland_layout_mode 的数值）。
+     *
+     * **每工作区独立**：这个值只在建工作区时用一次，之后各工作区可以各自改成
+     * 别的布局（见 woodland_workspace_layout_set_mode）。默认 stacking =
+     * 不排几何，保持现有浮动行为，所以引入布局层不改变任何已有行为。
+     */
+    uint32_t default_layout;
     bool focus_follows_mouse;
     int32_t snap_distance;
     bool snap_preview;

@@ -2,6 +2,7 @@
 #include "toml.h"
 #include "util/json.h"
 #include "util/log.h"
+#include "layout.h"
 #include "woodland_config.h"
 
 #include <errno.h>
@@ -65,6 +66,8 @@ void woodland_config_default_init(struct woodland_config *config)
     config->general.placement_policy = WOODLAND_PLACE_CASCADE;
     config->general.placement_specified = false;
     config->general.workspace_count = WOODLAND_WORKSPACE_COUNT_DEFAULT;
+    /* 默认 stacking：不排几何，窗口几何仍由 placement / 贴边 / 拖动决定。 */
+    config->general.default_layout = WOODLAND_LAYOUT_STACKING;
     config->general.focus_follows_mouse = false;
     config->general.snap_distance = WOODLAND_SNAP_DISTANCE;
     config->general.snap_preview = true;
@@ -260,6 +263,14 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
         int64_t ws = toml_get_int(gen, "workspace_count", cfg->general.workspace_count);
         if (ws >= 1 && ws <= WOODLAND_WORKSPACE_COUNT_MAX) {
             cfg->general.workspace_count = (uint32_t)ws;
+        }
+        /* 认不出的布局名当没写：继续用 stacking，而不是把会话搞成不排也不浮。 */
+        const char *layout_str = toml_get_string(gen, "default_layout", NULL);
+        if (layout_str) {
+            enum woodland_layout_mode mode;
+            if (woodland_layout_mode_parse(layout_str, &mode)) {
+                cfg->general.default_layout = (uint32_t)mode;
+            }
         }
         const char *focus_str = toml_get_string(gen, "focus_policy", NULL);
         if (focus_str) {

@@ -48,6 +48,7 @@ static void usage(const char *name) {
            "write commands (only when woodland runs with --debug-ctl; see `help`):\n"
            "  focus_view <id> | close <id> | move <id> <x> <y> | resize <id> <w> <h>\n"
            "  maximize|fullscreen|minimize <id> <0|1> | workspace <name>\n"
+           "  layout <stacking|master|scrolling> [workspace]\n"
            "  show_desktop [on|off|toggle]\n"
            "  pointer_move <x> <y> | pointer_button <left|right|middle> <press|release|click>\n"
            "  inject_key <linux_keycode> <press|release|tap> | key <linux_keycode> <press|release|tap>\n"

@@ -19,6 +19,7 @@
 #include "shell_internal.h"
 #include "show_desktop.h"
 #include "ssd.h"
+#include "trace.h"
 #include "view.h"
 #include "window_menu.h"
 #include "window_switcher.h"
@@ -242,6 +243,46 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
         bool opened = req->same_app ? woodland_window_switcher_begin_same_app(server, req->enable)
                                     : woodland_window_switcher_begin(server, req->enable);
         return opened ? WOODLAND_ACTION_OK : WOODLAND_ACTION_NO_VIEW;
+    }
+    case WOODLAND_ACTION_LAYOUT_SET: {
+        /*
+         * 目标工作区：显式指定优先，否则当前活动工作区。stacking 也允许切
+         * （那是"退回浮动"的正常出口），所以这里不做 UNSUPPORTED 判定。
+         */
+        struct woodland_workspace *ws = req->workspace ? req->workspace
+                                                        : server->active_workspace;
+        if (!ws) {
+            return WOODLAND_ACTION_NO_WORKSPACE;
+        }
+        if (req->layout_mode > WOODLAND_LAYOUT_SCROLLING) {
+            return WOODLAND_ACTION_UNSUPPORTED;
+        }
+        woodland_workspace_layout_set_mode(ws, (enum woodland_layout_mode)req->layout_mode);
+        woodland_trace_add("layout", 0, "ws=%s mode=%s", ws->name,
+                           woodland_layout_mode_name(woodland_layout_mode(&ws->layout)));
+        return WOODLAND_ACTION_OK;
+    }
+    case WOODLAND_ACTION_LAYOUT_FOCUS_DIR: {
+        struct woodland_view *from = action_resolve_view(server, req);
+        if (!from || !from->workspace) {
+            return WOODLAND_ACTION_NO_VIEW;
+        }
+        struct woodland_layout *layout = &from->workspace->layout;
+        /*
+         * stacking 不排几何、没有"布局邻居"：返回 UNSUPPORTED 而不是 NO_VIEW，
+         * 让快捷键适配器知道"这个动作在这台机器上不适用"，从而把按键放行。
+         */
+        if (woodland_layout_mode(layout) == WOODLAND_LAYOUT_STACKING) {
+            return WOODLAND_ACTION_UNSUPPORTED;
+        }
+        struct woodland_view *target =
+            woodland_layout_neighbor(layout, from, req->horizontal, req->forward);
+        if (!target) {
+            /* 到边界：没有可移的邻居，按"不能执行的动作直接忽略"处理。 */
+            return WOODLAND_ACTION_REJECTED;
+        }
+        woodland_focus_view(target, true);
+        return WOODLAND_ACTION_OK;
     }
     default:
         return WOODLAND_ACTION_UNSUPPORTED;

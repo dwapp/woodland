@@ -10,6 +10,7 @@
 
 #include "focus.h"
 #include "layer.h"
+#include "layout.h"
 #include "output.h"
 #include "trace.h"
 #include "view.h"
@@ -100,6 +101,16 @@ static struct woodland_workspace *workspace_create(
 
     wl_list_insert(group->workspaces.prev, &ws->group_link);
     wl_list_insert(server->workspaces.prev, &ws->link);
+    /*
+     * 每工作区一个布局实例。初始模式取配置默认值（默认 stacking = 不排几何，
+     * 所以引入布局层不改变任何已有行为）。这里直接设 ops 而不是走
+     * woodland_layout_set_mode()：那时还没有成员、也没有输出可排。
+     */
+    woodland_layout_init(&ws->layout, ws);
+    if (server->config && server->config->general.default_layout <= WOODLAND_LAYOUT_SCROLLING) {
+        ws->layout.ops = woodland_layout_ops_for(
+            (enum woodland_layout_mode)server->config->general.default_layout);
+    }
     if (index == 0) {
         group->active = ws;
     }
@@ -148,6 +159,7 @@ static struct woodland_workspace_group *workspace_group_create(
             wl_list_for_each_safe(ws, tmp, &group->workspaces, group_link) {
                 wl_list_remove(&ws->group_link);
                 wl_list_remove(&ws->link);
+                woodland_layout_finish(&ws->layout);
                 if (ws->ext_workspace) {
                     wlr_ext_workspace_handle_v1_destroy(ws->ext_workspace);
                 }
@@ -177,6 +189,7 @@ static void workspace_group_destroy(struct woodland_workspace_group *group)
     wl_list_for_each_safe(ws, tmp, &group->workspaces, group_link) {
         wl_list_remove(&ws->group_link);
         wl_list_remove(&ws->link);
+        woodland_layout_finish(&ws->layout);
         if (ws->ext_workspace) {
             wlr_ext_workspace_handle_v1_destroy(ws->ext_workspace);
         }
@@ -244,6 +257,11 @@ static void workspace_group_bind(struct woodland_workspace_group *group,
     }
     if (group->tree) {
         wlr_scene_node_set_enabled(&group->tree->node, true);
+    }
+    /* 可用区属于新输出：尺寸/分辨率/位置都可能不同，不能沿用旧坐标。 */
+    struct woodland_workspace *workspace;
+    wl_list_for_each(workspace, &group->workspaces, group_link) {
+        woodland_workspace_layout_arrange(workspace);
     }
     wlr_log(WLR_INFO, "workspace group %u bound to output %s", group->serial,
             output->wlr_output->name);
@@ -624,6 +642,13 @@ void woodland_workspace_switch_focus(struct woodland_server *server,
     /* 切工作区后，确保仅当前工作区可见的全屏窗口隐藏 TOP layer（对齐 labwc） */
     woodland_layer_update_top_layer_visibility(server);
 
+    /*
+     * 目标工作区按自己的布局重排一次。stacking 的 arrange 是 no-op，所以这条
+     * 对现有浮动行为零影响；master/scrolling 则在切进来时拿到正确的几何
+     * （窗口可能是在别的输出尺寸下排的）。
+     */
+    woodland_layout_arrange(&target->layout);
+
     if (restore_focus) {
         /*
          * 限定在目标组：全局 fallback 的 topmost 会扫所有绑定输出的活动
@@ -664,8 +689,20 @@ void woodland_workspace_move_view(struct woodland_view *view,
     if (!view || !target || view->workspace == target) {
         return;
     }
+    /*
+     * 两个工作区的布局都要重排：迁出的那个少了成员（master 的 stack 要重分
+     * 高度），迁入的那个多了成员。stacking 下两条都是 no-op。
+     */
+    struct woodland_workspace *from = view->workspace;
+    if (from) {
+        woodland_layout_remove(&from->layout, view);
+    }
     view->workspace = target;
     if (view->scene_tree && target->tree) {
         wlr_scene_node_reparent(&view->scene_tree->node, target->tree);
     }
+    if (from) {
+        woodland_layout_arrange(&from->layout);
+    }
+    woodland_layout_arrange(&target->layout);
 }

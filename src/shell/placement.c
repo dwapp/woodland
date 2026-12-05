@@ -23,6 +23,7 @@
 #endif
 
 #include "output.h"
+#include "layout.h"
 #include "placement.h"
 #include "selfcheck.h"
 #include "shell_internal.h"
@@ -30,6 +31,7 @@
 #include "trace.h"
 #include "view.h"
 #include "woodland.h"
+#include "workspace.h"
 
 /* ==================== 策略名 ==================== */
 
@@ -999,6 +1001,13 @@ bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
         woodland_view_outer_box(view, &view->snap_saved_geometry);
     }
     view->snapped_edges = edges;
+    /*
+     * 贴边 = 离开布局成员表：先重建成员表，margins/SSD 才是贴边状态下的值，
+     * 否则 apply_outer_geometry 会按平铺成员的零边距算，把内容铺出贴边格子。
+     */
+    if (view->workspace) {
+        woodland_workspace_layout_arrange(view->workspace);
+    }
     woodland_view_set_tiled(view, edges);
     woodland_view_apply_outer_geometry(view, &tile);
     woodland_view_sync_visuals(view);
@@ -1165,6 +1174,20 @@ void woodland_shell_handle_output_workarea_change(struct woodland_server *server
     struct wlr_box full_area =
         woodland_view_fullscreen_geometry(server, output->wlr_output);
 
+    /*
+     * 平铺布局接管几何的窗口不走下面那套浮动/最大化/贴边的目标计算——那套会把
+     * 已经铺好的窗口当成"浮动窗口只需保证标题栏可抓"而挪动它。按输出找到对应
+     * 工作区组，让组里每个工作区各自按自己的布局重排。
+     */
+    struct woodland_workspace_group *group =
+        woodland_workspace_group_for_output(server, output);
+    if (group) {
+        struct woodland_workspace *ws;
+        wl_list_for_each(ws, &group->workspaces, group_link) {
+            woodland_layout_arrange(&ws->layout);
+        }
+    }
+
     struct woodland_view *view;
     wl_list_for_each(view, &server->views, link)
     {
@@ -1172,6 +1195,11 @@ void woodland_shell_handle_output_workarea_change(struct woodland_server *server
             continue;
         }
         if (woodland_output_for_view(view) != output) {
+            continue;
+        }
+        /* 布局成员的几何已经由上面重排过，浮动那套目标计算会跟它打架。 */
+        if (view->workspace &&
+            woodland_layout_member_of(&view->workspace->layout, view)) {
             continue;
         }
 

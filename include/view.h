@@ -341,6 +341,25 @@ void woodland_view_set_minimized(struct woodland_view *view, bool minimized);
 /** 同步视图的视觉装饰投影（SSD 布局/边框/按钮与 scenefx 圆角/模糊/阴影）。 */
 void woodland_view_sync_visuals(struct woodland_view *view);
 /**
+ * 按"这个窗口现在归不归布局管"对齐装饰状态：平铺成员不画 SSD（margins 为 0），
+ * 且 xdg-decoration 一律回 SERVER_SIDE 让客户端撤掉自绘标题栏；离开成员表后
+ * 按策略位把 SSD 与协商模式恢复回来。
+ *
+ * 由布局层在重建成员表之后、算几何之前调用（见 layout.c 的
+ * layout_sync_decorations），所以 map、切换布局、改窗口状态、切工作区这些
+ * 路径都会自动对齐，不需要各自记得处理。
+ */
+void woodland_view_sync_layout_decoration(struct woodland_view *view);
+/**
+ * 实际回给客户端的 xdg-decoration 模式。
+ *
+ * 与策略位 deco_csd 不是一回事：平铺成员一律回 SERVER_SIDE（让客户端撤掉
+ * 自绘标题栏），此时合成器自己并不画 SSD。诊断"客户端为什么还在画标题栏"
+ * 要看这个值，而不是 csd。
+ */
+enum wlr_xdg_toplevel_decoration_v1_mode
+woodland_view_decoration_mode(const struct woodland_view *view);
+/**
  * 将窗口呈现状态（view->presentation）统一投影到 Scene 可见性、
  * XDG/XWayland 协议、Foreign Toplevel、SSD/Effects、输出归属、
  * view_changed 信号与顶层 Layer Shell 可见性。

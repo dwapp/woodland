@@ -34,9 +34,12 @@
 #include <wlr/xwayland.h>
 
 #include "effect.h"
+#include "layout.h"
 #include "ssd.h"
+#include "trace.h"
 #include "view.h"
 #include "woodland.h"
+#include "workspace.h"
 #include "xwayland.h"
 #include "xwayland_outputs.h"
 #include "xwayland_scale.h"
@@ -568,13 +571,11 @@ static void xwl_update_deco(struct woodland_view *view) {
 
     view->deco_csd = borderless;
     if (view->mapped) {
-        if (borderless) {
-            woodland_ssd_destroy(view);
-            woodland_effect_update(view);
-        } else {
-            woodland_ssd_create(view);
-            woodland_effect_update(view);
-        }
+        /*
+         * 建/拆交给 sync_layout_decoration：平铺成员即使 X 侧声明要装饰也不画
+         * （margins 两边都是 0，下面的位置补偿自然为 0）。
+         */
+        woodland_view_sync_layout_decoration(view);
     }
 
     woodland_ssd_get_margins(view, &new_m);
@@ -630,6 +631,36 @@ static void xwl_request_configure(struct wl_listener *listener, void *data) {
     }
     struct woodland_xwl_region region;
     bool native = woodland_xwl_view_region(view, &region);
+
+    /*
+     * 平铺成员：几何归布局管，客户端的移动/缩放请求一律驳回。
+     *
+     * 驳回不是"静默丢掉"——X11 客户端等不到 ConfigureNotify 会一直挂着重绘，
+     * 所以要把当前几何原样回发一次。xwl_request_move / request_resize 已经在
+     * woodland_view_begin_interactive 里挡住了，这里挡的是客户端**直接**改
+     * 窗口几何的 ConfigureRequest（XMoveWindow / XResizeWindow）。
+     */
+    if (woodland_layout_view_is_tiled(view)) {
+        if (event->mask & (XCB_CONFIG_WINDOW_X | XCB_CONFIG_WINDOW_Y |
+                           XCB_CONFIG_WINDOW_WIDTH | XCB_CONFIG_WINDOW_HEIGHT)) {
+            int x = view->scene_tree ? view->scene_tree->node.x : 0;
+            int y = view->scene_tree ? view->scene_tree->node.y : 0;
+            if (native) {
+                x = woodland_xwl_to_x(&region, x);
+                y = woodland_xwl_to_y(&region, y);
+            }
+            x = x < INT16_MIN ? INT16_MIN : (x > INT16_MAX ? INT16_MAX : x);
+            y = y < INT16_MIN ? INT16_MIN : (y > INT16_MAX ? INT16_MAX : y);
+            if (view->xwayland_surface->xwm) {
+                wlr_xwayland_surface_configure(view->xwayland_surface, (int16_t)x, (int16_t)y,
+                                               view->xwayland_surface->width,
+                                               view->xwayland_surface->height);
+            }
+            woodland_trace_add("layout", view->id, "ignore x11 configure mask=0x%x (tiled)",
+                               event->mask);
+        }
+        return;
+    }
 
     /* 最大化/全屏下由 WM 决定几何；仅当客户端请求了几何时才回发 ConfigureNotify 驳回请求。
      * 例外：全屏游戏切到较低的 RandR 模拟分辨率时允许缩到 <= 输出尺寸，好让

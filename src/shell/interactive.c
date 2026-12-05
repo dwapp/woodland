@@ -15,10 +15,12 @@
 #include <stdlib.h>
 
 #include "cursor.h"
+#include "layout.h"
 #include "output.h"
 #include "placement.h"
 #include "shell_internal.h"
 #include "ssd.h"
+#include "trace.h"
 #include "view.h"
 #include "window_menu.h"
 #include "woodland.h"
@@ -97,6 +99,8 @@ static int max_move_scale(double pos_cursor, double pos_old, double size_old, do
 /*
  * 拖动已最大化/已贴边的窗口：先恢复原尺寸，再把标题栏按比例锚定到光标下方。
  */
+static bool layout_took_over_drag(struct woodland_view *view);
+
 static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, double cur_y)
 {
     bool is_special = (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL);
@@ -160,11 +164,26 @@ static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, doubl
     };
     if (is_special) {
         shell_view_restore_to_geometry(view, &target);
+        layout_took_over_drag(view);
     } else {
         shell_view_apply_geometry(view, &target);
         shell_view_schedule_configure(view);
         woodland_view_sync_visuals(view);
     }
+}
+
+/* 从特殊模式恢复 NORMAL 后可能重新加入布局；此时必须结束本次抓取，
+ * 不能让拖拽覆盖布局几何。返回 true 表示几何已归布局接管。 */
+static bool layout_took_over_drag(struct woodland_view *view)
+{
+    if (!woodland_layout_view_is_tiled(view)) {
+        return false;
+    }
+    struct woodland_server *server = view->server;
+    if (server->grabbed_view == view) {
+        woodland_cursor_reset_mode(server);
+    }
+    return true;
 }
 
 /* 释放鼠标时把"拖到边上的窗口"铺满（左/右半屏、上边最大化、四角 1/4） */
@@ -194,6 +213,20 @@ void woodland_view_begin_interactive(struct woodland_view *view, enum woodland_c
                                      uint32_t edges)
 {
     struct woodland_server *server = view->server;
+    /*
+     * 平铺成员的几何归布局管，忽略一切交互式 move/resize：xdg 的
+     * request_move / request_resize、X11 的 _NET_WM_MOVERESIZE、快捷键触发的
+     * 抓取都走这里。放行的话窗口会被拖离布局给的格子，下一次 arrange 又把它
+     * 拽回来，中间那段时间窗口在两个几何之间来回跳。
+     *
+     * 想让窗口变回浮动只有两条路：切回 stacking 布局，或者改成最大化/全屏
+     * （那两种状态本来就不进成员表）。
+     */
+    if (woodland_layout_view_is_tiled(view)) {
+        woodland_trace_add("layout", view->id, "ignore interactive %s (tiled)",
+                           mode == WOODLAND_CURSOR_MOVE ? "move" : "resize");
+        return;
+    }
     server->grabbed_view = view;
     server->cursor_mode = mode;
 
@@ -230,6 +263,9 @@ void woodland_view_begin_interactive(struct woodland_view *view, enum woodland_c
             server->config ? server->config->general.snap_distance : WOODLAND_SNAP_DISTANCE;
         if (unmax_threshold <= 0) {
             view_unsnap_for_drag(view, cur_x, cur_y);
+            if (layout_took_over_drag(view)) {
+                return;
+            }
             if (view->scene_tree) {
                 node_x = view->scene_tree->node.x;
                 node_y = view->scene_tree->node.y;
@@ -248,6 +284,9 @@ void woodland_view_begin_interactive(struct woodland_view *view, enum woodland_c
             }
         }
         woodland_view_clear_snap(view);
+        if (layout_took_over_drag(view)) {
+            return;
+        }
         woodland_view_sync_visuals(view);
         struct wlr_box geo_box;
         woodland_view_content_box(view, &geo_box);
@@ -297,6 +336,11 @@ void shell_process_cursor_move(struct woodland_server *server)
     if (!view) {
         return;
     }
+    /* 抓取期间切换了布局/窗口状态，也要遵守同一套几何归属。 */
+    if (woodland_layout_view_is_tiled(view)) {
+        woodland_cursor_reset_mode(server);
+        return;
+    }
 
     /* 拖动已最大化/全屏/已贴边的窗口：在防抖阈值内保持原状态，超过阈值才真正恢复（labwc unmaximize_threshold 同款） */
     if (view->presentation.mode != WOODLAND_VIEW_MODE_NORMAL || view->snapped_edges != 0) {
@@ -311,6 +355,9 @@ void shell_process_cursor_move(struct woodland_server *server)
             return;
         }
         view_unsnap_for_drag(view, server->cursor->x, server->cursor->y);
+        if (layout_took_over_drag(view)) {
+            return;
+        }
         if (view->scene_tree) {
             server->grab_x = server->cursor->x - view->scene_tree->node.x;
             server->grab_y = server->cursor->y - view->scene_tree->node.y;
@@ -374,6 +421,13 @@ void shell_process_cursor_move(struct woodland_server *server)
 void shell_process_cursor_resize(struct woodland_server *server)
 {
     struct woodland_view *view = server->grabbed_view;
+    if (!view) {
+        return;
+    }
+    if (woodland_layout_view_is_tiled(view)) {
+        woodland_cursor_reset_mode(server);
+        return;
+    }
     double border_x = server->cursor->x - server->grab_x;
     double border_y = server->cursor->y - server->grab_y;
     int new_left = server->grab_geobox.x;

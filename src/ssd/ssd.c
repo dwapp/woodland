@@ -10,10 +10,12 @@
 
 #include "effect.h"
 #include "icon.h"
+#include "layout.h"
 #include "ssd.h"
 #include "text_buffer.h"
 #include "view.h"
 #include "woodland.h"
+#include "workspace.h"
 #include "woodland_config.h"
 /* SSD 颜色（中性灰阶，与右键窗口菜单 window_menu.c 同一套观感；premultiplied RGBA float）
  * 原先的暖米色 #e1dedb 与菜单的近白浮层放一起明显割裂，这里统一成中性灰。
@@ -392,6 +394,14 @@ void woodland_ssd_get_margins_for_mode(struct woodland_view *view,
 {
     margins->left = margins->top = margins->right = margins->bottom = 0;
     if (!view) {
+        return;
+    }
+    /*
+     * 平铺成员一律零边距：布局不画装饰，协议上也回 SERVER_SIDE 让客户端撤掉
+     * CSD，窗口内容必须正好占满布局给的那一格。留着边距的话外框减边距会把
+     * 内容缩进一截，格子之间凭空多出空隙。
+     */
+    if (woodland_layout_view_is_tiled(view)) {
         return;
     }
     /* CSD（客户端自绘）与 fullscreen 以及配置关闭都没有服务端装饰占用空间 */
@@ -1158,6 +1168,10 @@ float woodland_ssd_get_scale(const struct woodland_view *view)
 bool woodland_ssd_titlebar_visible(const struct woodland_view *view)
 {
     if (!view || view->deco_csd || woodland_view_is_fullscreen(view)) {
+        return false;
+    }
+    /* 平铺成员不画 SSD，与 margins 同一口径（圆角按它分上下沿） */
+    if (woodland_layout_view_is_tiled(view)) {
         return false;
     }
     if (view->server && view->server->config && !view->server->config->ssd.enabled) {

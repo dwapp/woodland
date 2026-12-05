@@ -27,6 +27,7 @@
 #include "focus.h"
 #include "ipc.h"
 #include "ipc_internal.h"
+#include "layout.h"
 #include "output.h"
 #include "placement.h"
 #include "protocol.h"
@@ -498,6 +499,28 @@ static void append_workspace(struct woodland_server *server, struct woodland_jso
         }
     }
     woodland_json_arr_close(&arr);
+
+    /*
+     * 每工作区各自一个布局，所以按工作区逐个给出（而不是一个全局值）。
+     * 顺序与 all / all_ids 一致。
+     */
+    woodland_json_obj_key(&obj, "layouts");
+    woodland_json_arr_open(&arr, out);
+    if (group) {
+        wl_list_for_each(ws, &group->workspaces, group_link)
+        {
+            woodland_json_arr_sep(&arr);
+            woodland_json_string(out, woodland_layout_mode_name(
+                                          woodland_layout_mode(&ws->layout)));
+        }
+    }
+    woodland_json_arr_close(&arr);
+
+    woodland_json_obj_str(&obj, "current_layout",
+                          server->active_workspace
+                              ? woodland_layout_mode_name(
+                                    woodland_layout_mode(&server->active_workspace->layout))
+                              : NULL);
     woodland_json_obj_close(&obj);
 }
 
@@ -533,6 +556,17 @@ static void append_view_details(struct woodland_server *server, struct woodland_
     woodland_json_obj_int(&obj, "layer", (int)woodland_view_get_layer(view));
     woodland_json_obj_bool(&obj, "override_redirect", view->override_redirect);
     woodland_json_obj_bool(&obj, "csd", view->deco_csd);
+    /*
+     * 协商结果与策略位要分开看：平铺成员即使策略位是 CSD 也会回 SERVER_SIDE
+     * （让客户端撤掉自绘标题栏，而合成器并不画 SSD）。只看 csd 会误判成
+     * "客户端还在自己画标题栏"。
+     */
+    woodland_json_obj_str(&obj, "deco_mode",
+                          woodland_view_decoration_mode(view) ==
+                                  WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+                              ? "client_side"
+                              : "server_side");
+    woodland_json_obj_bool(&obj, "tiled", woodland_layout_view_is_tiled(view));
     woodland_json_obj_bool(&obj, "focused", server->focused_view == view);
     woodland_json_obj_bool(&obj, "activated", view->activated);
     woodland_json_obj_bool(&obj, "focusable", woodland_view_focusable(view));

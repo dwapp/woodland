@@ -67,6 +67,19 @@ enum woodland_action {
     WOODLAND_ACTION_MOVE_TO_NEXT_WORKSPACE,
     WOODLAND_ACTION_TILE, /* tile_edges */
 
+    /*
+     * 布局（每工作区独立，见 include/layout.h）。
+     *
+     * LAYOUT_SET：把 workspace（NULL = 当前活动工作区）切成 layout_mode。
+     * LAYOUT_FOCUS_DIR：沿布局的邻居移动焦点，horizontal / forward 表达方向。
+     *
+     * 两个动作在 stacking 工作区上都返回 UNSUPPORTED —— stacking 不排几何，
+     * 没有"布局邻居"可言。调用方（快捷键适配器）据此决定不吞掉这一下按键，
+     * 与 WINDOW_SWITCHER 没有候选时返回 NO_VIEW 同一个约定。
+     */
+    WOODLAND_ACTION_LAYOUT_SET,
+    WOODLAND_ACTION_LAYOUT_FOCUS_DIR,
+
     /* 桌面级 */
     WOODLAND_ACTION_MULTITASK_OPEN,
     WOODLAND_ACTION_MULTITASK_CLOSE,
@@ -100,6 +113,12 @@ struct woodland_action_request {
     uint32_t tile_edges; /* TILE */
     bool enable;         /* MAXIMIZE / MINIMIZE / FULLSCREEN / ALWAYS_ON_TOP */
     bool same_app;       /* WINDOW_SWITCHER：只切 app_id 相同的窗口 */
+
+    /* LAYOUT_SET 的目标模式（enum woodland_layout_mode 的数值）。 */
+    uint32_t layout_mode;
+    /* LAYOUT_FOCUS_DIR 的方向：横向还是纵向、往前还是往后。 */
+    bool horizontal;
+    bool forward;
 
     /*
      * FOCUS 的两种语义：

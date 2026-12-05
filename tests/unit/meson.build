@@ -40,6 +40,13 @@ test_workspace = executable('test_workspace', ['test_workspace.c', test_harness_
   link_with: [output_lib, cursor_lib, shell_lib, workspace_lib, ssd_lib, effect_lib, layer_lib, seat_lib, session_lock_lib, ime_lib, capture_lib, util_lib])
 test('workspace', test_workspace, suite: ['unit', 'quick'])
 
+test_layout = executable('test_layout', ['test_layout.c', test_harness_src],
+  dependencies: [scene_deps, wayland_server],
+  include_directories: woodland_inc,
+  # 布局编在 shell_lib 里（几何应用走 placement），workspace 提供每工作区实例
+  link_with: [output_lib, cursor_lib, shell_lib, workspace_lib, ssd_lib, effect_lib, layer_lib, seat_lib, session_lock_lib, ime_lib, capture_lib, util_lib])
+test('layout', test_layout, suite: ['unit', 'quick'])
+
 test_view = executable('test_view', 'test_view.c',
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,

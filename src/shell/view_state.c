@@ -304,6 +304,23 @@ void woodland_view_sync_presentation(struct woodland_view *view)
     view_project_presentation(view, &opts);
 }
 
+/*
+ * 状态写入口把 wants_tiling 的输入改了（mode / minimized / snapped_edges），
+ * 成员表必须跟着重建——否则会出现"窗口已经最大化，布局还以为它是平铺成员"，
+ * 结果是 SSD 不画、margins 为 0，最大化窗口缩在屏幕中间。
+ *
+ * 必须在应用几何**之前**调：arrange 里的 sync_decorations 会把 margins 与
+ * SSD 对齐到新成员表，后面 apply_outer_geometry 读到的才是对的边距。
+ * arrange 幂等，重复调用只是多算一次几何。
+ */
+static void view_relayout_workspace(struct woodland_view *view)
+{
+    if (!view || !view->workspace) {
+        return;
+    }
+    woodland_workspace_layout_arrange(view->workspace);
+}
+
 void shell_view_reset_detached_state(struct woodland_view *view)
 {
     if (!view) {
@@ -326,6 +343,8 @@ void woodland_view_clear_snap(struct woodland_view *view)
     view->snap_saved_geometry = (struct wlr_box){0};
     if (had_tiled) {
         woodland_view_set_tiled(view, 0);
+        /* 撤掉贴边后窗口可能重新满足 wants_tiling：重建成员表让它回到布局里 */
+        view_relayout_workspace(view);
     }
 }
 
@@ -406,6 +425,22 @@ void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode 
         /* MAXIMIZED / FULLSCREEN 与 snapped_edges 严格互斥 */
         woodland_view_clear_snap(view);
     }
+    /* 进出特殊模式 = 进出布局成员表：先重建成员表，margins/SSD 才是新状态下的值 */
+    view_relayout_workspace(view);
+
+    /* 恢复 NORMAL 后布局已经接管并算出新格子：不能再拿切换前的旧几何覆盖。
+     * 否则其他窗口增减/换布局后，这个窗口会停在新成员表之外的旧位置。 */
+    if (!is_outer_box && woodland_layout_view_is_tiled(view)) {
+        view_project_presentation(view, &(const struct view_projection_opts){
+            .force_protocol_mode = true,
+            .sync_visuals = true,
+            .sync_outputs = true,
+            .emit_changed = true,
+            .sync_top_layer = (old_mode == WOODLAND_VIEW_MODE_FULLSCREEN),
+            .selfcheck_reason = "view_mode",
+        });
+        return;
+    }
 
     if (is_outer_box) {
         woodland_view_apply_outer_geometry(view, &target_box);
@@ -443,7 +478,10 @@ void shell_view_restore_to_geometry(struct woodland_view *view,
     state->mode = WOODLAND_VIEW_MODE_NORMAL;
     state->restore_geometry_valid = false;
     woodland_view_clear_snap(view);
-    shell_view_apply_geometry(view, content_box);
+    view_relayout_workspace(view);
+    if (!woodland_layout_view_is_tiled(view)) {
+        shell_view_apply_geometry(view, content_box);
+    }
 
     const struct view_projection_opts opts = {
         .force_protocol_mode = true,
@@ -493,6 +531,8 @@ void woodland_view_set_minimized(struct woodland_view *view, bool minimized)
                        (woodland_focus_current(view->server) == view);
     view->presentation.minimized = minimized;
     view_sync_scene_visibility(view);
+    /* 最小化进出成员表：剩下的窗口要重新铺满，恢复时也要重新排 */
+    view_relayout_workspace(view);
     /* 单独恢复某个"被显示桌面藏起来"的窗口：清归属标记，全还原完就收模式 */
     if (!minimized) {
         woodland_show_desktop_note_restored(view);
