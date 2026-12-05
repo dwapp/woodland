@@ -129,7 +129,7 @@ struct woodland_layout {
 };
 ```
 
-布局模式通过配置项 `general.default_layout` 指定默认值，运行时经 key-value 协议切换；每个工作区独立存储其当前模式。布局不直接操作渲染树，只计算几何，由 `scene` 模块应用。平铺等非堆叠布局可选编译（`-Dtiling-layout=true`）。
+布局模式通过配置项 `general.default_layout` 指定默认值，运行时经 key-value 协议切换；每个工作区独立存储其当前模式。布局不直接操作渲染树，只计算几何，由 `scene` 模块应用。Stacking、Master 与 Scrolling 布局始终编入核心，不需要额外的编译选项。
 
 
 
@@ -276,7 +276,7 @@ struct woodland_layout {
 - 构建：meson + meson wrap。**wlroots 与 scenefx 均通过 meson wrap 下载**（不 vendored），锁定版本：wlroots 0.20.2、scenefx 0.5。
 - `subprojects/wlroots.wrap`（revision = 0.20.2）与 `subprojects/scenefx.wrap`（revision = 0.5），参考 swayfx 的 `subproject('scenefx', required: false)` + `dependency('scenefx-0.5', fallback: 'scenefx')` 写法。
 - 依赖（运行时最小集）：libinput、xkbcommon、pixman、libdrm、libseat/libsystemd(logind)、libdisplay-info、wayland、wlroots(经 wrap)、scenefx(随 effects，经 wrap；effects 默认启用)。
-- 编译期 feature flags（`meson_options.txt`）：`effects`（默认 true，启用时引入 scenefx，关闭时退回 wlroots 直出）、`tiling-layout`（默认 false）、`xwayland`（默认 true）。
+- 编译期 feature flags（`meson_options.txt`）：`effects`（默认 true，启用时引入 scenefx，关闭时退回 wlroots 直出）、`xwayland`（默认 true）。
 
 ## 14. 测试策略
 

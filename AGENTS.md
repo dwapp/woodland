@@ -27,7 +27,7 @@ meson test -C build --suite quick       # 子集分层：quick | unit | smoke | 
 ./tools/check-layering.sh               # 检查 shell/protocol/下层模块的 include 与链接方向
 ```
 
-- **特性开关**（`meson_options.txt`）：`effects`（默认 true）、`xwayland`（默认 true）、`tiling-layout`（默认 false）、`test`（默认 false）。由 `build/config.h` 导出 `WOODLAND_HAVE_*` 宏。
+- **特性开关**（`meson_options.txt`）：`effects`（默认 true）、`xwayland`（默认 true）、`test`（默认 false）。由 `build/config.h` 导出 `WOODLAND_HAVE_*` 宏。
 - **ASan 消毒器构建**：
   ```bash
   meson setup build-asan -Db_sanitize=address,undefined -Dtest=enabled
