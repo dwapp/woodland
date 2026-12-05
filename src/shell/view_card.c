@@ -348,7 +348,7 @@ static void card_render_frame(struct woodland_view_card *card, bool has_live_thu
     bool is_hovered = card->hovered;
     bool close_hovered = card->close_hovered;
     double ar, ag, ab;
-    woodland_ui_accent_rgb(card->server, &ar, &ag, &ab);
+    woodland_ui_accent_rgb(card->server->config, &ar, &ag, &ab);
 
     /* 1. 卡片底板 */
     woodland_ui_rounded_rect(cr, 1.5, 1.5, w - 3.0, h - 3.0, CARD_RADIUS);
@@ -396,7 +396,7 @@ static void card_render_frame(struct woodland_view_card *card, bool has_live_thu
     if (max_text_w > 10) {
         PangoLayout *layout = pango_cairo_create_layout(cr);
         PangoFontDescription *desc =
-            pango_font_description_from_string(woodland_ui_font_desc(card->server));
+            pango_font_description_from_string(woodland_ui_font_desc(card->server->config));
         if (desc) {
             pango_layout_set_font_description(layout, desc);
             pango_font_description_free(desc);

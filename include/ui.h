@@ -29,17 +29,21 @@ bool woodland_ui_is_zh_locale(void);
 
 /* ---- 自绘浮层共用的绘制与主题辅助 ---- */
 
-struct woodland_server;
+/*
+ * 只吃 config 而不是整个 woodland_server：这一层是叶子库（ssd 与 shell 都链它），
+ * 不该为了读两个配置项把聚合根拖进来。调用方传 server ? server->config : NULL。
+ */
+struct woodland_config;
 
 /** cairo 圆角矩形路径（半径自动裁剪到短边一半）。 */
 void woodland_ui_rounded_rect(cairo_t *cr, double x, double y, double w, double h,
                               double r);
 
 /** 当前 appearance 强调色；未配置时回退到内置蓝色。分量范围 0~1。 */
-void woodland_ui_accent_rgb(const struct woodland_server *server,
+void woodland_ui_accent_rgb(const struct woodland_config *config,
                             double *r, double *g, double *b);
 
 /** 标题/菜单使用的字体描述串；未配置时回退到 "Sans 10"。 */
-const char *woodland_ui_font_desc(const struct woodland_server *server);
+const char *woodland_ui_font_desc(const struct woodland_config *config);
 
 #endif /* WOODLAND_UI_H */
