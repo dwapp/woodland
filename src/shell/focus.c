@@ -24,6 +24,7 @@
 #include "cursor.h"
 #include "focus.h"
 #include "layer.h"
+#include "layout.h"
 #include "multitask_view.h"
 #include "selfcheck.h"
 #include "session_lock.h"
@@ -453,6 +454,12 @@ void woodland_focus_view(struct woodland_view *view, bool raise)
         view_raise(view);
     }
     server->focused_view = view;
+    /* scrolling 以焦点列定位视口；焦点变化必须重排，否则新焦点可能在屏外。 */
+    if (view->workspace && prev != view &&
+        woodland_layout_mode(&view->workspace->layout) == WOODLAND_LAYOUT_SCROLLING &&
+        woodland_layout_view_is_tiled(view)) {
+        woodland_workspace_layout_arrange(view->workspace);
+    }
     woodland_trace_add("focus", view->id, "prev=%u raise=%d", prev ? prev->id : 0, raise ? 1 : 0);
 
     enum woodland_view_wants_focus wants = woodland_view_wants_focus(view);

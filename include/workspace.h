@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 #include <wayland-server-core.h>
+#include "layout.h"
 #include "scene.h"
 
 struct woodland_server;
@@ -42,6 +43,12 @@ struct woodland_workspace {
     char *name;                          // "1".."<workspace_count>"
     struct wlr_scene_tree *tree;
     struct wlr_ext_workspace_handle_v1 *ext_workspace;
+    /*
+     * 布局实例。**每工作区独立**——工作区 1 可以是 master、工作区 2 是
+     * scrolling，切工作区不需要换全局布局再重排。默认 stacking（不排几何，
+     * 保持现有浮动行为），所以引入布局层不会改变任何已有行为。
+     */
+    struct woodland_layout layout;
 };
 
 bool woodland_workspace_init(struct woodland_server *server);

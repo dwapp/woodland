@@ -22,7 +22,9 @@ SSD（`src/ssd/`）正好覆盖了其中两项：边框（scene rect 宽度 + �
 ## 2. 非目标（显式砍掉）
 
 - **不改装饰模式**。CSD/SSD 的协商归 xdg-decoration（`src/shell/shell.c` 的
-  `deco_apply_mode`），本协议只调"已决定的 SSD 长什么样"。
+  `deco_apply_mode`），本协议只调"已决定的 SSD 长什么样"。平铺布局会强制协商
+  为 SERVER_SIDE 且不创建 SSD，见 [layout-ops.md](layout-ops.md#6-平铺装饰与协议协商)；
+  此时本协议的 per-view 覆盖值仍保留，但不产生 SSD 节点。
 - **不改几何**。摘要说得很清楚："takes effect immediately; there is no
   pending/commit model"。所以覆盖值不进 configure、不触发重新放置：内容原点
   不动，边距变了只是外框跟着变（下一次 `woodland_view_outer_box()` 自然读到）。

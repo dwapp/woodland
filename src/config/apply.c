@@ -78,9 +78,12 @@ static void apply_ssd_config(struct woodland_server *server,
             }
             continue;
         }
-        if (!view->ssd && !view->deco_csd && view->mapped) {
-            /* 新建时直接读新配置，不需要再刷 */
-            woodland_ssd_create(view);
+        if (!view->ssd) {
+            /*
+             * 建不建交给 sync_layout_decoration：平铺成员不画 SSD，在这里直接
+             * 调 ssd_create 会给平铺窗口凭空长出一条标题栏。
+             */
+            woodland_view_sync_layout_decoration(view);
             continue;
         }
         /* 已存在的 SSD：颜色/字体/标题栏高度/图标主题可能都变了，统一重排。

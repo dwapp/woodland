@@ -29,6 +29,7 @@
 #include "action.h"
 #include "focus.h"
 #include "ipc.h"
+#include "layout.h"
 #include "seat.h"
 #include "session_lock.h"
 #include "show_desktop.h"
@@ -59,6 +60,8 @@ static const struct ctl_cmd_doc ctl_docs[] = {
     {"always_on_top", "always_on_top <view_id> <0|1>", "set always-on-top state"},
     {"pin", "pin <view_id> <0|1>", "alias for always_on_top"},
     {"workspace", "workspace <name>", "switch to workspace by name (\"1\"..\"10\")"},
+    {"layout", "layout <stacking|master|scrolling> [workspace]",
+     "set a workspace's layout (per-workspace; defaults to the active one)"},
     {"show_desktop", "show_desktop [on|off|toggle]",
      "hide every normal window of the current workspace, restore the ones it hid, or toggle"},
     {"pointer_move", "pointer_move <x> <y>",
@@ -224,6 +227,15 @@ static bool ctl_view_cmd(struct woodland_server *server, const char *cmd, const 
             respond(out, cmd, false, "view is maximized/fullscreen/snapped: restore it first");
             return false;
         }
+        /*
+         * 平铺成员同样拒绝：几何归布局管，改了下一帧就被 arrange 拽回格子，
+         * 与其让人对着"改了没反应"猜半天，不如直接说清原因。
+         */
+        if (woodland_layout_view_is_tiled(view)) {
+            respond(out, cmd, false, "view is tiled by the workspace layout: "
+                                     "switch layout to stacking first");
+            return false;
+        }
         if (strcmp(cmd, "move") == 0) {
             struct woodland_ssd_margins m = {0};
             woodland_ssd_get_margins(view, &m);
@@ -286,6 +298,51 @@ static bool ctl_workspace(struct woodland_server *server, const char *args,
     }
     woodland_trace_add("action", 0, "debug-ctl workspace %s", name);
     respond(out, "workspace", true, NULL);
+    return true;
+}
+
+static bool ctl_layout(struct woodland_server *server, const char *args,
+                       struct woodland_json *out)
+{
+    char mode_name[32];
+    const char *rest = next_token(args, mode_name, sizeof(mode_name));
+    if (!rest) {
+        respond(out, "layout", false, "usage: layout <stacking|master|scrolling> [workspace]");
+        return false;
+    }
+    enum woodland_layout_mode mode;
+    if (!woodland_layout_mode_parse(mode_name, &mode)) {
+        respond(out, "layout", false, "unknown layout (stacking|master|scrolling)");
+        return false;
+    }
+
+    /* 工作区可省略：省略就是当前活动工作区（与 show_desktop 的参数习惯一致）。 */
+    struct woodland_workspace *ws = server->active_workspace;
+    char ws_name[32];
+    if (next_token(rest, ws_name, sizeof(ws_name))) {
+        ws = woodland_workspace_by_name(server, ws_name);
+        if (!ws) {
+            respond(out, "layout", false, "no such workspace");
+            return false;
+        }
+    }
+    if (!ws) {
+        respond(out, "layout", false, "no active workspace");
+        return false;
+    }
+
+    struct woodland_action_request req = {
+        .action = WOODLAND_ACTION_LAYOUT_SET,
+        .source = WOODLAND_ACTION_SOURCE_DEBUG,
+        .workspace = ws,
+        .layout_mode = (uint32_t)mode,
+    };
+    if (woodland_action_run(server, &req) != WOODLAND_ACTION_OK) {
+        respond(out, "layout", false, "action rejected");
+        return false;
+    }
+    woodland_trace_add("action", 0, "debug-ctl layout %s ws=%s", mode_name, ws->name);
+    respond(out, "layout", true, NULL);
     return true;
 }
 
@@ -489,6 +546,8 @@ bool woodland_ipc_ctl_dispatch(struct woodland_server *server, const char *cmd, 
 
     if (strcmp(cmd, "workspace") == 0) {
         *ok = ctl_workspace(server, args, out);
+    } else if (strcmp(cmd, "layout") == 0) {
+        *ok = ctl_layout(server, args, out);
     } else if (strcmp(cmd, "show_desktop") == 0) {
         *ok = ctl_show_desktop(server, args, out);
     } else if (strcmp(cmd, "pointer_move") == 0) {
