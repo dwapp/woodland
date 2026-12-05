@@ -184,6 +184,33 @@ int main(void)
         }
     }
 
+    /* 1c. 悬停路由：关闭热区只点亮关闭按钮，标题栏左侧只点亮卡片本身（不再设关闭悬停） */
+    {
+        struct woodland_multitask_view *mv = server.multitask_view;
+        struct woodland_view_card *card = mv->cards[0];
+        struct wlr_box box = {0};
+        struct wlr_box close_box = {0};
+        woodland_view_card_geometry(card, &box);
+        woodland_view_card_close_box(card, &close_box);
+        double row_y = mv->output_box.y + close_box.y + close_box.height / 2.0;
+
+        woodland_multitask_view_handle_motion(
+            &server, mv->output_box.x + close_box.x + close_box.width / 2.0, row_y);
+        assert(mv->hovered_card == 0);
+        assert(mv->hovered_close == 0);
+
+        woodland_multitask_view_handle_motion(&server, mv->output_box.x + box.x + 2.0, row_y);
+        assert(mv->hovered_card == 0);
+        assert(mv->hovered_close == -1);
+
+        /* 移出所有卡片：卡片悬停清空；new_card < 0 不动选中项 */
+        woodland_multitask_view_handle_motion(&server, mv->output_box.x + 1.0,
+                                              mv->output_box.y + 1.0);
+        assert(mv->hovered_card == -1);
+        assert(mv->hovered_close == -1);
+        assert(mv->selected_index == 0);
+    }
+
     struct woodland_json json;
     woodland_json_init(&json);
     woodland_multitask_view_status(&server, &json);
