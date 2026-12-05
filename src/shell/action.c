@@ -182,8 +182,15 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
             return woodland_view_snap_to(view, req->tile_edges) ? WOODLAND_ACTION_OK
                                                                 : WOODLAND_ACTION_REJECTED;
         case WOODLAND_ACTION_FOCUS:
-            return woodland_focus_force_activate(view) ? WOODLAND_ACTION_OK
-                                                       : WOODLAND_ACTION_REJECTED;
+            if (req->force_focus) {
+                return woodland_focus_force_activate(view) ? WOODLAND_ACTION_OK
+                                                           : WOODLAND_ACTION_REJECTED;
+            }
+            if (!woodland_view_focusable(view)) {
+                return WOODLAND_ACTION_REJECTED;
+            }
+            woodland_focus_view(view, true);
+            return WOODLAND_ACTION_OK;
         default:
             break;
         }
@@ -221,4 +228,9 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
         return WOODLAND_ACTION_UNSUPPORTED;
     }
     return WOODLAND_ACTION_UNSUPPORTED;
+}
+
+bool woodland_action_show_desktop_is_active(const struct woodland_server *server)
+{
+    return woodland_show_desktop_is_active(server);
 }
