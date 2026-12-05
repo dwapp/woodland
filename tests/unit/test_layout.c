@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * 布局单测：三种布局的几何、成员表语义、每工作区独立布局。
+ * 布局单测：四种布局的几何、成员表语义、每工作区独立布局。
  *
  * 断言的是"外框落在哪"，不是像素级相等——整数除法与客户端尺寸夹取都会带来
  * 1~2px 的偏差，所以每个断言都留了容差。
@@ -24,6 +24,7 @@
 #endif
 
 #include "action.h"
+#include "focus.h"
 #include "harness.h"
 #include "layout.h"
 #include "output.h"
@@ -134,6 +135,8 @@ static void test_mode_names(void)
            mode == WOODLAND_LAYOUT_MASTER);
     assert(woodland_layout_mode_parse("scrolling", &mode) &&
            mode == WOODLAND_LAYOUT_SCROLLING);
+    assert(woodland_layout_mode_parse("monocle", &mode) &&
+           mode == WOODLAND_LAYOUT_MONOCLE);
     /* 认不出的名字必须失败，配置层据此"当没写"，而不是退到某个默认布局。 */
     assert(!woodland_layout_mode_parse("dwindle", &mode));
     assert(!woodland_layout_mode_parse(NULL, &mode));
@@ -142,13 +145,24 @@ static void test_mode_names(void)
     assert(strcmp(woodland_layout_mode_name(WOODLAND_LAYOUT_STACKING), "stacking") == 0);
     assert(strcmp(woodland_layout_mode_name(WOODLAND_LAYOUT_MASTER), "master") == 0);
     assert(strcmp(woodland_layout_mode_name(WOODLAND_LAYOUT_SCROLLING), "scrolling") == 0);
+    assert(strcmp(woodland_layout_mode_name(WOODLAND_LAYOUT_MONOCLE), "monocle") == 0);
 
     /* ops_for 必须给出与模式一致的 ops。 */
     assert(woodland_layout_ops_for(WOODLAND_LAYOUT_MASTER)->mode == WOODLAND_LAYOUT_MASTER);
     assert(woodland_layout_ops_for(WOODLAND_LAYOUT_SCROLLING)->mode ==
            WOODLAND_LAYOUT_SCROLLING);
+    assert(woodland_layout_ops_for(WOODLAND_LAYOUT_MONOCLE)->mode ==
+           WOODLAND_LAYOUT_MONOCLE);
     assert(woodland_layout_ops_for(WOODLAND_LAYOUT_STACKING)->mode ==
            WOODLAND_LAYOUT_STACKING);
+
+    /* 模式总数只是哨兵，不能被当成合法布局切进去。 */
+    struct woodland_layout probe = {0};
+    woodland_layout_init(&probe, NULL);
+    woodland_layout_set_mode(&probe, WOODLAND_LAYOUT_MONOCLE);
+    woodland_layout_set_mode(&probe, WOODLAND_LAYOUT_MODE_COUNT);
+    assert(woodland_layout_mode(&probe) == WOODLAND_LAYOUT_MONOCLE);
+    woodland_layout_finish(&probe);
 }
 
 /* ==================== 平铺：装饰与几何请求 ==================== */
@@ -568,6 +582,87 @@ static void test_scrolling_neighbor(struct woodland_server *server,
     drop_view(server, ws, &c);
 }
 
+/* ==================== monocle ==================== */
+
+static void test_monocle_geometry_and_neighbor(struct woodland_server *server,
+                                               struct woodland_workspace *ws)
+{
+    struct woodland_view a, b, c;
+    make_view(&a, server, ws);
+    make_view(&b, server, ws);
+    make_view(&c, server, ws);
+    a.deco_csd = true; /* 平铺下即使策略位是 CSD，也该协商成 SERVER_SIDE。 */
+
+    /* 从 scrolling 切入：列归属是私有状态，monocle 不该把它清掉。 */
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_SCROLLING);
+    woodland_layout_arrange(&ws->layout);
+    int ca = woodland_layout_member_of(&ws->layout, &a)->column;
+    int cb = woodland_layout_member_of(&ws->layout, &b)->column;
+    int cc = woodland_layout_member_of(&ws->layout, &c)->column;
+    assert(ca >= 0 && ca < cb && cb < cc);
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_MONOCLE);
+    woodland_layout_arrange(&ws->layout);
+    assert(woodland_layout_member_count(&ws->layout) == 3);
+
+    struct wlr_box area = area_of(ws);
+    struct wlr_box ba = target_of(ws, &a);
+    struct wlr_box bb = target_of(ws, &b);
+    struct wlr_box bc = target_of(ws, &c);
+    /* 所有成员都拿同一份可用区，而不是只有一个焦点窗口被放大。 */
+    assert(near(ba.x, area.x) && near(ba.y, area.y));
+    assert(near(ba.width, area.width) && near(ba.height, area.height));
+    assert(near(bb.x, ba.x) && near(bb.y, ba.y));
+    assert(near(bb.width, ba.width) && near(bb.height, ba.height));
+    assert(near(bc.x, ba.x) && near(bc.y, ba.y));
+    assert(near(bc.width, ba.width) && near(bc.height, ba.height));
+
+    /* 与 master/scrolling 共用"平铺成员"的装饰、tiled 与请求拦截语义。 */
+    assert(woodland_layout_view_is_tiled(&a));
+    assert(woodland_view_decoration_mode(&a) ==
+           WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    struct woodland_ssd_margins margins;
+    woodland_ssd_get_margins(&a, &margins);
+    assert(margins.left == 0 && margins.top == 0 &&
+           margins.right == 0 && margins.bottom == 0);
+    server->grabbed_view = NULL;
+    woodland_view_begin_interactive(&a, WOODLAND_CURSOR_MOVE, 0);
+    assert(server->grabbed_view == NULL);
+
+    /* 四个方向都沿成员表循环；forward 下一个，backward 上一个。 */
+    assert(woodland_layout_neighbor(&ws->layout, &a, true, true) == &b);
+    assert(woodland_layout_neighbor(&ws->layout, &b, true, true) == &c);
+    assert(woodland_layout_neighbor(&ws->layout, &c, true, true) == &a);
+    assert(woodland_layout_neighbor(&ws->layout, &a, true, false) == &c);
+    assert(woodland_layout_neighbor(&ws->layout, &b, false, true) == &c);
+    assert(woodland_layout_neighbor(&ws->layout, &a, false, false) == &c);
+    struct woodland_view outsider = {0};
+    assert(woodland_layout_neighbor(&ws->layout, &outsider, true, true) == NULL);
+
+    /* 与其它平铺布局往返：成员表、tiled 状态和 scrolling 的列号都不丢。 */
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_SCROLLING);
+    assert(woodland_layout_member_of(&ws->layout, &a)->column == ca);
+    assert(woodland_layout_member_of(&ws->layout, &b)->column == cb);
+    assert(woodland_layout_member_of(&ws->layout, &c)->column == cc);
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_MASTER);
+    assert(woodland_layout_view_is_tiled(&a));
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_MONOCLE);
+    assert(woodland_layout_view_is_tiled(&a));
+    assert(near(target_of(ws, &a).width, area.width));
+    assert(near(target_of(ws, &c).width, area.width));
+
+    /* 只剩一个成员时不做"自己到自己"的空切换。 */
+    drop_view(server, ws, &b);
+    drop_view(server, ws, &c);
+    woodland_layout_arrange(&ws->layout);
+    assert(woodland_layout_member_count(&ws->layout) == 1);
+    assert(woodland_layout_neighbor(&ws->layout, &a, true, true) == NULL);
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_STACKING);
+    assert(!woodland_layout_view_is_tiled(&a));
+    drop_view(server, ws, &a);
+}
+
 /* ==================== 成员表语义 ==================== */
 
 static void test_member_exclusions(struct woodland_server *server,
@@ -855,6 +950,17 @@ static void test_layout_actions(struct woodland_server *server,
     req.horizontal = false;
     assert(woodland_action_run(server, &req) == WOODLAND_ACTION_REJECTED);
 
+    /* LAYOUT_SET 必须接受新增的 monocle 模式，并把焦点成员抬到重叠窗口最上层。 */
+    server->focused_view = &a;
+    woodland_view_raise(&b);
+    assert(server->views.next == &b.link);
+    set.layout_mode = WOODLAND_LAYOUT_MONOCLE;
+    assert(woodland_action_run(server, &set) == WOODLAND_ACTION_OK);
+    assert(woodland_layout_mode(&ws->layout) == WOODLAND_LAYOUT_MONOCLE);
+    assert(woodland_layout_member_count(&ws->layout) == 2);
+    assert(server->views.next == &a.link);
+    assert(woodland_layout_neighbor(&ws->layout, &a, true, true) == &b);
+
     /* 没有视图可解析时是 NO_VIEW。 */
     struct woodland_action_request no_view = {
         .action = WOODLAND_ACTION_LAYOUT_FOCUS_DIR,
@@ -865,9 +971,11 @@ static void test_layout_actions(struct woodland_server *server,
     assert(woodland_action_run(server, &req) == WOODLAND_ACTION_NO_VIEW ||
            woodland_action_run(server, &no_view) == WOODLAND_ACTION_NO_VIEW);
 
-    /* 越界的模式值不能当合法枚举用。 */
+    /* 越界的模式值不能当合法枚举用，包括"刚好等于模式总数"的哨兵。 */
     struct woodland_action_request bogus = set;
     bogus.layout_mode = 99;
+    assert(woodland_action_run(server, &bogus) == WOODLAND_ACTION_UNSUPPORTED);
+    bogus.layout_mode = WOODLAND_LAYOUT_MODE_COUNT;
     assert(woodland_action_run(server, &bogus) == WOODLAND_ACTION_UNSUPPORTED);
 
     /* LAYOUT_SET 省略 workspace 时退回活动工作区。 */
@@ -942,6 +1050,7 @@ int main(void)
     test_scrolling_single_centered(&server, ws);
     test_scrolling_stack_in_column(&server, ws);
     test_scrolling_neighbor(&server, ws);
+    test_monocle_geometry_and_neighbor(&server, ws);
     test_member_exclusions(&server, ws);
     test_weight_normalization(&server, ws);
     test_many_members(&server, ws);

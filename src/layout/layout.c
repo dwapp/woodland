@@ -2,8 +2,8 @@
 /*
  * 布局通用层：模式解析、实例生命周期、成员表维护、排布入口。
  *
- * 三种布局的几何算法在各自的 translation unit 里（layout_stacking.c /
- * layout_master.c / layout_scrolling.c），这里只做三件事：
+ * 各布局的几何算法在各自的 translation unit 里（layout_stacking.c /
+ * layout_master.c / layout_scrolling.c / layout_monocle.c），这里只做三件事：
  *
  *   1. 把"哪些窗口参与平铺"收口成一个判定（view_wants_tiling）；
  *   2. 维护成员表，并保证增删都让 revision 自增（调用方据此判断要不要重排）；
@@ -36,6 +36,8 @@ const char *woodland_layout_mode_name(enum woodland_layout_mode mode)
         return "master";
     case WOODLAND_LAYOUT_SCROLLING:
         return "scrolling";
+    case WOODLAND_LAYOUT_MONOCLE:
+        return "monocle";
     case WOODLAND_LAYOUT_STACKING:
     default:
         return "stacking";
@@ -53,6 +55,8 @@ bool woodland_layout_mode_parse(const char *name, enum woodland_layout_mode *out
         *out = WOODLAND_LAYOUT_MASTER;
     } else if (strcmp(name, "scrolling") == 0) {
         *out = WOODLAND_LAYOUT_SCROLLING;
+    } else if (strcmp(name, "monocle") == 0) {
+        *out = WOODLAND_LAYOUT_MONOCLE;
     } else {
         return false;
     }
@@ -66,6 +70,8 @@ const struct woodland_layout_ops *woodland_layout_ops_for(enum woodland_layout_m
         return &woodland_layout_master_ops;
     case WOODLAND_LAYOUT_SCROLLING:
         return &woodland_layout_scrolling_ops;
+    case WOODLAND_LAYOUT_MONOCLE:
+        return &woodland_layout_monocle_ops;
     case WOODLAND_LAYOUT_STACKING:
     default:
         return &woodland_layout_stacking_ops;
@@ -110,7 +116,7 @@ void woodland_layout_finish(struct woodland_layout *layout)
 
 void woodland_layout_set_mode(struct woodland_layout *layout, enum woodland_layout_mode mode)
 {
-    if (!layout) {
+    if (!layout || mode >= WOODLAND_LAYOUT_MODE_COUNT) {
         return;
     }
     const struct woodland_layout_ops *ops = woodland_layout_ops_for(mode);
@@ -118,10 +124,10 @@ void woodland_layout_set_mode(struct woodland_layout *layout, enum woodland_layo
         return;
     }
     /*
-     * 成员表原样带过去：切到 master 时用户已经在 stacking 里摆好的窗口会
+     * 成员表原样带过去：切到平铺布局时用户已经在 stacking 里摆好的窗口会
      * 立刻被重排，这正是"换布局"的语义；反过来切回 stacking 时成员表被清空
      * （stacking 不管几何），窗口停在切换前的那一刻位置——不会跳回屏幕外，
-     * 因为离开 master/scrolling 前它们本来就在可用区内。
+     * 因为离开平铺布局前它们本来就在可用区内。
      */
     layout->ops = ops;
     layout->revision++;

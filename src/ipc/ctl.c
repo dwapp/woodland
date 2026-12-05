@@ -60,7 +60,7 @@ static const struct ctl_cmd_doc ctl_docs[] = {
     {"always_on_top", "always_on_top <view_id> <0|1>", "set always-on-top state"},
     {"pin", "pin <view_id> <0|1>", "alias for always_on_top"},
     {"workspace", "workspace <name>", "switch to workspace by name (\"1\"..\"10\")"},
-    {"layout", "layout <stacking|master|scrolling> [workspace]",
+    {"layout", "layout <stacking|master|scrolling|monocle> [workspace]",
      "set a workspace's layout (per-workspace; defaults to the active one)"},
     {"show_desktop", "show_desktop [on|off|toggle]",
      "hide every normal window of the current workspace, restore the ones it hid, or toggle"},
@@ -307,12 +307,14 @@ static bool ctl_layout(struct woodland_server *server, const char *args,
     char mode_name[32];
     const char *rest = next_token(args, mode_name, sizeof(mode_name));
     if (!rest) {
-        respond(out, "layout", false, "usage: layout <stacking|master|scrolling> [workspace]");
+        respond(out, "layout", false,
+                "usage: layout <stacking|master|scrolling|monocle> [workspace]");
         return false;
     }
     enum woodland_layout_mode mode;
     if (!woodland_layout_mode_parse(mode_name, &mode)) {
-        respond(out, "layout", false, "unknown layout (stacking|master|scrolling)");
+        respond(out, "layout", false,
+                "unknown layout (stacking|master|scrolling|monocle)");
         return false;
     }
 

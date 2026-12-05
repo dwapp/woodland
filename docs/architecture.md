@@ -129,7 +129,7 @@ struct woodland_layout {
 };
 ```
 
-布局模式通过配置项 `general.default_layout` 指定默认值，运行时经 key-value 协议切换；每个工作区独立存储其当前模式。布局不直接操作渲染树，只计算几何，由 `scene` 模块应用。Stacking、Master 与 Scrolling 布局始终编入核心，不需要额外的编译选项。
+布局模式通过配置项 `general.default_layout` 指定默认值，运行时经 key-value 协议切换；每个工作区独立存储其当前模式。布局不直接操作渲染树，只计算几何，由 `scene` 模块应用。Stacking、Master、Scrolling 与 Monocle 布局始终编入核心，不需要额外的编译选项。
 
 
 

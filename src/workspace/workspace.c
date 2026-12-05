@@ -107,7 +107,8 @@ static struct woodland_workspace *workspace_create(
      * woodland_layout_set_mode()：那时还没有成员、也没有输出可排。
      */
     woodland_layout_init(&ws->layout, ws);
-    if (server->config && server->config->general.default_layout <= WOODLAND_LAYOUT_SCROLLING) {
+    if (server->config &&
+        server->config->general.default_layout < (uint32_t)WOODLAND_LAYOUT_MODE_COUNT) {
         ws->layout.ops = woodland_layout_ops_for(
             (enum woodland_layout_mode)server->config->general.default_layout);
     }
@@ -644,10 +645,19 @@ void woodland_workspace_switch_focus(struct woodland_server *server,
 
     /*
      * 目标工作区按自己的布局重排一次。stacking 的 arrange 是 no-op，所以这条
-     * 对现有浮动行为零影响；master/scrolling 则在切进来时拿到正确的几何
+     * 对现有浮动行为零影响；其它平铺布局则在切进来时拿到正确的几何
      * （窗口可能是在别的输出尺寸下排的）。
      */
     woodland_layout_arrange(&target->layout);
+    /*
+     * 切进 monocle 工作区时，重叠窗口的可见性取决于焦点成员是否位于最上层；
+     * 切工作区本身不保证触发一次带 raise 的 focus，主动补齐这条不变量。
+     */
+    if (woodland_layout_mode(&target->layout) == WOODLAND_LAYOUT_MONOCLE &&
+        server->focused_view && server->focused_view->workspace == target &&
+        woodland_layout_view_is_tiled(server->focused_view)) {
+        woodland_view_raise(server->focused_view);
+    }
 
     if (restore_focus) {
         /*

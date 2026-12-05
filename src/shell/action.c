@@ -12,6 +12,7 @@
 
 #include "action.h"
 #include "focus.h"
+#include "layout.h"
 #include "multitask_view.h"
 #include "output.h"
 #include "placement.h"
@@ -254,10 +255,19 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
         if (!ws) {
             return WOODLAND_ACTION_NO_WORKSPACE;
         }
-        if (req->layout_mode > WOODLAND_LAYOUT_SCROLLING) {
+        if (req->layout_mode >= (uint32_t)WOODLAND_LAYOUT_MODE_COUNT) {
             return WOODLAND_ACTION_UNSUPPORTED;
         }
         woodland_workspace_layout_set_mode(ws, (enum woodland_layout_mode)req->layout_mode);
+        /*
+         * 切入 monocle 时焦点并没有变化，woodland_focus_view() 不会再来抬一次；
+         * 这里主动把当前焦点成员抬到重叠窗口的最上层。
+         */
+        if (req->layout_mode == WOODLAND_LAYOUT_MONOCLE && server->focused_view &&
+            server->focused_view->workspace == ws &&
+            woodland_layout_view_is_tiled(server->focused_view)) {
+            woodland_view_raise(server->focused_view);
+        }
         woodland_trace_add("layout", 0, "ws=%s mode=%s", ws->name,
                            woodland_layout_mode_name(woodland_layout_mode(&ws->layout)));
         return WOODLAND_ACTION_OK;

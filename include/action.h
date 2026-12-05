@@ -73,9 +73,10 @@ enum woodland_action {
      * LAYOUT_SET：把 workspace（NULL = 当前活动工作区）切成 layout_mode。
      * LAYOUT_FOCUS_DIR：沿布局的邻居移动焦点，horizontal / forward 表达方向。
      *
-     * 两个动作在 stacking 工作区上都返回 UNSUPPORTED —— stacking 不排几何，
-     * 没有"布局邻居"可言。调用方（快捷键适配器）据此决定不吞掉这一下按键，
-     * 与 WINDOW_SWITCHER 没有候选时返回 NO_VIEW 同一个约定。
+     * LAYOUT_SET 允许切到 stacking（那是"退回浮动"的正常出口）；
+     * LAYOUT_FOCUS_DIR 在 stacking 工作区上返回 UNSUPPORTED —— stacking 不排
+     * 几何，没有"布局邻居"可言。调用方（快捷键适配器）据此决定不吞掉这一下
+     * 按键，与 WINDOW_SWITCHER 没有候选时返回 NO_VIEW 同一个约定。
      */
     WOODLAND_ACTION_LAYOUT_SET,
     WOODLAND_ACTION_LAYOUT_FOCUS_DIR,

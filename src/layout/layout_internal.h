@@ -7,13 +7,14 @@
 struct woodland_view;
 
 /*
- * 三种布局共享的内部约定（不进 include/：只给 src/layout 里的四个文件用）。
+ * 各布局共享的内部约定（不进 include/：只给 src/layout 里的实现文件用）。
  */
 
 /* 各布局的 ops 实例，由 layout.c 按模式分发。 */
 extern const struct woodland_layout_ops woodland_layout_stacking_ops;
 extern const struct woodland_layout_ops woodland_layout_master_ops;
 extern const struct woodland_layout_ops woodland_layout_scrolling_ops;
+extern const struct woodland_layout_ops woodland_layout_monocle_ops;
 
 /** 成员数；空表返回 0。已提升为公开 API（IPC 与诊断都要用）。 */
 size_t woodland_layout_member_count(const struct woodland_layout *layout);
