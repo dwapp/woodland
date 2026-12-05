@@ -119,15 +119,15 @@ printf '%s\n' \
     "  link_with: [util_lib])" > "$WORK/t/src/shell/meson.build"
 expect "锚点改名 -> 规则失效" 1 "规则已失效" "$WORK/t"
 
-# 9. shortcut 的文件级规则：UI 头不能再被协议适配器直接拖进来
+# 9. 协议层不得再把窗口菜单 UI 头拖进来：动作执行必须走 action 层
 make_tree "$WORK/t"
 printf '#include "window_menu.h"\n' >> "$WORK/t/src/protocol/shortcut.c"
-expect "shortcut include 窗口菜单头" 1 "src/protocol/shortcut.c 不得直接 include" "$WORK/t"
+expect "protocol include 窗口菜单头" 1 "src/protocol 不得直接 include" "$WORK/t"
 
-# 10. 文件级规则的目标消失后必须报"规则失效"，不能静默变绿
+# 10. 规则目标消失后必须报"规则失效"，不能静默变绿
 make_tree "$WORK/t"
-rm "$WORK/t/src/protocol/shortcut.c"
-expect "shortcut 文件缺失 -> 规则失效" 1 "规则已失效" "$WORK/t"
+rm -rf "$WORK/t/src/protocol"
+expect "protocol 目录缺失 -> 规则失效" 1 "规则已失效" "$WORK/t"
 
 if [ "$failures" -ne 0 ]; then
     echo "layering fixture test failed: $failures case(s)" >&2

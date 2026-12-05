@@ -30,7 +30,7 @@
 4. **输出管理协议时序**：
    - `test` 请求必须零副作用；`apply` 流程中必须优先发送 `succeeded` 事件，其后再补发 `configuration` 与 `done`。
 5. **动作走 action 层**：
-   - 快捷键已迁移：`shortcut.c` 只把协议 action 映射成 `struct woodland_action_request` 并调用 `woodland_action_run()`，不得再 include `window_menu.h`、`multitask_view.h`、`show_desktop.h` 等 UI 头（`tools/check-layering.sh` 会拦）。compositor-action、IPC ctl、foreign-toplevel 等仍按原路径，后续分批接入。协议适配器保留自己的 outcome 字符串和 trace。
+   - 协议适配器只把请求翻译成 `struct woodland_action_request` 并调用 `woodland_action_run()`；不得 include `window_menu.h`、`multitask_view.h`、`show_desktop.h`、`window_switcher.h`、`view_card.h`、`placement.h`（`tools/check-layering.sh` 会拦）。shortcut、compositor-action、foreign-toplevel 已接入；IPC ctl 的窗口状态/工作区命令也已接入，`move`/`resize` 这类直接几何原语仍留在 ctl。协议适配器保留自己的 outcome 字符串和 trace。
 
 ## 3. 相关文档
 
