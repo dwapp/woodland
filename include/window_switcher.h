@@ -9,10 +9,14 @@
 /*
  * Alt+Tab 窗口切换器（按住 Alt 期间显示的窗口列表）。
  *
- * 与 focus.h 的 woodland_focus_cycle() 的分工：
- *   - focus_cycle 是"按一下切一个"，无状态、无 UI，适合 F1 这类键位；
- *   - 本模块是"按住 Alt 连按 Tab"的交互：打开时把候选列表**拍成快照**，
- *     之后 Tab/Shift+Tab 只在快照里移动高亮，松开 Alt 才真正改焦点。
+ * 键位来源：treeland-shortcut-manager-v3 的 taskswitch_next/prev 动作
+ * （shortcutd 默认表绑定 Alt+Tab / Alt+Shift+Tab / Alt+F1），合成器内置
+ * 键位表已经没有了。action 层把动作翻译成 WINDOW_SWITCHER 再调本模块。
+ *
+ * 为什么不是"按一下直接切焦点"：那样没有"我在选谁"这一段，连按 Tab 会在
+ * 两个窗口之间来回弹。本模块是"按住 Alt 连按 Tab"的交互：打开时把候选
+ * 列表**拍成快照**，之后 Tab/Shift+Tab 只在快照里移动高亮，松开 Alt 才
+ * 真正改焦点。
  *
  * 拍快照而不是每步重算 z 序，是因为每次聚焦都会把目标窗口提到表头
  * （focus.c 的 view_raise）：边遍历边改序会让列表在脚底下变形，

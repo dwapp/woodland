@@ -20,7 +20,7 @@
  *      全输出半透明遮罩，并将当前选中窗口临时 reparent 到预览树上显示（最小化
  *      窗口也临时置可见，不改 view->minimized），收起或切换时按占位节点精准还原。
  *
- * 键位与 focus_cycle 的分工见 window_switcher.h。
+ * 键位来源见 window_switcher.h（shortcut 协议的 taskswitch 动作）。
  */
 #include "config.h"
 
