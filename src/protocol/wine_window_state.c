@@ -11,6 +11,7 @@
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/log.h>
 
+#include "action.h"
 #include "focus.h"
 #include "protocol.h"
 #include "protocol_internal.h"
@@ -53,6 +54,27 @@ struct woodland_proto_wine_state {
     uint32_t attention_clear_count;
     uint32_t last_state_flags;
 };
+
+static void wine_unminimize(struct woodland_view *view)
+{
+    struct woodland_action_request req = {
+        .action = WOODLAND_ACTION_MINIMIZE,
+        .source = WOODLAND_ACTION_SOURCE_WINE,
+        .view = view,
+        .enable = false,
+    };
+    (void)woodland_action_run(view->server, &req);
+}
+
+static void wine_focus(struct woodland_view *view)
+{
+    struct woodland_action_request req = {
+        .action = WOODLAND_ACTION_FOCUS,
+        .source = WOODLAND_ACTION_SOURCE_WINE,
+        .view = view,
+    };
+    (void)woodland_action_run(view->server, &req);
+}
 
 static uint32_t compute_view_state_flags(const struct woodland_view *view)
 {
@@ -148,7 +170,7 @@ static void state_handle_unminimize(struct wl_client *client, struct wl_resource
 
     state->binding->ws->unminimize_count++;
     if (woodland_view_is_minimized(state->view)) {
-        woodland_view_set_minimized(state->view, false);
+        wine_unminimize(state->view);
     }
 }
 
@@ -183,7 +205,7 @@ static void state_handle_activate(struct wl_client *client,
 
     if (woodland_view_is_minimized(view)) {
         if (reason == TREELAND_WINE_WINDOW_STATE_V1_ACTIVATE_REASON_RESTORE) {
-            woodland_view_set_minimized(view, false);
+            wine_unminimize(view);
         } else if (!woodland_view_focusable(view)) {
             ws->activate_denied_count++;
             treeland_wine_window_state_v1_send_activate_denied(resource, serial);
@@ -197,7 +219,7 @@ static void state_handle_activate(struct wl_client *client,
         return;
     }
 
-    woodland_focus_view(view, true);
+    wine_focus(view);
 }
 
 static void state_handle_set_attention(struct wl_client *client,

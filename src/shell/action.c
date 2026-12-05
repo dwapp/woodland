@@ -186,9 +186,7 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
                 return woodland_focus_force_activate(view) ? WOODLAND_ACTION_OK
                                                            : WOODLAND_ACTION_REJECTED;
             }
-            if (!woodland_view_focusable(view)) {
-                return WOODLAND_ACTION_REJECTED;
-            }
+            /* 普通聚焦沿用 focus_view 的语义：切换工作区、恢复最小化后再聚焦 */
             woodland_focus_view(view, true);
             return WOODLAND_ACTION_OK;
         default:
@@ -224,6 +222,9 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
     case WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE:
         return woodland_show_desktop_toggle(server) ? WOODLAND_ACTION_OK
                                                     : WOODLAND_ACTION_NO_VIEW;
+    case WOODLAND_ACTION_FOCUS_NONE:
+        woodland_focus_none(server);
+        return WOODLAND_ACTION_OK;
     default:
         return WOODLAND_ACTION_UNSUPPORTED;
     }

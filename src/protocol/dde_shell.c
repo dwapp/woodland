@@ -13,6 +13,7 @@
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/util/log.h>
 
+#include "action.h"
 #include "focus.h"
 #include "output.h"
 #include "protocol.h"
@@ -292,7 +293,11 @@ static void shell_surface_handle_set_accept_keyboard_focus(struct wl_client *cli
     if (view) {
         view->dde_shell.accept_keyboard_focus = surface->accept_keyboard_focus;
         if (!surface->accept_keyboard_focus && view->server->focused_view == view) {
-            woodland_focus_none(view->server);
+            struct woodland_action_request req = {
+                .action = WOODLAND_ACTION_FOCUS_NONE,
+                .source = WOODLAND_ACTION_SOURCE_DDE_SHELL,
+            };
+            (void)woodland_action_run(view->server, &req);
         }
     }
 }
