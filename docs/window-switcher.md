@@ -6,23 +6,35 @@
 
 ---
 
-## 1. 为什么不是 `focus_cycle`
+## 1. 为什么不是"按一下直接切焦点"
 
-`focus.h` 里已经有 `woodland_focus_cycle(server, forward)`：按 z 序取下一个窗口直接聚焦，无状态、无 UI。它的问题是**没有"我在选谁"这一段**——
+最早 `focus.h` 里有一个 `woodland_focus_cycle(server, forward)`：按 z 序取下一个窗口直接聚焦，无状态、无 UI。它的问题是**没有"我在选谁"这一段**——
 
 - 按一下切一个，切过了只能反着再切回来，看不到窗口列表；
 - 两个窗口时它在"当前窗口"和"下一个"之间来回，用户根本不知道自己按到了第几个；
 - 键位是 `Alt+Tab`，但客户端的键盘焦点在按键之间被反复改写，`activated` 抖动一串。
 
-所以本模块是"按住 Alt 期间的面板 + 候选快照"，`focus_cycle` 保留给 `Alt+F1` 这种"按一下就走"的键位（`seat.c:handle_keybinding`）。
+所以本模块是"按住 Alt 期间的面板 + 候选快照"。`focus_cycle` 已经随之删除：`Alt+F1` 现在也走
+`taskswitch_next`（同一个切换器动作），没有"无面板直接切"的键位了，它的唯一调用者消失后
+函数自然退场，剩下的 `woodland_focus_pick()` 留给切换器和单测用。
 
-## 2. 状态机
+## 2. 键位来源
+
+合成器**没有内置键位表**。`Alt+Tab` / `Alt+Shift+Tab` / `Alt+F1` 由 shortcut 客户端通过
+`treeland-shortcut-manager-v3` 注册成 `taskswitch_next` / `taskswitch_prev`（非 DDE 会话里就是
+自动拉起的 `woodland-shortcutd` 默认表），协议适配器再把动作翻译成
+`WOODLAND_ACTION_WINDOW_SWITCHER`（`enable` 表方向），由 action 层调 `begin()`。
+
+这条链和面板自身的键位是两回事：协议的绑定只负责**第一次 press**，面板一开，键盘就整体交给
+切换器（见 §4），连按的 `Tab` / 方向键 / 松开 `Alt` 都走 `handle_key`，不再过协议。
+
+## 3. 状态机
 
 三个动作，全部在 `window_switcher.c`：
 
 | 动作 | 触发 | 做什么 |
 | --- | --- | --- |
-| `begin` | `Alt+Tab` 的 press（`seat.c` → `handle_keybinding`） | 拍候选快照、预选下一个、显示面板 |
+| `begin` | `taskswitch_next` / `_prev` 的 press（协议 → action → 这里） | 拍候选快照、预选下一个、显示面板 |
 | `step` | 面板开着时再按 `Tab` / `Shift+Tab` / 方向键 | 只移动高亮，不动焦点、不动 z 序 |
 | `finish(apply)` | 松开 `Alt` / `Enter`（apply=true）、`Escape` / 鼠标（apply=false） | 收起面板；apply 时聚焦选中项（`raise=true`），最小化的目标先恢复 |
 
@@ -36,7 +48,7 @@ Esc   ───────────▶ 面板消失，焦点不动
 
 `begin` 在 `tab` 的 press 里被调用，`step` 永远不会经由键位表——面板一开，键盘就整体交给了切换器（见 §4），第二次 `Tab` 直接进 `handle_key`。
 
-## 3. 候选集与顺序
+## 4. 候选集与顺序
 
 - **候选集 = `woodland_view_restorable()`**：当前工作区、已映射、非 override-redirect、不是 `NEVER` 焦点模型的 X11 窗口，**最小化的窗口也在内**。
   它就是 `woodland_view_focusable()` 放过"最小化"那一条，判定只写在 `focus.c` 一份（`view_focusable_ex(view, ignore_minimized)`）——两处各抄一遍条件迟早会漂。
@@ -50,9 +62,9 @@ Esc   ───────────▶ 面板消失，焦点不动
 - **初始高亮** `woodland_switcher_initial_index()`：焦点在列表里就沿方向走一格（`Alt+Tab` → 上一个用过的窗口；`Alt+Shift+Tab` → 列表最后一个），不在就取首/尾。纯函数，单测直接钉。
 - **只剩最小化窗口时面板照开**：那正是唯一能把它们叫回来的入口。`begin` 只在候选数为 0（全部 unmap / 都在别的工作区）时才拒绝。
 
-## 4. 键盘归属
+## 5. 键盘归属
 
-插入点在 `seat.c:keyboard_handle_key`，位置很关键——排在**锁屏之后、窗口菜单 / 交互式移动 / 全局快捷键 / 内置键位之前**：
+插入点在 `seat.c:keyboard_handle_key`，位置很关键——排在**锁屏之后、窗口菜单 / 交互式移动 / 全局快捷键之前**：
 
 ```c
 if (woodland_window_switcher_is_active(server)) {
@@ -74,15 +86,17 @@ if (woodland_window_switcher_is_active(server)) {
 
 1. **`Tab` 不能漏给客户端**：漏了就是往编辑器里插一个制表符；
 2. **按 keycode 位图严格配对 press 与 release**（复用 `server->vt_swallowed_keys` 模式）：
-   - 凡是 press 被切换器或内置键位吃掉的键（触发打开面板的 `Tab`、激活期间按下的 `Tab` / `Escape` / `Return` 等），其 keycode 记入位图；对应的 release 无论在面板开着时到达、还是面板已因 `Escape` / 松开 `Alt` 关闭后才晚到，都会按位图吞掉，且焦点切换时的 `wl_keyboard.enter` 也会过滤掉它们，不会产生孤儿 release；
+   - 凡是 press 被切换器或快捷键绑定吃掉的键（打开面板的那次 `Tab`、激活期间按下的 `Tab` / `Escape` / `Return` 等），其 keycode 记入位图；对应的 release 无论在面板开着时到达、还是面板已因 `Escape` / 松开 `Alt` 关闭后才晚到，都会按位图吞掉，且焦点切换时的 `wl_keyboard.enter` 也会过滤掉它们，不会产生孤儿 release；
+     - 打开面板的那一次 press 现在来自 shortcut 绑定而不是内置键表：seat 在协议消费时按 `binding_hit` 记位图（见 `woodland_protocol_shortcuts_key()` 的 out 参数），capture / drain 窗口里的消费不记，否则会漏成永远清不掉的 drain；
    - 反之，面板打开前 press 已下发给客户端的键（如先按住的 `Shift` 或 `Alt` 本身），位图里为 0，在原焦点表面未切走时其 release 正常放行配对，避免客户端 `xkb` 里修饰键卡死；
 3. **排在 `keyboard-shortcuts-inhibit` 与全局快捷键之前**：抑制器只拦"启动新快捷键"（`begin` 入口）；一旦面板已经打开，即使焦点客户端中途异步挂上抑制器，面板也必须能收到 `Alt↑` / `Escape` 收尾，否则面板会永久卡在屏幕上。
 
 **松开 Alt 的判据是 keysym（`Alt_L` / `Alt_R` 的 release），不是 modifiers。** `wlr_keyboard_notify_key` 是先发 `events.key`、再 `xkb_state_update_key`（`wlr_keyboard.c:110`），所以按键回调里看到的 modifiers 是**这一下之前的**状态——指望它判断"Alt 松了没有"等于依赖实现顺序。keysym 就是这一下按的是什么，不会骗人。
 
-`keyboard-shortcuts-inhibit` 生效时整条链都不进（`inhibited` 判定在 `handle_keybinding` 之前），所以全屏游戏里 `Alt+Tab` 不会被抢。
+`keyboard-shortcuts-inhibit` 生效时整条链都不进（`inhibited` 判定在协议投递之前，切换器自己也
+不认激活态），所以全屏游戏里 `Alt+Tab` 不会被抢——绑定还在，但事件根本走不到协议那一步。
 
-## 5. 渲染与预览
+## 6. 渲染与预览
 
 `sw->tree`（scene 根的子节点，打开时 `raise_to_top`，盖在 layer 的 overlay 层之上）内部自下而上由三层构成：
 1. **半透明压暗遮罩**（`sw->backdrop`）：全输出布局的 `wlr_scene_rect`（`{0, 0, 0, 0.45f}`，在分数缩放下按各输出物理尺寸 `ceil` 补足，避免边缘漏 1px）；
@@ -98,7 +112,7 @@ if (woodland_window_switcher_is_active(server)) {
 
 标题优先 `view->title`，空则 `app_id`，都空则 `未命名窗口` / `Untitled window`（跟 `window_menu.c` 一样按 locale 选）。
 
-## 6. 生命周期与安全
+## 7. 生命周期与安全
 
 - **候选中途变化**：两个信号一起盯，摘除逻辑共用 `switcher_drop()`（`memmove` 保持 z 序、钳高亮、`relayout` 重画，摘空了自动收起）。**最小化不走摘除**，只是改标记（理由见 §3）。
   - `server->view_unmapped`（`switcher.unmapped`）：关闭 / 销毁。信号在 `free(view)` 之前发
@@ -141,7 +155,7 @@ if (woodland_window_switcher_is_active(server)) {
   ARGB 面 600KB 出头，面板关着不会被渲染，攥着只是白占。
 - 没有候选（一个可恢复/可聚焦窗口都没有）时不弹空面板，也不吞 `Alt+Tab`。
 
-## 7. 调试与验证
+## 8. 调试与验证
 
 ```bash
 wctl get_tree | jq .window_switcher
@@ -205,7 +219,7 @@ WAYLAND_DISPLAY=wayland-0 grim /tmp/switcher.png
 > `xdg-activation` 触发），客户端没法通过 `xdg-shell` 自己撤销最小化。
 > 所以 `unmin` 靠单测（直接改字段 + 补发 `view_changed`）；端到端只钉"提交时由合成器恢复"。
 
-## 8. 已知取舍
+## 9. 已知取舍
 
 - **只做应用图标 + 当前窗口临时抬升预览**：行左侧展示应用图标，当前高亮窗口临时抬升到半透明遮罩之上（最小化窗口临时置可见预览）；不做缩略图网格（实时缩略图卡片在 `src/shell/view_card.c`，目前只由多任务总览使用；本面板若要加行内预览，直接复用那张卡即可），也不提升其他关联 transient 子弹窗。
 - **最小化窗口进列表与预览**：面板上标 `(已最小化)` 并压暗行文字/未选中图标，选中预览时临时显示其画面但保持 `minimized` 标志不变，提交等于"恢复 + 聚焦"。

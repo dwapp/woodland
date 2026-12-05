@@ -18,7 +18,13 @@
 | 会话 | 谁来注册 | 结果 |
 | --- | --- | --- |
 | DDE / deepin | `dde-daemon` | 正常 |
-| LXQt / noctalia / quickshell / 裸 wlroots | 没有 | 只有合成器内置的 `Alt+Tab`、`Alt+F1..F9`、`Alt+1..0` |
+| LXQt / noctalia / quickshell / 裸 wlroots | `woodland-shortcutd`（合成器自动拉起） | 正常：默认表自带 `Alt+Tab`、`Alt+F1`、`Alt+S`、`Alt+1..0` 等 |
+
+**合成器自身不再有内置键位表。** 以前 `seat.c` 里有一张写死的 `Alt+` 系 switch
+（`Alt+Tab` / `Alt+F1` / `Alt+S` / `Alt+1..0`），现在全部改成协议注册：DDE 会话由
+`dde-daemon` 注册，其余会话由自动拉起的 `woodland-shortcutd` 用默认表注册。所以
+**没有 shortcut 客户端就没有全局快捷键**——键位只有一个来源，不会两处同时触发。
+`Alt+Esc`（直接 `wl_display_terminate`）已随那张表一起删除。
 
 `woodland-shortcutd`（下称 wsd）就是补上第二行那个空缺：它是一个普通的 Wayland 客户端，
 读一份 TOML 配置，把用户要的键位注册进合成器；`command` 类绑定命中后自己 `fork/exec`。
@@ -146,6 +152,9 @@ PortableText 解析对这两者都不敏感。
 | `Print` | 屏幕截图 | `deepin-screen-recorder` / `grimshot gui` / `flameshot gui` / `spectacle` / `screengrab` |
 | `Meta+Q` / `Alt+F4` | `close_window` | 合成器动作 |
 | `Alt+Space` | `show_window_menu` | 合成器动作 |
+| `Alt+Tab` / `Alt+Shift+Tab` | `taskswitch_next` / `taskswitch_prev` | 合成器动作（窗口切换器） |
+| `Alt+F1` | `taskswitch_next`（老键位，等同"下一个窗口"） | 合成器动作 |
+| `Alt+S` | `toggle_multitask_view` | 合成器动作 |
 | `Meta+Up` / `Meta+Down` | `maximize` / `cancel_maximize` | 合成器动作 |
 | `Meta+M` | `minimize` | 合成器动作 |
 | `Meta+Left` / `Meta+Right` | `tile_left` / `tile_right` | 合成器动作 |
@@ -153,6 +162,7 @@ PortableText 解析对这两者都不敏感。
 | `Ctrl+Alt+Left` / `Ctrl+Alt+Right` | `prev_workspace` / `next_workspace` | 合成器动作 |
 | `Ctrl+Alt+Shift+Left` / `Right` | `move_window_to_prev_workspace` / `next_workspace` | 合成器动作 |
 | `Meta+1` .. `Meta+9` | `workspace_1` .. `workspace_9` | 合成器动作 |
+| `Alt+1` .. `Alt+9` / `Alt+0` | `workspace_1` .. `workspace_9` / `workspace_10` | 合成器动作 |
 | `XF86AudioRaiseVolume` / `LowerVolume` / `Mute` | 音量（前两个带 `repeat`） | `wpctl` → `pactl` |
 | `XF86MonBrightnessUp` / `Down` | 亮度（带 `repeat`） | `brightnessctl` |
 | `XF86AudioPlay` / `Next` / `Prev` | 播放控制 | `playerctl` |

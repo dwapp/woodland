@@ -1202,7 +1202,7 @@ bool woodland_multitask_view_handle_key(struct woodland_server *server, xkb_keys
         return true;
     case XKB_KEY_s:
     case XKB_KEY_S:
-        /* 与内置 Alt+S toggle 对齐：打开后再按 Alt+S 关闭 */
+        /* 与 Alt+S 的 toggle 语义对齐：打开后再按 Alt+S 关闭 */
         if (modifiers & WLR_MODIFIER_ALT) {
             woodland_multitask_view_close(server, false);
             return true;

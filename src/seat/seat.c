@@ -15,7 +15,6 @@
 
 #include "cursor.h"
 #include "dnd.h"
-#include "focus.h"
 #include "ime.h"
 #include "protocol.h"
 #include "input_config.h"
@@ -29,7 +28,6 @@
 #include "multitask_view.h"
 #include "window_menu.h"
 #include "window_switcher.h"
-#include "workspace.h"
 
 /* ==================== 键盘 ==================== */
 
@@ -55,57 +53,15 @@ static void keyboard_handle_modifiers(struct wl_listener *listener, void *data)
     (void)data;
 }
 
-static bool handle_keybinding(struct woodland_server *server, xkb_keysym_t sym, uint32_t modifiers)
-{
-    switch (sym) {
-    case XKB_KEY_Escape:
-        wl_display_terminate(server->display);
-        break;
-    case XKB_KEY_Tab:
-    case XKB_KEY_ISO_Left_Tab:
-        /* Alt+Tab 打开窗口切换器并预选下一个窗口；按住 Alt 连按 Tab 由
-         * 切换器自己接管（见下面的键盘钩子），走不到这里。
-         * Alt+Shift+Tab（keysym 是 ISO_Left_Tab）从 z 序尾部往前选。
-         * 没有候选时返回 false，不吞掉这一下。 */
-        return woodland_window_switcher_begin(server, (modifiers & WLR_MODIFIER_SHIFT) == 0);
-    case XKB_KEY_F1:
-        /* 老键位保留：等价于下一个窗口 */
-        woodland_focus_cycle(server, true);
-        break;
-    case XKB_KEY_s:
-    case XKB_KEY_S:
-        woodland_multitask_view_toggle(server);
-        break;
-    case XKB_KEY_1:
-    case XKB_KEY_2:
-    case XKB_KEY_3:
-    case XKB_KEY_4:
-    case XKB_KEY_5:
-    case XKB_KEY_6:
-    case XKB_KEY_7:
-    case XKB_KEY_8:
-    case XKB_KEY_9: {
-        char name[2];
-        name[0] = (char)('1' + (sym - XKB_KEY_1));
-        name[1] = '\0';
-        struct woodland_workspace *ws = woodland_workspace_by_name(server, name);
-        if (ws) {
-            woodland_workspace_switch(server, ws);
-        }
-        break;
-    }
-    case XKB_KEY_0: {
-        struct woodland_workspace *ws = woodland_workspace_by_name(server, "10");
-        if (ws) {
-            woodland_workspace_switch(server, ws);
-        }
-        break;
-    }
-    default:
-        return false;
-    }
-    return true;
-}
+/*
+ * 这里没有"内置键位表"了。
+ *
+ * 原来 Alt+Tab / Alt+F1 / Alt+S / Alt+1..0 / Alt+Esc 是本文件里一张写死的
+ * switch，现在全部改由 woodland-shortcutd（非 DDE）或 DDE 的 shortcut
+ * manager 通过 treeland-shortcut-manager-v3 注册，命中后落到 action 层执行
+ * ——键位是数据，不再是代码。Alt+Esc（直接 wl_display_terminate）已删除：
+ * 合成器不该有任何"按一下就退出"的键，要退就 kill 进程或用会话管理器。
+ */
 
 /*
  * VT 切换键识别与执行（labwc src/input/keyboard.c 的 change_vt /
@@ -202,7 +158,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
         }
     } else if (!woodland_window_switcher_is_active(server) &&
                seat_consume_swallowed_release(server, event->keycode)) {
-        /* 孤儿 release：press 被 VT 切换、切换器或内置键位吃掉的那颗键，release 不下传 */
+        /* 孤儿 release：press 被 VT 切换、切换器或快捷键绑定吃掉的那颗键，release 不下传 */
         return;
     }
 
@@ -222,8 +178,8 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
     /*
      * Alt+Tab 切换器处于激活态（Alt 还按着）：键盘归它。
      *
-     * 排在 keyboard-shortcuts-inhibit、全局快捷键与内置键位之前是有意的：
-     *   - 抑制器只拦"启动新快捷键"（下面的 handle_keybinding）；一旦面板已经
+     * 排在 keyboard-shortcuts-inhibit 与全局快捷键之前是有意的：
+     *   - 抑制器只拦"启动新快捷键"（协议那条投递）；一旦面板已经
      *     打开，即使焦点客户端中途异步挂上抑制器，面板也必须能收到 Alt↑ / Escape
      *     完成收尾，否则面板会永久卡在屏幕上；
      *   - 激活期间的所有 press 一律记入吞键位图并由切换器消费；
@@ -273,7 +229,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
             }
         }
         if (!woodland_protocol_shortcuts_inhibited(server)) {
-            woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event);
+            woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event, NULL);
         }
         return;
     }
@@ -297,33 +253,29 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
      * （游戏、远程桌面全屏抓键就靠这个）。抑制器随焦点走，切走即失效，
      * 所以不存在"客户端把 Alt+Tab 永久吞掉"的死角。
      *
-     * 全局快捷键（treeland-shortcut-manager-v3）与一次性捕获排在内置
-     * Alt+ 键位之前：capture 要抢在绑定前面，绑定命中后按键也不该再发给
-     * 焦点 surface。抑制器生效时三者一起让路。
+     * 全局快捷键（treeland-shortcut-manager-v3）与一次性捕获排在所有面板
+     * 钩子之后：capture 要抢在绑定前面，绑定命中后按键也不该再发给焦点
+     * surface。抑制器生效时一起让路。
      */
     bool inhibited = woodland_protocol_shortcuts_inhibited(server);
+    bool binding_hit = false;
     if (!inhibited &&
-        woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event)) {
+        woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event,
+                                        &binding_hit)) {
+        /*
+         * 绑定命中的 press：把它记进吞键位图，对应的 release 一起吞掉。
+         * 否则客户端会收到一个没有 press 的孤儿 release——Alt+Tab 打开
+         * 切换器后那颗 Tab 的 release 最典型。capture / drain 窗口里的
+         * 消费不算（binding_hit=false）：那条路径的 release 由协议的
+         * drain_keycode 自己收尾，seat 再吞会把它漏成永远清不掉的 drain。
+         */
+        if (binding_hit && event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+            seat_swallow_key_press(server, event->keycode);
+        }
         return;
     }
 
-    bool handled = false;
-    if (!inhibited && (modifiers & WLR_MODIFIER_ALT) &&
-        event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-        for (int i = 0; i < nsyms; i++) {
-            if (handle_keybinding(server, syms[i], modifiers)) {
-                handled = true;
-                break;
-            }
-        }
-        if (handled) {
-            seat_swallow_key_press(server, event->keycode);
-        }
-    }
-
-    if (!handled) {
-        seat_forward_key(server, keyboard->wlr_keyboard, event);
-    }
+    seat_forward_key(server, keyboard->wlr_keyboard, event);
 }
 
 static void keyboard_handle_destroy(struct wl_listener *listener, void *data)

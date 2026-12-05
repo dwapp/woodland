@@ -96,14 +96,6 @@ struct woodland_view *woodland_focus_pick(struct woodland_server *server,
                                           bool forward);
 
 /**
- * 焦点循环（Alt+Tab / Alt+Shift+Tab）。
- *
- * forward=true 沿 z 序往下（下一个更靠后的窗口），false 往上。
- * 只有当前工作区的可见窗口参与；不足两个时保持不动。
- */
-void woodland_focus_cycle(struct woodland_server *server, bool forward);
-
-/**
  * toplevel 把键盘让给 layer surface 时调用：清 activated、SSD 激活色、
  * foreign-toplevel 激活态。
  */

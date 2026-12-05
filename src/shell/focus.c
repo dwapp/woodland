@@ -659,16 +659,3 @@ void woodland_focus_fallback(struct woodland_server *server)
         woodland_focus_none(server);
     }
 }
-
-void woodland_focus_cycle(struct woodland_server *server, bool forward)
-{
-    if (!server || woodland_session_lock_is_locked(server)) {
-        return;
-    }
-    /* 先按快照算目标再聚焦：focus_view 会改 z 序，不能边遍历边算 */
-    struct woodland_view *next =
-        woodland_focus_pick(server, woodland_focus_current(server), forward);
-    if (next) {
-        woodland_focus_view(next, true);
-    }
-}

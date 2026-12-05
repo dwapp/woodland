@@ -243,7 +243,7 @@ struct woodland_server {
     /*
      * 合成器吞键表：evdev keycode 位图（32 字节 = 256 个键位，超过
      * 256 的 keycode 一律不记——F1..F12、Tab、方向键、修饰键均远在界内）。
-     * 当一颗键的 press 被合成器吃掉（VT 切换、Alt+Tab 切换器、内置键位）而未
+     * 当一颗键的 press 被合成器吃掉（VT 切换、Alt+Tab 切换器、快捷键绑定）而未
      * 下发给客户端时，对应的 release（含切回本 VT 或面板收起后才到的晚到
      * release）必须一并丢弃——没有 press 配对的孤儿 release 会让客户端按键状态
      * 错乱；反之，面板打开前已下发给客户端的 press（如先按住的 Shift 或 Alt），

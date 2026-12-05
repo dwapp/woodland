@@ -343,7 +343,7 @@ bool wsd_config_add(struct wsd_config *cfg, const char *key, uint32_t action,
 
 /*
  * 每条默认键位给一串候选命令，按顺序挑第一个在 PATH 里存在的。
- * 目的很实际：woodland 自己只认 Alt+Tab / Alt+F1..F9，非 DDE 环境下连
+ * 目的很实际：合成器自身不再有任何内置键位，非 DDE 环境下连
  * "Super+Return 开终端"都没人接；这里把最常见的几条补上，同时不硬绑定
  * 某个终端或音量后端。
  */
@@ -440,6 +440,27 @@ struct wsd_default {
 };
 
 static const struct wsd_default wsd_defaults[] = {
+    /*
+     * 合成器原来的内置键位表（seat.c 里那张 Alt+ 系 switch）已删除，这一组
+     * 就是它搬过来的部分：键位只有这一个来源，不会出现"两处都注册、同一个
+     * 动作触发两次"。代价是没有 shortcut 客户端的会话（--no-shortcut-client，
+     * 或 DDE 把 manager 留给桌面）里这些组合不存在——那正是设计意图。
+     */
+    {"Alt+Tab", WSD_FLAG_PRESS, WSD_ACTION_TASKSWITCH_NEXT, NULL},
+    {"Alt+Shift+Tab", WSD_FLAG_PRESS, WSD_ACTION_TASKSWITCH_PREV, NULL},
+    /* 老键位：等价于"下一个窗口"，现在和 Alt+Tab 一样走切换器面板 */
+    {"Alt+F1", WSD_FLAG_PRESS, WSD_ACTION_TASKSWITCH_NEXT, NULL},
+    {"Alt+S", WSD_FLAG_PRESS, WSD_ACTION_TOGGLE_MULTITASK_VIEW, NULL},
+    {"Alt+1", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_1, NULL},
+    {"Alt+2", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_2, NULL},
+    {"Alt+3", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_3, NULL},
+    {"Alt+4", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_4, NULL},
+    {"Alt+5", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_5, NULL},
+    {"Alt+6", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_6, NULL},
+    {"Alt+7", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_7, NULL},
+    {"Alt+8", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_8, NULL},
+    {"Alt+9", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_9, NULL},
+    {"Alt+0", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_10, NULL},
     /* 窗口/工作区：woodland 内置键位里没有的部分，交给合成器动作 */
     {"Meta+Q", WSD_FLAG_PRESS, WSD_ACTION_CLOSE_WINDOW, NULL},
     {"Alt+F4", WSD_FLAG_PRESS, WSD_ACTION_CLOSE_WINDOW, NULL},

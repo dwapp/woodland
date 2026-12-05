@@ -46,7 +46,7 @@
  *     不住后续修饰键），收益配不上复杂度。capture 语义不变，bind 对
  *     "Meta" 报 invalid_argument——这是记录在案的偏差，不是疏漏。
  *   - keyboard-shortcuts-inhibit 期间由 seat 跳过本层（见 seat.c），抑制器
- *     优先于全局快捷键，和内置 Alt+ 键位一致。
+ *     优先于全局快捷键。
  *
  * 生命周期：wl_global_destroy() 不会带走已 bind 的 wl_resource。finish 必须
  * 先销毁所有 capture / manager resource（destructor 摘链并清 owner / pending
@@ -101,7 +101,7 @@ static const char *const outcome_names[] = {
     "none", "bound", "upsert", "unbound", "name_conflict", "duplicate_binding",
     "invalid_argument", "internal_error", "activated", "no_owner", "switched",
     "no_workspace", "no_view", "view_action", "tiled", "moved_workspace",
-    "multitask", "show_desktop", "unsupported", "invalid", "gesture_unwired",
+    "multitask", "show_desktop", "switcher", "unsupported", "invalid", "gesture_unwired",
     "captured", "busy", "not_active", "aborted", "interrupted", "not_acquired",
     "occupied",
 };
@@ -125,6 +125,7 @@ enum shortcut_outcome {
     OUTCOME_MOVED_WORKSPACE,
     OUTCOME_MULTITASK,
     OUTCOME_SHOW_DESKTOP,
+    OUTCOME_SWITCHER,
     OUTCOME_UNSUPPORTED,
     OUTCOME_INVALID,
     OUTCOME_GESTURE_UNWIRED,
@@ -252,6 +253,17 @@ static bool sym_is_modifier(uint32_t sym, uint32_t *bit)
     }
 }
 
+/*
+ * xkb 在 pc 布局里把 Shift+Tab 翻成 ISO_Left_Tab（level-2 的 keysym），而
+ * 客户端写的绑定永远是 "Shift+Tab"。格式化和匹配两边都归一化到 Tab 才能
+ * 配上——旧的内置键位表是显式 case ISO_Left_Tab 处理的，键位改用协议注册
+ * 之后这个坑就落在这里了。
+ */
+static uint32_t normalize_keysym(uint32_t sym)
+{
+    return sym == XKB_KEY_ISO_Left_Tab ? XKB_KEY_Tab : sym;
+}
+
 bool woodland_shortcut_key_format(uint32_t mods, uint32_t sym, char *buf, size_t len)
 {
     if (!buf || len == 0 || sym == XKB_KEY_NoSymbol) {
@@ -259,7 +271,7 @@ bool woodland_shortcut_key_format(uint32_t mods, uint32_t sym, char *buf, size_t
     }
     char name[64];
     /* Qt 把 Ctrl+a 写成 Ctrl+A：单字母一律取大写，其余键名原样 */
-    if (xkb_keysym_get_name(xkb_keysym_to_upper(sym), name, sizeof(name)) < 0) {
+    if (xkb_keysym_get_name(xkb_keysym_to_upper(normalize_keysym(sym)), name, sizeof(name)) < 0) {
         return false;
     }
     int n = snprintf(buf, len, "%s%s%s%s%s",
@@ -420,7 +432,8 @@ bool woodland_shortcut_key_matches(const struct woodland_shortcut_key *key,
         return false;
     }
     return key->mods == mods &&
-           xkb_keysym_to_lower(key->sym) == xkb_keysym_to_lower(sym);
+           xkb_keysym_to_lower(normalize_keysym(key->sym)) ==
+               xkb_keysym_to_lower(normalize_keysym(sym));
 }
 
 enum woodland_shortcut_action_class
@@ -457,6 +470,15 @@ woodland_shortcut_action_classify(uint32_t action)
     if (action >= TREELAND_SHORTCUT_MANAGER_V3_ACTION_TILE_LEFT &&
         action <= TREELAND_SHORTCUT_MANAGER_V3_ACTION_TILE_BOTTOM_RIGHT) {
         return WOODLAND_SC_ACTION_TILE;
+    }
+    /*
+     * taskswitch：next/prev 能落到窗口切换器上；sameapp 变体需要"同 app_id
+     * 过滤"，woodland 没有这个选择器，明确算 unsupported（客户端会看到
+     * unsupported 结果，而不是被当成非法动作）。
+     */
+    if (action == TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_NEXT ||
+        action == TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_PREV) {
+        return WOODLAND_SC_ACTION_TASKSWITCH;
     }
     if (action <= SC_ACTION_MAX) {
         return WOODLAND_SC_ACTION_UNSUPPORTED;
@@ -707,6 +729,20 @@ static bool shortcut_build_request(struct woodland_server *server, uint32_t acti
     case TREELAND_SHORTCUT_MANAGER_V3_ACTION_SHOW_DESKTOP:
         req->action = WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE;
         return true;
+    /*
+     * Alt+Tab 系列：woodland 的模型是"press 打开面板并预选方向，后续
+     * Tab/Shift+Tab 由 seat 的切换器键盘钩子接管，松开 Alt 才提交"。
+     * 所以这里只映射首次 press，协议侧的 REPEAT 触发走不到（面板一开，
+     * seat 就把键盘交给切换器了）。方向借 enable 表达。
+     */
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_NEXT:
+        req->action = WOODLAND_ACTION_WINDOW_SWITCHER;
+        req->enable = true;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_PREV:
+        req->action = WOODLAND_ACTION_WINDOW_SWITCHER;
+        req->enable = false;
+        return true;
     default: {
         uint32_t edges = shortcut_tile_edges(action);
         if (edges) {
@@ -741,6 +777,8 @@ static enum shortcut_outcome shortcut_outcome_for(enum woodland_action action,
         return OUTCOME_MULTITASK;
     case WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE:
         return result == WOODLAND_ACTION_OK ? OUTCOME_SHOW_DESKTOP : OUTCOME_NO_VIEW;
+    case WOODLAND_ACTION_WINDOW_SWITCHER:
+        return result == WOODLAND_ACTION_OK ? OUTCOME_SWITCHER : OUTCOME_NO_VIEW;
     case WOODLAND_ACTION_TILE:
         return result == WOODLAND_ACTION_OK ? OUTCOME_TILED : OUTCOME_NO_VIEW;
     default:
@@ -1292,8 +1330,12 @@ static bool shortcut_capture_key(struct woodland_proto_shortcut *sc,
 
 bool woodland_proto_shortcut_key(struct woodland_proto *proto,
                                  struct wlr_keyboard *keyboard,
-                                 const struct wlr_keyboard_key_event *event)
+                                 const struct wlr_keyboard_key_event *event,
+                                 bool *binding_hit)
 {
+    if (binding_hit) {
+        *binding_hit = false;
+    }
     struct woodland_proto_shortcut *sc = proto ? proto->shortcut : NULL;
     if (!sc || !keyboard || !event) {
         return false;
@@ -1351,7 +1393,21 @@ bool woodland_proto_shortcut_key(struct woodland_proto *proto,
         if (!(binding->flags & trigger_flags & SC_FLAG_MASK)) {
             continue;
         }
-        shortcut_run_action(sc, binding, trigger_flags);
+        enum shortcut_outcome outcome = shortcut_run_action(sc, binding, trigger_flags);
+        /*
+         * taskswitch 一个候选都没有时不吞这一下：和"没目标就放行"的老语义
+         * 一致，键继续发给焦点客户端（bind 只是登记了这个组合，不代表每次
+         * 按下都一定有窗口可切）。其余动作命中即消费——工作区不存在也算
+         * 命中，这点和被替换掉的内置键表一致。
+         */
+        if (outcome == OUTCOME_NO_VIEW &&
+            woodland_shortcut_action_classify(binding->action) ==
+                WOODLAND_SC_ACTION_TASKSWITCH) {
+            return false;
+        }
+        if (binding_hit) {
+            *binding_hit = true;
+        }
         return true;
     }
     return false;
