@@ -7,6 +7,7 @@
 | [architecture.md](architecture.md) | 全局架构规格：三大核心目标（DDE运行/朴素特效、Noctalia/Quickshell/LXQt、deepin/arch）、单体结构、技术选型与协议分级 |
 | [clipboard-dnd.md](clipboard-dnd.md) | 剪贴板与拖拽（selection 与 wl_data_device drag-and-drop）机制：时序图、数据流、图标树位置与指针捕获细节 |
 | [layer-shell.md](layer-shell.md) | layer-shell 子系统设计：四层图层树（background/bottom/top/overlay）、exclusive zone 排版计算、键盘交互与弹层 |
+| [layer-scope-and-tag-special-cases.md](layer-scope-and-tag-special-cases.md) | DDE 特判调研与设计：layer-shell scope（desktop/launchpad/quick-launchpad）与 xdg-toplevel tag（privileged-overlay/snap-mask/im-panel）的识别、层级、焦点与列表行为 |
 | [xdg-shell-workspaces.md](xdg-shell-workspaces.md) | 窗口与工作区管理：xdg-shell 状态机、12 工作区 scene 节点 reparent、多输出几何与窗口约束 |
 | [background-effect.md](background-effect.md) | 扩展背景特效（ext-background-effect-v1）：scenefx 模糊/圆角、局部区域与全屏模式、预模糊缓存优化 |
 | [treeland-decoration.md](treeland-decoration.md) | 窗口装饰与 SSD：zxdg 装饰模式协商、Cairo/Pango 标题栏与按钮渲染、scenefx 圆角裁切 |
