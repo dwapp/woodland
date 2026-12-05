@@ -59,6 +59,17 @@ struct woodland_workspace_group *woodland_workspace_group_for_output(
 struct woodland_workspace *woodland_workspace_active_for_output(
     struct woodland_server *server, struct woodland_output *output);
 
+/**
+ * 键盘焦点转移到某个输出时，同步 active_group / active_workspace 到该输出的组。
+ *
+ * 只更新"焦点所在输出"的记账，不切换任何工作区树：layer surface 浮在所有
+ * 工作区之上，它拿到焦点不该改变各输出当前显示的工作区。layer-shell 的
+ * focus handoff 必须调这个，否则第二输出上的 layer 拿焦点后，workspace 动作、
+ * get_tree、show-desktop 仍指向旧输出。
+ */
+void woodland_workspace_set_focus_output(struct woodland_server *server,
+                                         struct woodland_output *output);
+
 /* 该工作区是否正被它所属的输出显示。热插拔脱离的组不算。 */
 bool woodland_workspace_is_active(const struct woodland_workspace *workspace);
 

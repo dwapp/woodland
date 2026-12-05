@@ -197,6 +197,13 @@ int main(void)
     assert(server.active_workspace == ws3);
     assert(wl_list_length(&server.workspace_groups) == 2);
 
+    /* 游离组的 ext handle 仍活着：ACTIVATE 到达时必须被拒，不能把活动组
+     * 指到隐藏的树上（否则 sync 前用户看到黑屏且焦点回不来）。 */
+    woodland_workspace_switch_focus(&server, g2ws2, false);
+    assert(server.active_group == g1);
+    assert(server.active_workspace == ws3);
+    assert(g2->active == g2ws2);   /* 组内部记账也不该被改 */
+
     /* ---------- 重新插一块屏：复用游离组，不新建 ---------- */
     struct wlr_output *out3 = wlr_headless_add_output(server.backend, 1280, 800);
     assert(out3 != NULL);
@@ -210,6 +217,36 @@ int main(void)
     assert(g2->tree->node.enabled == true);
     /* 工作区与它们的稳定 id 原样回来 */
     assert(woodland_workspace_by_name_in_group(g2, "2") == g2ws2);
+    assert(strcmp(g2ws2->id, "ws-2-2") == 0);
+
+    /* ---------- 键盘焦点转移到某输出：记账跟随，但不切工作区树 ---------- */
+    woodland_workspace_set_focus_output(&server, wo1);
+    assert(server.active_group == g1);
+    assert(server.active_workspace == ws3);
+    woodland_workspace_set_focus_output(&server, wo3);
+    assert(server.active_group == g2);
+    assert(server.active_workspace == g2ws2);
+    /* 只改记账，两个组当前显示的工作区不变 */
+    assert(g1->active == ws3);
+    assert(g2->active == g2ws2);
+
+    /* ---------- 输出被 --off 禁用：组解绑，活动组回落到有输出的组 ---------- */
+    out3->enabled = false;
+    wl_signal_emit_mutable(&server.output_enabled_changed, wo3);
+    assert(g2->output == NULL);
+    assert(g2->tree->node.enabled == false);
+    assert(server.active_group == g1);
+    assert(server.active_workspace == ws3);
+    assert(!woodland_workspace_is_active(g2ws2));
+    /* 禁用输出的组依然保留全部工作区与窗口 */
+    assert(group_count(g2) == 10);
+
+    /* 重新 enable：优先复用原组，工作区与 id 不变 */
+    out3->enabled = true;
+    wl_signal_emit_mutable(&server.output_enabled_changed, wo3);
+    assert(woodland_workspace_group_for_output(&server, wo3) == g2);
+    assert(g2->tree->node.enabled == true);
+    assert(server.workspace_group_serial == 2);
     assert(strcmp(g2ws2->id, "ws-2-2") == 0);
 
     woodland_workspace_finish(&server);

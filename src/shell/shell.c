@@ -317,8 +317,14 @@ void woodland_view_map(struct woodland_view *view)
         woodland_view_mark_placed(view);
         woodland_view_place_initial(view);
     }
-    /* 仅当窗口落在当前活动工作区时才主动聚焦，避免后台工作区预设窗抢切桌面 */
-    if (view->workspace == server->active_workspace) {
+    /*
+     * 仅当窗口落在活动工作区时才主动聚焦，避免后台工作区预设窗抢切桌面。
+     * 多输出下每个绑定输出各有一个活动工作区：光标在副屏打开的窗口，其
+     * workspace 是副屏的活动工作区，但通常不等于全局 active_workspace
+     * （键盘焦点所在输出的活动工作区）。用组内判定才能让它正常拿到焦点；
+     * 聚焦时 woodland_focus_view() 会再把 active_group 切到该输出。
+     */
+    if (woodland_workspace_is_active(view->workspace)) {
         woodland_focus_view(view, true);
     }
     /* 若尚未创建 handles 且属于 toplevel，按需初始化任务栏句柄（针对 Xwayland 视图） */

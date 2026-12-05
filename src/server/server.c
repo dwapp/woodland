@@ -154,6 +154,7 @@ bool woodland_server_init(struct woodland_server *server)
      * （woodland_touch_finish 会遍历 touch_points）。
      */
     wl_list_init(&server->workspaces);
+    wl_list_init(&server->workspace_groups);
     wl_list_init(&server->outputs);
     wl_list_init(&server->touch_devices);
     wl_list_init(&server->touch_points);

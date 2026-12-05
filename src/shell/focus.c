@@ -592,6 +592,22 @@ struct woodland_view *woodland_focus_topmost(struct woodland_server *server)
     return NULL;
 }
 
+struct woodland_view *woodland_focus_topmost_in_group(
+    struct woodland_server *server, struct woodland_workspace_group *group)
+{
+    if (!server || !group) {
+        return NULL;
+    }
+    struct woodland_view *it;
+    wl_list_for_each(it, &server->views, link) {
+        if (it->workspace && it->workspace->group == group &&
+            woodland_view_focusable(it)) {
+            return it;
+        }
+    }
+    return NULL;
+}
+
 struct woodland_view *woodland_focus_pick(struct woodland_server *server,
                                           struct woodland_view *from, bool forward)
 {
@@ -632,7 +648,12 @@ struct woodland_view *woodland_focus_pick(struct woodland_server *server,
     return list[next];
 }
 
-void woodland_focus_fallback(struct woodland_server *server)
+/*
+ * fallback 的共用实现。group 非空时只从该组的工作区里挑回退目标，避免
+ * 跨输出切换后全局 topmost 把焦点带回旧输出（那会把 active_group 又切回去）。
+ */
+static void focus_fallback_impl(struct woodland_server *server,
+                                struct woodland_workspace_group *group)
 {
     if (!server || !server->seat || woodland_session_lock_is_locked(server)) {
         return;
@@ -652,10 +673,22 @@ void woodland_focus_fallback(struct woodland_server *server)
         server->focused_layer = NULL;
     }
 
-    struct woodland_view *best = woodland_focus_topmost(server);
+    struct woodland_view *best = group ? woodland_focus_topmost_in_group(server, group)
+                                       : woodland_focus_topmost(server);
     if (best) {
         woodland_focus_view(best, false);
     } else {
         woodland_focus_none(server);
     }
+}
+
+void woodland_focus_fallback(struct woodland_server *server)
+{
+    focus_fallback_impl(server, NULL);
+}
+
+void woodland_focus_fallback_in_group(struct woodland_server *server,
+                                      struct woodland_workspace_group *group)
+{
+    focus_fallback_impl(server, group);
 }

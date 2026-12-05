@@ -192,6 +192,12 @@ struct woodland_server {
     /* 输出完成接入后的通知（参数是 struct woodland_output*），供 workspace 绑组。 */
     struct wl_signal output_added;
     /*
+     * 输出 enabled 状态翻转后的通知（参数是 struct woodland_output*）。
+     * 被 --off 禁用的输出仍在 server->outputs 里，但不能承载可见的工作区组；
+     * output 层在 commit 里检测到翻转就发这条，workspace 层收到后重算绑定。
+     */
+    struct wl_signal output_enabled_changed;
+    /*
      * 当前工作区切换完成后的通知（参数是被切到的 struct woodland_workspace）。
      *
      * 和 output_removed 同一个理由：workspace 层不该反向依赖协议层，而
@@ -363,6 +369,7 @@ struct woodland_server {
     struct wl_listener ext_workspace_commit;
     struct wl_listener workspace_output_added;
     struct wl_listener workspace_output_removed;
+    struct wl_listener workspace_output_enabled_changed;
     struct wlr_foreign_toplevel_manager_v1 *foreign_toplevel_manager;
 
     /* layer-shell */

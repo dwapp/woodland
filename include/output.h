@@ -33,6 +33,8 @@ struct woodland_output {
     float last_scale;
     int last_eff_width;
     int last_eff_height;
+    /* 上一次 commit 的 enabled 状态，翻转时通知 workspace 重算组绑定。 */
+    bool last_enabled;
     struct wl_listener frame;
     struct wl_listener request_state;
     struct wl_listener commit;

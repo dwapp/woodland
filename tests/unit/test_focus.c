@@ -228,6 +228,30 @@ int main(void) {
     assert(!woodland_view_is_minimized(&v_modal));
     assert(f_srv.focused_view == &v_modal);
 
+    /* ---------- 组内 topmost：跨输出切换时不能挑到别的输出的高 z 视图 ----------
+     * 两个组各有一个活动工作区；把 g2 的视图放在 z 序最上（链表头），
+     * 全局 topmost 会挑它，但组内 topmost(g1) 必须只返回 g1 的视图。 */
+    struct woodland_workspace_group f_group2 = {0};
+    test_workspace_group_init(&f_srv, &f_group2);
+    struct woodland_workspace f_ws3 = {
+        .server = &f_srv, .name = "1",
+        .tree = wlr_scene_tree_create(&f_srv.scene->tree),
+    };
+    test_workspace_attach(&f_group2, &f_ws3);
+
+    struct wlr_surface s_g2 = {0};
+    struct wlr_xwayland_surface xs_g2 = { .surface = &s_g2 };
+    struct woodland_view v_g2 = {
+        .id = 9, .server = &f_srv, .type = WOODLAND_VIEW_XWAYLAND,
+        .xwayland_surface = &xs_g2, .mapped = true, .workspace = &f_ws3,
+        .scene_tree = wlr_scene_tree_create(f_ws3.tree),
+    };
+    wl_list_insert(&f_srv.views, &v_g2.link);   /* 头插：z 序最高 */
+    assert(woodland_focus_topmost(&f_srv) == &v_g2);   /* 全局确实会挑错 */
+    assert(woodland_focus_topmost_in_group(&f_srv, &f_group) == &v_modal);
+    assert(woodland_focus_topmost_in_group(&f_srv, &f_group2) == &v_g2);
+    wl_list_remove(&v_g2.link);
+
     wlr_scene_node_destroy(&f_srv.scene->tree.node);
 #endif
 

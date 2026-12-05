@@ -6,6 +6,7 @@
 
 struct woodland_server;
 struct woodland_view;
+struct woodland_workspace_group;
 struct wlr_surface;
 
 /**
@@ -74,6 +75,17 @@ void woodland_view_raise(struct woodland_view *view);
  */
 void woodland_focus_fallback(struct woodland_server *server);
 
+/**
+ * 限定在指定工作区组内的焦点回退，供跨输出切换使用。
+ *
+ * 全局 fallback 会扫全局视图链表；多输出下每个绑定输出的活动工作区都算
+ * "活动"，如果另一输出的视图 z 序更高，会被挑中并把 active_group 又切回
+ * 旧输出，抵消这次切换。按组过滤可保证回退目标留在请求的输出上。
+ * group 为 NULL 时退回全局 fallback。
+ */
+void woodland_focus_fallback_in_group(struct woodland_server *server,
+                                      struct woodland_workspace_group *group);
+
 /** 清掉 toplevel 焦点（不挑新目标），layer 焦点同时放弃。 */
 void woodland_focus_none(struct woodland_server *server);
 
@@ -84,6 +96,15 @@ void woodland_focus_none(struct woodland_server *server);
  * 单测里没有 surface 就观测不到，选择逻辑单独成一个纯查询。
  */
 struct woodland_view *woodland_focus_topmost(struct woodland_server *server);
+
+/**
+ * 组内 topmost：只从指定组的工作区里挑 z 序最上的可聚焦视图（无则 NULL）。
+ *
+ * 抽成纯查询是为了可测：跨输出切换的 focus fallback 必须用这个而不是全局
+ * topmost，否则会把焦点带回另一个输出活动工作区里的高 z 视图。
+ */
+struct woodland_view *woodland_focus_topmost_in_group(
+    struct woodland_server *server, struct woodland_workspace_group *group);
 
 /**
  * 循环切换的目标：沿 z 序取 from 的下一个（forward）或上一个视图。

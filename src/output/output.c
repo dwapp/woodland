@@ -214,6 +214,16 @@ static void handle_commit(struct wl_listener *listener, void *data)
     }
     int eff_w = 0, eff_h = 0;
     wlr_output_effective_resolution(output->wlr_output, &eff_w, &eff_h);
+    /*
+     * enabled 翻转必须放在缩放闸门之前：--off 一个输出时分辨率可能不变，
+     * 若先被闸门拦掉，workspace 就不知道要解绑这个输出。
+     */
+    bool enabled = output->wlr_output->enabled;
+    bool enabled_changed = enabled != output->last_enabled;
+    if (enabled_changed) {
+        output->last_enabled = enabled;
+        wl_signal_emit_mutable(&output->server->output_enabled_changed, output);
+    }
     if (output->wlr_output->scale == output->last_scale &&
         eff_w == output->last_eff_width && eff_h == output->last_eff_height) {
         return;
@@ -353,6 +363,9 @@ static void handle_new_output(struct wl_listener *listener, void *data)
     output->last_scale = wlr_output->scale;
     wlr_output_effective_resolution(wlr_output, &output->last_eff_width,
                                     &output->last_eff_height);
+    /* 同理，enabled 也记当前值：第一次 commit 不该被当成翻转。后面的
+     * commit 里若 enabled 变了，再发 output_enabled_changed 给 workspace。 */
+    output->last_enabled = wlr_output->enabled;
     wlr_output->data = output;
     uint64_t used_bits = 0;
     struct woodland_output *it;
@@ -498,6 +511,7 @@ bool woodland_output_init(struct woodland_server *server)
     wl_list_init(&server->outputs);
     wl_signal_init(&server->output_removed);
     wl_signal_init(&server->output_added);
+    wl_signal_init(&server->output_enabled_changed);
 
     if (!server->popup_tree && server->scene) {
         server->popup_tree = wlr_scene_tree_create(&server->scene->tree);
