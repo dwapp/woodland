@@ -440,8 +440,8 @@ test_wine_protocols = executable('test_wine_protocols', 'test_wine_protocols.c',
               workspace_lib, ssd_lib, layer_lib, session_lock_lib, capture_lib, dnd_lib] + xwayland_libs)
 test('wine_protocols', test_wine_protocols, suite: ['unit', 'quick'])
 
-test_magnifier = executable('test_magnifier', 'test_magnifier.c',
+test_magnifier = executable('test_magnifier', ['test_magnifier.c', test_harness_src],
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,
-  link_with: [magnifier_lib, util_lib, trace_lib])
+  link_with: [magnifier_lib, output_lib, cursor_lib, session_lock_lib, layer_lib, shell_lib, ssd_lib, effect_lib, workspace_lib, capture_lib, util_lib, trace_lib, dnd_lib])
 test('magnifier', test_magnifier, suite: ['unit', 'quick'])

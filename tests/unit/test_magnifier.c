@@ -14,6 +14,8 @@ static void sleep_ms(long ms)
 #include "magnifier.h"
 #include "woodland.h"
 
+#include "harness.h"
+
 #define MAGNIFIER_EPS 0.0005
 
 static void test_state_machine(void)
@@ -111,11 +113,54 @@ static void test_tween_converges_on_tick(void)
     woodland_magnifier_finish(&server);
 }
 
+/* 真输出路径：放大后 scene_output 位置 = 视野左上角，scale = base × zoom。 */
+static void test_real_output_viewport(void)
+{
+    struct woodland_server server = {0};
+    struct wlr_output *wlr_out = test_server_init(&server, 1280, 720);
+    assert(wlr_out);
+    woodland_magnifier_init(&server);
+    woodland_magnifier_apply_config(&server, 100, false);
+
+    struct woodland_output *out =
+        wl_container_of(server.outputs.next, out, link);
+    float base_scale = wlr_out->scale;
+    struct wlr_box base_box;
+    wlr_output_layout_get_box(server.output_layout, wlr_out, &base_box);
+
+    /* 光标拉到输出中心 */
+    double cx = base_box.x + base_box.width / 2.0;
+    double cy = base_box.y + base_box.height / 2.0;
+    wlr_cursor_warp(server.cursor, NULL, cx, cy);
+
+    woodland_magnifier_zoom(&server, +1); /* animate=false：立即 2.0 */
+    assert(woodland_magnifier_active(&server));
+    assert(fabs(woodland_magnifier_current_zoom(&server) - 2.0) < MAGNIFIER_EPS);
+
+    /* scene_output 位置 = 视野左上角（cursor - view/2），量级在输出中心左上 */
+    assert(out->scene_output->x <= base_box.x + (int)(base_box.width / 2));
+    assert(out->scene_output->y <= base_box.y + (int)(base_box.height / 2));
+    /* 缩放占用后 wlr_output->scale = base × 2 */
+    assert(fabsf(wlr_out->scale - base_scale * 2.0f) < 0.01f);
+
+    /* 缩回 1.0：位置回 base_box、缩放回 base */
+    woodland_magnifier_zoom(&server, -1);
+    assert(!woodland_magnifier_active(&server));
+    assert(fabs(woodland_magnifier_current_zoom(&server) - 1.0) < MAGNIFIER_EPS);
+    assert(out->scene_output->x == base_box.x);
+    assert(out->scene_output->y == base_box.y);
+    assert(fabsf(wlr_out->scale - base_scale) < 0.01f);
+
+    woodland_magnifier_finish(&server);
+    test_server_finish(&server);
+}
+
 int main(void)
 {
     test_state_machine();
     test_tween_no_immediate_jump();
     test_tween_converges_on_tick();
+    test_real_output_viewport();
     printf("test_magnifier: all assertions passed\n");
     return 0;
 }
