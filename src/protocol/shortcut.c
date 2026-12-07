@@ -758,6 +758,15 @@ static bool shortcut_build_request(struct woodland_server *server, uint32_t acti
         req->enable = false;
         req->same_app = true;
         return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_ZOOM_IN:
+        req->action = WOODLAND_ACTION_MAGNIFIER_ZOOM_IN;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_ZOOM_OUT:
+        req->action = WOODLAND_ACTION_MAGNIFIER_ZOOM_OUT;
+        return true;
+    case TREELAND_SHORTCUT_MANAGER_V3_ACTION_ZOOM_RESET:
+        req->action = WOODLAND_ACTION_MAGNIFIER_RESET;
+        return true;
     default: {
         uint32_t edges = shortcut_tile_edges(action);
         if (edges) {

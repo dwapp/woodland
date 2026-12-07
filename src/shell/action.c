@@ -13,6 +13,7 @@
 #include "action.h"
 #include "focus.h"
 #include "layout.h"
+#include "magnifier.h"
 #include "multitask_view.h"
 #include "output.h"
 #include "placement.h"
@@ -294,6 +295,15 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
         woodland_focus_view(target, true);
         return WOODLAND_ACTION_OK;
     }
+    case WOODLAND_ACTION_MAGNIFIER_ZOOM_IN:
+        woodland_magnifier_zoom(server, +1);
+        return WOODLAND_ACTION_OK;
+    case WOODLAND_ACTION_MAGNIFIER_ZOOM_OUT:
+        woodland_magnifier_zoom(server, -1);
+        return WOODLAND_ACTION_OK;
+    case WOODLAND_ACTION_MAGNIFIER_RESET:
+        woodland_magnifier_close(server);
+        return WOODLAND_ACTION_OK;
     default:
         return WOODLAND_ACTION_UNSUPPORTED;
     }
