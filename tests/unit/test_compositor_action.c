@@ -24,7 +24,7 @@ static void test_classify(void)
     /*
      * 值来自 protocols/treeland/treeland-compositor-action-unstable-v1.xml：
      * 1..12 指定工作区、13/14 前后切换、15 显示桌面、16..18 多任务视图、
-     * 19..30 是暂置空的 shell 动作。
+     * 19..21 缩放（magnifier）、22..30 是暂置空的 shell 动作。
      * 全值域扫一遍，比只测几个边界值更容易发现上游改枚举后的漂移。
      */
     for (uint32_t value = 1; value <= 30; value++) {
@@ -39,6 +39,8 @@ static void test_classify(void)
             expected = WOODLAND_PROTO_ACTION_SHOW_DESKTOP;
         } else if (value >= 16 && value <= 18) {
             expected = WOODLAND_PROTO_ACTION_MULTITASK;
+        } else if (value >= 19 && value <= 21) {
+            expected = WOODLAND_PROTO_ACTION_ZOOM;
         } else {
             expected = WOODLAND_PROTO_ACTION_UNSUPPORTED;
         }
