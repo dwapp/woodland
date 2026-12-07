@@ -52,6 +52,62 @@ static double clampd(double v, double lo, double hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+static int64_t now_mono_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
+
+static double ease_out_cubic(double t)
+{
+    t = clampd(t, 0.0, 1.0);
+    return 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+}
+
+/*
+ * 推进一次 tween；动画中返回 true。只改 zoom/animating/enabled 状态，
+ * 不做任何场景或输出操作——那些由任务 4 的 magnifier_apply 负责。
+ */
+static bool magnifier_advance(struct woodland_magnifier *m)
+{
+    if (!m->animating) {
+        return false;
+    }
+    double elapsed = (now_mono_ms() - m->started_ms) / MAGNIFIER_ANIM_MS;
+    double t = clampd(elapsed, 0.0, 1.0);
+    double p = ease_out_cubic(t);
+    m->zoom = m->from + (m->target - m->from) * p;
+    if (elapsed >= 1.0) {
+        m->zoom = m->target;
+        m->animating = false;
+        if (m->zoom <= 1.0 + MAGNIFIER_EPS) {
+            m->zoom = 1.0;
+            m->enabled = false;
+            m->zoom_output = NULL;
+        }
+    }
+    return true;
+}
+
+/* 起/收尾一次目标变更：animate 时起 tween，否则立即落点。 */
+static void magnifier_start_transition(struct woodland_magnifier *m)
+{
+    m->from = m->zoom;
+    if (m->animate) {
+        m->started_ms = now_mono_ms();
+        m->animating = true;
+    } else {
+        m->zoom = m->target;
+        m->animating = false;
+        if (m->zoom <= 1.0 + MAGNIFIER_EPS) {
+            m->zoom = 1.0;
+            m->enabled = false;
+            m->zoom_output = NULL;
+        }
+    }
+}
+
 void woodland_magnifier_init(struct woodland_server *server)
 {
     memset(&g_magnifier, 0, sizeof(g_magnifier));
@@ -114,14 +170,10 @@ void woodland_magnifier_zoom(struct woodland_server *server, int direction)
         return;
     }
 
-    m->target = next;
-    m->from = m->zoom;
     /* TODO(任务 4)：开启路径在此锚定视野并切换 zoom_output。 */
-    m->enabled = m->target > 1.0 + MAGNIFIER_EPS;
-
-    /* TODO(任务 3)：animate 为 true 时起 tween；本任务先立即跳变。 */
-    m->zoom = m->target;
-    m->animating = false;
+    m->enabled = next > 1.0 + MAGNIFIER_EPS;
+    m->target = next;
+    magnifier_start_transition(m);
 }
 
 void woodland_magnifier_close(struct woodland_server *server)
@@ -130,12 +182,11 @@ void woodland_magnifier_close(struct woodland_server *server)
     if (!m) {
         return;
     }
+    if (m->target <= 1.0 + MAGNIFIER_EPS && !m->animating && !m->enabled) {
+        return;
+    }
     m->target = 1.0;
-    m->from = m->zoom;
-    m->zoom = 1.0;
-    m->animating = false;
-    m->enabled = false;
-    m->zoom_output = NULL;
+    magnifier_start_transition(m);
 }
 
 bool woodland_magnifier_active(const struct woodland_server *server)
@@ -166,4 +217,17 @@ bool woodland_magnifier_animate(const struct woodland_server *server)
 {
     struct woodland_magnifier *m = magnifier(server);
     return m ? m->animate : true;
+}
+
+bool woodland_magnifier_tick(struct woodland_server *server)
+{
+    struct woodland_magnifier *m = magnifier(server);
+    if (!m) {
+        return false;
+    }
+    if (!m->animating) {
+        return false;
+    }
+    magnifier_advance(m);
+    return m->animating;
 }
