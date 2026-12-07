@@ -136,6 +136,10 @@ void woodland_config_default_init(struct woodland_config *config)
     config->xwayland.native_resolution = true;
     config->xwayland.xsettings = true;
 
+    /* [a11y] */
+    config->a11y.magnifier_step = WOODLAND_MAGNIFIER_STEP_DEFAULT;
+    config->a11y.magnifier_animate = true;
+
     /* [[output]] */
     wl_list_init(&config->output_rules);
 }
@@ -481,8 +485,19 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
         }
     }
 
+    /* 8. [a11y] */
+    const struct toml_table *a11y = toml_find_table(doc, "a11y");
+    if (a11y) {
+        int64_t step = toml_get_int(a11y, "magnifier_step", cfg->a11y.magnifier_step);
+        if (step >= WOODLAND_MAGNIFIER_STEP_MIN && step <= WOODLAND_MAGNIFIER_STEP_MAX) {
+            cfg->a11y.magnifier_step = (int32_t)step;
+        }
+        cfg->a11y.magnifier_animate =
+            toml_get_bool(a11y, "magnifier_animate", cfg->a11y.magnifier_animate);
+    }
 
-    /* 8. [[output]] 数组表 */
+
+    /* 9. [[output]] 数组表 */
     for (const struct toml_table *t = toml_find_table(doc, "output"); t;
          t = toml_next_table(t, "output")) {
         parse_output_table(t, cfg);
@@ -746,6 +761,14 @@ void woodland_config_dump_json(const struct woodland_config *config, struct wood
     woodland_json_obj_bool(&xo, "native_resolution", config->xwayland.native_resolution);
     woodland_json_obj_bool(&xo, "xsettings", config->xwayland.xsettings);
     woodland_json_obj_close(&xo);
+
+    /* a11y */
+    woodland_json_obj_key(&root, "a11y");
+    struct woodland_json_obj ao;
+    woodland_json_obj_open(&ao, out);
+    woodland_json_obj_int(&ao, "magnifier_step", config->a11y.magnifier_step);
+    woodland_json_obj_bool(&ao, "magnifier_animate", config->a11y.magnifier_animate);
+    woodland_json_obj_close(&ao);
 
 
     /* outputs */

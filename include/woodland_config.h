@@ -9,6 +9,7 @@
 #include <wayland-server-protocol.h>
 #include <wlr/util/box.h>
 
+#include "magnifier.h"
 #include "placement.h"
 
 struct woodland_server;
@@ -194,6 +195,18 @@ struct woodland_config_xwayland {
     bool xsettings;
 };
 
+/*
+ * [a11y]：无障碍缩放（放大镜）。
+ *
+ * magnifier_step 是每次 Win+Plus/Minus 的缩放步进，单位 %；取值
+ * 25..400，默认 100（即一倍）。magnifier_animate 控制缩放是否带平滑
+ * tween（独立于 [effects].enabled，关特效不影响放大镜）。
+ */
+struct woodland_config_a11y {
+    int32_t magnifier_step;      /* [a11y] magnifier_step，25..400，默认 100（%） */
+    bool magnifier_animate;      /* [a11y] magnifier_animate，默认 true */
+};
+
 struct woodland_config {
     char *loaded_path; /* 实际生效的文件路径，无文件或内置默认时为 NULL */
     struct woodland_config_general general;
@@ -205,6 +218,7 @@ struct woodland_config {
     struct woodland_config_appearance appearance;
     struct wl_list output_rules; /* struct woodland_config_output_rule.link */
     struct woodland_config_xwayland xwayland;
+    struct woodland_config_a11y a11y;
 };
 
 /**

@@ -14,6 +14,7 @@
 #include "effect.h"
 #include "cursor.h"
 #include "layer.h"
+#include "magnifier.h"
 #include "output.h"
 #include "output_config.h"
 #include "placement.h"
@@ -325,6 +326,8 @@ static void handle_destroy(struct wl_listener *listener, void *data)
     wl_signal_emit_mutable(&server->output_removed, output->wlr_output);
     woodland_trace_add("output_remove", 0, "%s heads=%d", output->wlr_output->name,
                        wl_list_length(&server->outputs));
+
+    woodland_magnifier_output_destroyed(server, output);
 
     free(output);
     (void)data;

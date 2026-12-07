@@ -6,6 +6,7 @@
 #include <unistd.h>
 
 #include "layout.h"
+#include "magnifier.h"
 #include "placement.h"
 #include "util/json.h"
 #include "woodland.h"
@@ -64,6 +65,8 @@ static void test_default_config(void)
     assert(cfg->xwayland.scale_filter == WOODLAND_SCALE_FILTER_SMART);
     assert(cfg->xwayland.native_resolution);
     assert(cfg->xwayland.xsettings);
+    assert(cfg->a11y.magnifier_step == WOODLAND_MAGNIFIER_STEP_DEFAULT);
+    assert(cfg->a11y.magnifier_animate);
 
     woodland_config_destroy(cfg);
 }
@@ -132,7 +135,11 @@ static void test_parse_valid_toml(void)
                        "enabled = false\n"
                        "\n"
                        "[xwayland]\n"
-                       "scale_filter = \"nearest\"\n";
+                       "scale_filter = \"nearest\"\n"
+                       "\n"
+                       "[a11y]\n"
+                       "magnifier_step = 150\n"
+                       "magnifier_animate = false\n";
 
     struct woodland_config *cfg = woodland_config_parse_string(toml, strlen(toml), "test_valid");
     assert(cfg != NULL);
@@ -186,6 +193,8 @@ static void test_parse_valid_toml(void)
     assert(cfg->effects.shadow_offset_y == 6);
 
     assert(cfg->xwayland.scale_filter == WOODLAND_SCALE_FILTER_NEAREST);
+    assert(cfg->a11y.magnifier_step == 150);
+    assert(!cfg->a11y.magnifier_animate);
     /* 验证输出规则 */
     assert(wl_list_length(&cfg->output_rules) == 2);
     struct woodland_config_output_rule *r1 = wl_container_of(cfg->output_rules.next, r1, link);
