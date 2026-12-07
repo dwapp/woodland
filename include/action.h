@@ -97,6 +97,11 @@ enum woodland_action {
      * 同 app 只剩自己一个时也算没有候选（不弹“只有一行”的面板）。
      */
     WOODLAND_ACTION_WINDOW_SWITCHER,
+
+    /* 无障碍放大镜（magnifier）：zoom in/out 与 reset（关闭） */
+    WOODLAND_ACTION_MAGNIFIER_ZOOM_IN,
+    WOODLAND_ACTION_MAGNIFIER_ZOOM_OUT,
+    WOODLAND_ACTION_MAGNIFIER_RESET,
 };
 
 struct woodland_action_request {

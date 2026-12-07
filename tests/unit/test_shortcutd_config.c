@@ -349,6 +349,14 @@ static void test_defaults_use_path(void)
     assert(same_prev && same_prev->command == NULL &&
            same_prev->action == WSD_ACTION_TASKSWITCH_SAMEAPP_PREV);
 
+    /* 无障碍放大镜：Meta+Plus/Minus/Esc 交给合成器动作 */
+    const struct wsd_binding *zoom_in = find_key(&cfg, "Meta+Plus");
+    assert(zoom_in && zoom_in->command == NULL && zoom_in->action == WSD_ACTION_ZOOM_IN);
+    const struct wsd_binding *zoom_out = find_key(&cfg, "Meta+Minus");
+    assert(zoom_out && zoom_out->command == NULL && zoom_out->action == WSD_ACTION_ZOOM_OUT);
+    const struct wsd_binding *zoom_reset = find_key(&cfg, "Meta+Esc");
+    assert(zoom_reset && zoom_reset->command == NULL && zoom_reset->action == WSD_ACTION_ZOOM_RESET);
+
     wsd_config_clear(&cfg);
     assert(setenv("PATH", old_path, 1) == 0);
     unlink(foot);

@@ -490,6 +490,10 @@ static const struct wsd_default wsd_defaults[] = {
     {"Meta+7", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_7, NULL},
     {"Meta+8", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_8, NULL},
     {"Meta+9", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_9, NULL},
+    /* 无障碍放大镜（Win+Plus/Minus/Esc 与 seat 内置同效；交给合成器动作） */
+    {"Meta+Plus", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_IN, NULL},
+    {"Meta+Minus", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_OUT, NULL},
+    {"Meta+Esc", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_RESET, NULL},
     /* 启动器 / 常用工具：非 DDE 环境的基本可用性靠这些补齐 */
     {"Meta+Return", WSD_FLAG_PRESS, WSD_ACTION_NOTIFY, default_terminal_cmds},
     {"Ctrl+Alt+T", WSD_FLAG_PRESS, WSD_ACTION_NOTIFY, default_terminal_cmds},
