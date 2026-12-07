@@ -3,4 +3,4 @@
 seat_lib = static_library('woodland-seat', ['seat.c', 'input_config.c'],
   include_directories: woodland_inc,
   dependencies: [scene_deps, wayland_server, xkbcommon, libinput_dep],
-  link_with: [trace_lib, dnd_lib])
+  link_with: [trace_lib, dnd_lib, magnifier_lib])
