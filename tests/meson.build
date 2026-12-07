@@ -590,6 +590,16 @@ if get_option('test').enabled()
            is_parallel: false,
            timeout: 90)
 
+      # 无障碍放大镜：写命令 + seat 键位路径
+      test('smoke-magnifier',
+           find_program('sh'),
+           args: [meson.current_source_dir() / 'smoke' / 'run_magnifier_smoke.sh',
+                  woodland_bin.full_path(),
+                  wctl_bin.full_path()],
+           suite: ['smoke'],
+           is_parallel: false,
+           timeout: 60)
+
       # 无头屏幕结构化断言：wctl pixel / screenshot --region / wait
       test('smoke-assert',
            find_program('sh'),

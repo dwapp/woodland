@@ -560,6 +560,10 @@ static bool ctl_key(struct woodland_server *server, const char *args,
 bool woodland_ipc_ctl_dispatch(struct woodland_server *server, const char *cmd, const char *args,
                                struct woodland_json *out, bool *ok)
 {
+    /* “magnifier” 无参数是只读查询（ipc_commands 表处理），带参数才是写命令 */
+    if (strcmp(cmd, "magnifier") == 0 && (!args || *args == '\0')) {
+        return false;
+    }
     bool known = false;
     for (size_t i = 0; i < CTL_CMD_COUNT; i++) {
         if (strcmp(cmd, ctl_docs[i].name) == 0) {
