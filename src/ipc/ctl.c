@@ -30,6 +30,7 @@
 #include "focus.h"
 #include "ipc.h"
 #include "layout.h"
+#include "magnifier.h"
 #include "seat.h"
 #include "session_lock.h"
 #include "show_desktop.h"
@@ -64,6 +65,9 @@ static const struct ctl_cmd_doc ctl_docs[] = {
      "set a workspace's layout (per-workspace; defaults to the active one)"},
     {"show_desktop", "show_desktop [on|off|toggle]",
      "hide every normal window of the current workspace, restore the ones it hid, or toggle"},
+    {"magnifier", "magnifier <in|out|reset|off>",
+     "zoom in / out / reset the accessibility magnifier (same as Win+Plus/Minus/Esc)"},
+    {"zoom", "zoom <in|out|reset|off>", "alias for magnifier"},
     {"pointer_move", "pointer_move <x> <y>",
      "warp the cursor to layout coords and run the normal motion path"},
     {"pointer_button", "pointer_button <left|right|middle> <press|release|click>",
@@ -390,6 +394,32 @@ static bool ctl_show_desktop(struct woodland_server *server, const char *args,
     return true;
 }
 
+static bool ctl_magnifier(struct woodland_server *server, const char *args,
+                          struct woodland_json *out, const char *cmd)
+{
+    char mode[16] = "";
+    char extra[8];
+    const char *rest = next_token(args, mode, sizeof(mode));
+    if (!*mode || (rest && next_token(rest, extra, sizeof(extra)))) {
+        respond(out, cmd, false, "usage: magnifier <in|out|reset|off>");
+        return false;
+    }
+
+    if (strcmp(mode, "in") == 0) {
+        woodland_magnifier_zoom(server, +1);
+    } else if (strcmp(mode, "out") == 0) {
+        woodland_magnifier_zoom(server, -1);
+    } else if (strcmp(mode, "reset") == 0 || strcmp(mode, "off") == 0) {
+        woodland_magnifier_close(server);
+    } else {
+        respond(out, cmd, false, "mode must be in|out|reset|off");
+        return false;
+    }
+    woodland_trace_add("magnifier", 0, "debug-ctl %s %s", cmd, mode);
+    respond(out, cmd, true, NULL);
+    return true;
+}
+
 static bool ctl_pointer_move(struct woodland_server *server, const char *args,
                              struct woodland_json *out)
 {
@@ -552,6 +582,8 @@ bool woodland_ipc_ctl_dispatch(struct woodland_server *server, const char *cmd, 
         *ok = ctl_layout(server, args, out);
     } else if (strcmp(cmd, "show_desktop") == 0) {
         *ok = ctl_show_desktop(server, args, out);
+    } else if (strcmp(cmd, "magnifier") == 0 || strcmp(cmd, "zoom") == 0) {
+        *ok = ctl_magnifier(server, args, out, cmd);
     } else if (strcmp(cmd, "pointer_move") == 0) {
         *ok = ctl_pointer_move(server, args, out);
     } else if (strcmp(cmd, "pointer_button") == 0) {

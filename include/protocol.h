@@ -171,7 +171,8 @@ enum woodland_protocol_action_class {
     WOODLAND_PROTO_ACTION_WORKSPACE_NEXT,
     WOODLAND_PROTO_ACTION_MULTITASK,    /* open/close/toggle_multitask_view (16..18) */
     WOODLAND_PROTO_ACTION_SHOW_DESKTOP, /* show_desktop (15) */
-    WOODLAND_PROTO_ACTION_UNSUPPORTED,  /* 19..30：woodland 暂无对应状态机 */
+    WOODLAND_PROTO_ACTION_ZOOM,         /* zoom_in/out/reset (19..21) */
+    WOODLAND_PROTO_ACTION_UNSUPPORTED,  /* 22..30：woodland 暂无对应状态机 */
 };
 
 enum woodland_protocol_action_class

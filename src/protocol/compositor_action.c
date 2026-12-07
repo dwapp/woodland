@@ -49,8 +49,9 @@
 /* 值域用生成头里的常量钉住：上游不升版本号改枚举时，这里会跟着编译失败 */
 #define ACTION_MIN TREELAND_COMPOSITOR_ACTION_V1_ACTION_WORKSPACE_1
 #define ACTION_WORKSPACE_MAX TREELAND_COMPOSITOR_ACTION_V1_ACTION_WORKSPACE_12
-/* 19 起才是纯置空段：15 显示桌面、16..18 多任务都已真接状态机 */
-#define ACTION_UNSUPPORTED_MIN TREELAND_COMPOSITOR_ACTION_V1_ACTION_ZOOM_IN
+/* 19..21 缩放真接入状态机；22 起才是纯置空段：15 显示桌面、16..18 多任务都已真接状态机 */
+#define ACTION_ZOOM_MAX TREELAND_COMPOSITOR_ACTION_V1_ACTION_ZOOM_RESET
+#define ACTION_UNSUPPORTED_MIN_AFTER_ZOOM TREELAND_COMPOSITOR_ACTION_V1_ACTION_TOGGLE_FPS_DISPLAY
 #define ACTION_MAX TREELAND_COMPOSITOR_ACTION_V1_ACTION_SHUTDOWN_MENU_LOG_OUT
 
 enum action_outcome {
@@ -60,6 +61,7 @@ enum action_outcome {
     OUTCOME_MULTITASK,
     OUTCOME_SHOW_DESKTOP,
     OUTCOME_NO_VIEW,
+    OUTCOME_ZOOM,
     OUTCOME_UNSUPPORTED,
     OUTCOME_INVALID,
 };
@@ -72,6 +74,7 @@ static const char *const outcome_names[] = {
     [OUTCOME_MULTITASK] = "multitask",
     [OUTCOME_SHOW_DESKTOP] = "show_desktop",
     [OUTCOME_NO_VIEW] = "no_view",
+    [OUTCOME_ZOOM] = "zoom",
     [OUTCOME_UNSUPPORTED] = "unsupported",
     [OUTCOME_INVALID] = "invalid",
 };
@@ -82,9 +85,6 @@ static const char *const unsupported_names[] = {
     [TREELAND_COMPOSITOR_ACTION_V1_ACTION_OPEN_MULTITASK_VIEW] = "open_multitask_view",
     [TREELAND_COMPOSITOR_ACTION_V1_ACTION_CLOSE_MULTITASK_VIEW] = "close_multitask_view",
     [TREELAND_COMPOSITOR_ACTION_V1_ACTION_TOGGLE_MULTITASK_VIEW] = "toggle_multitask_view",
-    [TREELAND_COMPOSITOR_ACTION_V1_ACTION_ZOOM_IN] = "zoom_in",
-    [TREELAND_COMPOSITOR_ACTION_V1_ACTION_ZOOM_OUT] = "zoom_out",
-    [TREELAND_COMPOSITOR_ACTION_V1_ACTION_ZOOM_RESET] = "zoom_reset",
     [TREELAND_COMPOSITOR_ACTION_V1_ACTION_TOGGLE_FPS_DISPLAY] = "toggle_fps_display",
     [TREELAND_COMPOSITOR_ACTION_V1_ACTION_LOCKSCREEN] = "lockscreen",
     [TREELAND_COMPOSITOR_ACTION_V1_ACTION_SHUTDOWN_MENU] = "shutdown_menu",
@@ -135,7 +135,11 @@ woodland_protocol_action_classify(uint32_t action)
     if (action == TREELAND_COMPOSITOR_ACTION_V1_ACTION_SHOW_DESKTOP) {
         return WOODLAND_PROTO_ACTION_SHOW_DESKTOP;
     }
-    if (action >= ACTION_UNSUPPORTED_MIN && action <= ACTION_MAX) {
+    if (action >= TREELAND_COMPOSITOR_ACTION_V1_ACTION_ZOOM_IN &&
+        action <= ACTION_ZOOM_MAX) {
+        return WOODLAND_PROTO_ACTION_ZOOM;
+    }
+    if (action >= ACTION_UNSUPPORTED_MIN_AFTER_ZOOM && action <= ACTION_MAX) {
         return WOODLAND_PROTO_ACTION_UNSUPPORTED;
     }
     return WOODLAND_PROTO_ACTION_INVALID;
@@ -305,6 +309,21 @@ static void action_handle_trigger(struct wl_client *client, struct wl_resource *
         snprintf(detail, sizeof(detail), "not implemented: %s", name ? name : "unknown");
         break;
     }
+    case WOODLAND_PROTO_ACTION_ZOOM: {
+        if (action == TREELAND_COMPOSITOR_ACTION_V1_ACTION_ZOOM_IN) {
+            req.action = WOODLAND_ACTION_MAGNIFIER_ZOOM_IN;
+            snprintf(detail, sizeof(detail), "zoom_in");
+        } else if (action == TREELAND_COMPOSITOR_ACTION_V1_ACTION_ZOOM_OUT) {
+            req.action = WOODLAND_ACTION_MAGNIFIER_ZOOM_OUT;
+            snprintf(detail, sizeof(detail), "zoom_out");
+        } else {
+            req.action = WOODLAND_ACTION_MAGNIFIER_RESET;
+            snprintf(detail, sizeof(detail), "zoom_reset");
+        }
+        (void)woodland_action_run(server, &req);
+        outcome = OUTCOME_ZOOM;
+        break;
+    }
     case WOODLAND_PROTO_ACTION_INVALID:
     default:
         outcome = OUTCOME_INVALID;
@@ -384,7 +403,7 @@ bool woodland_proto_compositor_action_init(struct woodland_proto *proto)
         return false;
     }
     wlr_log(WLR_INFO,
-            "treeland-compositor-action-v1: workspace/show_desktop/multitask actions wired, 19-30 ignored");
+            "treeland-compositor-action-v1: workspace/show_desktop/multitask/zoom actions wired, 22-30 ignored");
     return true;
 }
 
