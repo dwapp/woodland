@@ -28,6 +28,7 @@
 #include "ipc.h"
 #include "ipc_internal.h"
 #include "layout.h"
+#include "magnifier.h"
 #include "output.h"
 #include "placement.h"
 #include "protocol.h"
@@ -80,6 +81,14 @@ struct ipc_command {
 
 static const struct ipc_field_doc ping_fields[] = {
     {"pid", "int", "compositor process id"},
+};
+
+static const struct ipc_field_doc magnifier_fields[] = {
+    {"active", "bool", "magnifier engaged (zoom > 1.0 or animating toward it)"},
+    {"zoom", "double", "current zoom factor (1.0..16.0)"},
+    {"target", "double", "zoom the tween is heading to"},
+    {"step", "int", "[a11y] magnifier_step in percent"},
+    {"animate", "bool", "[a11y] magnifier_animate"},
 };
 
 static const struct ipc_field_doc get_tree_fields[] = {
@@ -276,6 +285,8 @@ static bool ipc_cmd_help(struct woodland_server *server, const char *args,
                          struct woodland_json *out);
 static bool ipc_cmd_ping(struct woodland_server *server, const char *args,
                          struct woodland_json *out);
+static bool ipc_cmd_magnifier(struct woodland_server *server, const char *args,
+                              struct woodland_json *out);
 static bool ipc_cmd_get_tree(struct woodland_server *server, const char *args,
                              struct woodland_json *out);
 static bool ipc_cmd_get_focus(struct woodland_server *server, const char *args,
@@ -300,6 +311,7 @@ static bool ipc_cmd_wait(struct woodland_server *server, const char *args,
                          struct woodland_json *out);
 
 static const char *const ping_names[] = {"ping", NULL};
+static const char *const magnifier_names[] = {"magnifier", "get_magnifier", NULL};
 static const char *const get_tree_names[] = {"get_tree", NULL};
 static const char *const get_focus_names[] = {"get_focus", NULL};
 static const char *const get_trace_names[] = {"get_trace", NULL};
@@ -316,6 +328,8 @@ static const char *const help_names[] = {"help", NULL};
 
 static const struct ipc_command ipc_commands[] = {
     {ping_names, "liveness probe", ping_fields, IPC_FIELDS_LEN(ping_fields), ipc_cmd_ping},
+    {magnifier_names, "accessibility magnifier state", magnifier_fields,
+     IPC_FIELDS_LEN(magnifier_fields), ipc_cmd_magnifier},
     {get_tree_names, "full compositor state", get_tree_fields,
      IPC_FIELDS_LEN(get_tree_fields), ipc_cmd_get_tree},
     {get_focus_names, "who has focus and why (recorded vs keyboard)", get_focus_fields_doc,
@@ -1192,6 +1206,25 @@ static bool ipc_cmd_ping(struct woodland_server *server, const char *args,
     woodland_json_obj_bool(&obj, "ok", true);
     woodland_json_obj_str(&obj, "cmd", "ping");
     woodland_json_obj_int(&obj, "pid", (long long)getpid());
+    woodland_json_obj_close(&obj);
+    return true;
+}
+
+static bool ipc_cmd_magnifier(struct woodland_server *server, const char *args,
+                              struct woodland_json *out)
+{
+    (void)args;
+    struct woodland_json_obj obj;
+    woodland_json_obj_open(&obj, out);
+    woodland_json_obj_bool(&obj, "ok", true);
+    woodland_json_obj_str(&obj, "cmd", "magnifier");
+    woodland_json_obj_bool(&obj, "active", woodland_magnifier_active(server));
+    woodland_json_obj_key(&obj, "zoom");
+    woodland_json_fmt(out, "%.3f", woodland_magnifier_current_zoom(server));
+    woodland_json_obj_key(&obj, "target");
+    woodland_json_fmt(out, "%.3f", woodland_magnifier_target_zoom(server));
+    woodland_json_obj_int(&obj, "step", woodland_magnifier_step(server));
+    woodland_json_obj_bool(&obj, "animate", woodland_magnifier_animate(server));
     woodland_json_obj_close(&obj);
     return true;
 }
