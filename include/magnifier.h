@@ -37,4 +37,7 @@ double woodland_magnifier_target_zoom(const struct woodland_server *server);
 int woodland_magnifier_step(const struct woodland_server *server);
 bool woodland_magnifier_animate(const struct woodland_server *server);
 
+/* output frame handler 每帧调用：推进 tween，动画中返回 true */
+bool woodland_magnifier_tick(struct woodland_server *server);
+
 #endif /* WOODLAND_MAGNIFIER_H */
