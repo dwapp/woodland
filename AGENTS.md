@@ -95,6 +95,7 @@ wctl wait <cond> [key=val...]  # 等待事件/状态/像素就绪（替代脚本
 | `src/xwayland/` | X11 兼容：Xwayland 实例生命周期、unmanaged 悬浮窗、托盘摆位钩子 | [src/xwayland/AGENTS.md](src/xwayland/AGENTS.md) |
 | `src/dnd/` | 拖拽交互：`wl_data_device` 拖拽状态机与拖拽图标场景节点跟随 | [src/dnd/AGENTS.md](src/dnd/AGENTS.md) |
 | `src/shortcutd/` | 快捷键客户端：独立的 `woodland-shortcutd` 守护进程与按键拉起 | [src/shortcutd/AGENTS.md](src/shortcutd/AGENTS.md) |
+| `src/magnifier/` | 无障碍放大镜：整屏缩放、frame 驱动 tween、光标跟随、多输出回退 | [src/magnifier/AGENTS.md](src/magnifier/AGENTS.md) |
 
 ---
 
