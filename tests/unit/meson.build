@@ -173,7 +173,7 @@ test('security_context', test_security_context, suite: ['unit', 'quick'])
 test_config = executable('test_config', 'test_config.c',
   dependencies: [scene_deps, wayland_server, xkbcommon],
   include_directories: woodland_inc,
-  link_with: [config_lib, util_lib, trace_lib, output_lib, cursor_lib, shell_lib, seat_lib, session_lock_lib, ime_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, capture_lib, ipc_lib, protocol_lib])
+  link_with: [config_lib, util_lib, trace_lib, output_lib, cursor_lib, shell_lib, seat_lib, session_lock_lib, ime_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, capture_lib, ipc_lib, protocol_lib, magnifier_lib])
 test('config', test_config, suite: ['unit', 'quick'])
 
 # treeland-compositor-action 的动作表 / 工作区映射：纯逻辑，不建 display。

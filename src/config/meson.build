@@ -5,4 +5,5 @@ config_lib = static_library('woodland-config', [
     'appearance_persist.c',
   ],
   include_directories: woodland_inc,
-  dependencies: [scene_deps, wayland_server, xkbcommon])
+  dependencies: [scene_deps, wayland_server, xkbcommon],
+  link_with: [magnifier_lib])

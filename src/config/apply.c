@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include "cursor.h"
 #include "effect.h"
+#include "magnifier.h"
 #include "protocol.h"
 #include "seat.h"
 #include "ssd.h"
@@ -184,6 +185,10 @@ void woodland_config_apply(struct woodland_server *server, struct woodland_confi
                        (new_config->xwayland.scale_filter != old_config->xwayland.scale_filter) ||
                        (new_config->xwayland.native_resolution != old_config->xwayland.native_resolution) ||
                        (new_config->xwayland.xsettings != old_config->xwayland.xsettings);
+    /* 6b. a11y（放大镜）：只改 step/animate，不打断进行中的动画 */
+    bool a11y_changed = !old_config ||
+                        (new_config->a11y.magnifier_step != old_config->a11y.magnifier_step) ||
+                        (new_config->a11y.magnifier_animate != old_config->a11y.magnifier_animate);
     /* 7. 记入决策轨迹 */
     woodland_trace_add("cfg_apply", 0,
                        "path=%s placement=%s kb_changed=%d ssd_changed=%d fx_changed=%d",
@@ -226,6 +231,11 @@ void woodland_config_apply(struct woodland_server *server, struct woodland_confi
                 server->hooks.xwayland->update_scale_filter(view);
             }
         }
+    }
+
+    if (a11y_changed) {
+        woodland_magnifier_apply_config(server, new_config->a11y.magnifier_step,
+                                        new_config->a11y.magnifier_animate);
     }
 
     /*

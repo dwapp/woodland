@@ -37,6 +37,7 @@
 #include "ime.h"
 #include "ipc.h"
 #include "layer.h"
+#include "magnifier.h"
 #include "output.h"
 #include "protocol.h"
 #include "seat.h"
@@ -305,6 +306,7 @@ bool woodland_server_init(struct woodland_server *server)
         wlr_log(WLR_ERROR, "failed to init output");
         return false;
     }
+    woodland_magnifier_init(server);
 
 #if WOODLAND_HAVE_EFFECTS
     /* 模糊参数由 [effects] 配置驱动，按需创建预模糊缓存（需在 output_init 之后） */
@@ -819,6 +821,7 @@ void woodland_server_finish(struct woodland_server *server)
     woodland_session_lock_finish(server);
     woodland_seat_finish(server);
     woodland_cursor_finish(server);
+    woodland_magnifier_finish(server);
     woodland_output_finish(server);
     if (server->scene) {
         wlr_scene_node_destroy(&server->scene->tree.node);
