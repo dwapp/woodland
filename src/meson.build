@@ -4,6 +4,7 @@ subdir('ui')
 # trace 只依赖 util，要排在所有会写轨迹的模块之前
 subdir('trace')
 subdir('output')
+subdir('magnifier')
 subdir('cursor')
 # dnd 排在 seat / shell 之前：那两个都要反着调它（seat 起监听器，
 # shell 的光标层拿 active 做守卫），而它只依赖 scene 与 trace。
