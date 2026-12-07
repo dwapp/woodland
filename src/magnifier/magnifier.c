@@ -330,6 +330,8 @@ void woodland_magnifier_zoom(struct woodland_server *server, int direction)
         m->enabled = true;
     }
     m->target = next;
+    woodland_trace_add("magnifier", 0, "zoom dir=%d zoom=%.2f target=%.2f",
+                       direction, m->zoom, m->target);
     magnifier_start_transition(m);
 }
 
@@ -343,6 +345,8 @@ void woodland_magnifier_close(struct woodland_server *server)
         return;
     }
     m->target = 1.0;
+    woodland_trace_add("magnifier", 0, "close zoom=%.2f target=1.0",
+                       m->zoom);
     magnifier_start_transition(m);
     if (!m->animating) {
         m->zoom = 1.0;
