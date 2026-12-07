@@ -47,6 +47,14 @@ wait_magnifier() {
 
 # ---------- 1. 只读查询与写命令驱动 ----------
 echo "== magnifier write command path =="
+# 冒烟关心的是状态机/键位路径收敛，动画进度归单元测试（test_magnifier）管；
+# 这里关掉 tween，让 zoom in/out 立即落点，避免靠 GPU 调度 frame 推进动画
+# 带来的偶发超时。
+mkdir -p "$XDG_CONFIG_HOME/woodland"
+cat >"$(smoke_config_path)" <<EOF
+[a11y]
+magnifier_animate = false
+EOF
 smoke_start_compositor --debug-ctl --trace
 
 w magnifier | jq -e '.ok == true and .active == false and .zoom == 1.0' >/dev/null \
