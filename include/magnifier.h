@@ -39,5 +39,7 @@ bool woodland_magnifier_animate(const struct woodland_server *server);
 
 /* output frame handler 每帧调用：推进 tween，动画中返回 true */
 bool woodland_magnifier_tick(struct woodland_server *server);
+/* 视野/光标已变后请求当前输出再出一帧 */
+void woodland_magnifier_schedule(struct woodland_server *server);
 
 #endif /* WOODLAND_MAGNIFIER_H */

@@ -186,6 +186,7 @@ static void handle_frame(struct wl_listener *listener, void *data)
     if (session && !session->active) {
         return;
     }
+    woodland_magnifier_tick(output->server);
     if (!woodland_output_commit(output)) {
         return;
     }
