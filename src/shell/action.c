@@ -71,7 +71,10 @@ static enum woodland_action_result action_move_to_output(struct woodland_view *v
     woodland_output_workarea(target, &workarea);
     if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
         shell_view_move_restore_position(view, workarea.x + 50, workarea.y + 50);
-        woodland_view_set_mode(view, woodland_view_mode(view), target->wlr_output);
+        if (!woodland_view_transition_ok(
+                woodland_view_set_mode(view, woodland_view_mode(view), target->wlr_output))) {
+            return WOODLAND_ACTION_REJECTED;
+        }
     } else {
         if (view->snapped_edges != 0) {
             woodland_view_clear_snap(view);
@@ -132,14 +135,17 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
 
         switch (req->action) {
         case WOODLAND_ACTION_MAXIMIZE:
-            woodland_view_set_maximized(view, req->enable);
-            return WOODLAND_ACTION_OK;
+            return woodland_view_transition_ok(woodland_view_set_maximized(view, req->enable))
+                       ? WOODLAND_ACTION_OK
+                       : WOODLAND_ACTION_REJECTED;
         case WOODLAND_ACTION_MINIMIZE:
             woodland_view_set_minimized(view, req->enable);
             return WOODLAND_ACTION_OK;
         case WOODLAND_ACTION_FULLSCREEN:
-            woodland_view_set_fullscreen(view, req->enable, req->fullscreen_output);
-            return WOODLAND_ACTION_OK;
+            return woodland_view_transition_ok(
+                       woodland_view_set_fullscreen(view, req->enable, req->fullscreen_output))
+                       ? WOODLAND_ACTION_OK
+                       : WOODLAND_ACTION_REJECTED;
         case WOODLAND_ACTION_ALWAYS_ON_TOP:
             woodland_view_set_always_on_top(view, req->enable);
             return WOODLAND_ACTION_OK;

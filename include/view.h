@@ -332,11 +332,31 @@ static inline bool woodland_view_is_snapped(const struct woodland_view *view)
     return view && view->snapped_edges != 0;
 }
 
-void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
-                            struct wlr_output *output);
-void woodland_view_set_maximized(struct woodland_view *view, bool maximized);
-void woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen,
-                                  struct wlr_output *output);
+/**
+ * 窗口呈现状态转换的结果。调用方（尤其是 action 层）据此区分"真的变了"和
+ * "什么都没发生"，不能再靠静默返回猜。以后 snap-mask、特殊窗口角色、窗口规则
+ * 等约束都在转换入口统一返回 REJECTED。
+ */
+enum woodland_view_transition_result {
+    WOODLAND_VIEW_TRANSITION_CHANGED,   /* 状态转换已执行 */
+    WOODLAND_VIEW_TRANSITION_UNCHANGED, /* 已处于目标状态，无需变化 */
+    WOODLAND_VIEW_TRANSITION_REJECTED,  /* 不允许执行（无效窗口/模式等） */
+    WOODLAND_VIEW_TRANSITION_NO_OUTPUT, /* 找不到有效输出或几何无效 */
+};
+
+/** CHANGED / UNCHANGED 视为成功：目标状态已成立。 */
+static inline bool woodland_view_transition_ok(enum woodland_view_transition_result r)
+{
+    return r == WOODLAND_VIEW_TRANSITION_CHANGED || r == WOODLAND_VIEW_TRANSITION_UNCHANGED;
+}
+
+enum woodland_view_transition_result
+woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
+                       struct wlr_output *output);
+enum woodland_view_transition_result woodland_view_set_maximized(struct woodland_view *view,
+                                                                 bool maximized);
+enum woodland_view_transition_result
+woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen, struct wlr_output *output);
 void woodland_view_set_minimized(struct woodland_view *view, bool minimized);
 /** 同步视图的视觉装饰投影（SSD 布局/边框/按钮与 scenefx 圆角/模糊/阴影）。 */
 void woodland_view_sync_visuals(struct woodland_view *view);
