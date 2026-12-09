@@ -2,7 +2,7 @@
 # 无障碍放大镜冒烟：
 #   1. wctl magnifier 只读查询初始状态
 #   2. --debug-ctl 写命令 magnifier in/out/off 驱动缩放并断言状态收敛
-#   3. debug 虚拟键盘注入 Win+KP_Add 走 seat 内置键位路径（真实按键语义）
+#   3. debug 虚拟键盘注入 Win+KP_Add 走 shortcutd 注册的键位路径（真实按键语义）
 #   4. 坏参数明确报错、合成器不崩、不变量保持
 #
 # 用法: sh run_magnifier_smoke.sh <woodland 二进制> <wctl 二进制>
@@ -55,7 +55,18 @@ cat >"$(smoke_config_path)" <<EOF
 [a11y]
 magnifier_animate = false
 EOF
+# 键位由 woodland-shortcutd 经协议注册（合成器不再内置），所以这个实例要让它拉起；
+# lib.sh 默认关掉它，unset 才走默认拉起。
+unset WOODLAND_SHORTCUTD
 smoke_start_compositor --debug-ctl --trace
+
+# 自动拉起是异步的：等放大镜默认绑定落进协议绑定列表再按键
+_i=0
+until w get_tree | jq -e '[.shortcut_manager.bindings[].key] | index("Meta+KP_Add") != null' >/dev/null 2>&1; do
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "shortcutd did not register magnifier keys: $(w get_tree | jq -c '.shortcut_manager')"
+    sleep 0.05
+done
 
 w magnifier | jq -e '.ok == true and .active == false and .zoom == 1.0' >/dev/null \
     || smoke_fail "initial magnifier state wrong: $(w magnifier | jq -c .)"
@@ -83,7 +94,7 @@ w magnifier side | jq -e '.ok == false' >/dev/null || smoke_fail "bad magnifier 
 w magnifier | jq -e '.active == false and .zoom <= 1.0' >/dev/null \
     || smoke_fail "bad magnifier mode changed state"
 
-# ---------- 2. seat 内置键位（debug 虚拟键盘） ----------
+# ---------- 2. shortcutd 注册的键位（debug 虚拟键盘） ----------
 echo "== Win+KP_Add via seat =="
 # 125 = KEY_LEFTMETA，78 = KEY_KPPLUS（不依赖 shift，键符稳定）
 w key 125 press | jq -e '.ok == true' >/dev/null || smoke_fail "Win press failed"

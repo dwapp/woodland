@@ -6,24 +6,25 @@
 
 - 持有会话级放大状态与 tween（`struct woodland_magnifier`，模块内单例 `g_magnifier`）。
 - 只依赖 `include/magnifier.h`、`include/scene.h`、`include/woodland.h`、`include/trace.h`、
-  `include/output.h` 与 wlroots 类型头。**不得** include `protocol.h`；协议/seat/ipc 通过
+  `include/output.h` 与 wlroots 类型头。**不得** include `protocol.h`；协议/shortcut/ipc 通过
   `magnifier.h` 的公开函数（`zoom`/`close`/getter）驱动它。
 - 场景头只经 `#include "scene.h"`，禁止直接 include `<wlr/types/wlr_scene.h>`。
 
 ## 核心机制
 
 - **整屏重建**：放大时把光标所在输出的 `scene_output` 位置设为视野左上角
-  （布局坐标），`wlr_output->scale` 设为 `base_scale × zoom`。`scale` 对 scene
-  是"输出物理缩放"，不参与节点几何；放大后渲染走合成路径，direct scanout 自动失效。
-- **base_scale**：放大镜占用 `wlr_output->scale` 前保存的普通缩放。开启时保存，
-  关闭/切输出/输出销毁时恢复，并与 `src/output/output.c` 的 `handle_commit`
-  `last_scale` 闸门保持一致（改 scale 必须走 `wlr_output_commit_state`，不能直接写字段）。
+  （布局坐标）；缩放倍率在 `woodland_output_commit` 里经 pending state 的 scale 交给
+  `build_state` 渲染，随后摘掉 `WLR_OUTPUT_STATE_SCALE` 位，**不提交**。
+  放大后渲染走合成路径，direct scanout 自动失效。
+- **不改 `wlr_output->scale`**：改它会让 `wlr_output_layout` 的 box 缩小、其它输出位移，
+  客户端收到 scale 变化并重排，`output.c` 的 `handle_commit` 还会每帧重排 SSD。
+  渲染期缩放（对应 vela 的 renderer 级 zoom）避免这一切。
 - **frame 驱动 tween**：`woodland_magnifier_tick` 挂在 `wlr_output` frame 事件上
   （`src/output/output.c` 的 `handle_frame` 每帧调用），用单调时钟消逝时间推进；
   动画 100ms，结束时补一帧收尾停在 `zoom_target`。
 - **光标跟随**：`move_output_cursors` 用 `(cursor - view) × zoom` 重放硬件光标；
-  失焦输出（`output->cursors` 为空）立即 `wlr_output_lock_software_cursors`。
-- **多输出**：只放大光标所在输出；其余输出恢复普通 scale + scene_output 位置。
+  失焦输出（`output->cursors` 为空）只加一次软件光标锁，恢复时解锁。
+- **多输出**：只放大光标所在输出；其余输出恢复普通 scene_output 位置。
   光标切输出时视野锚到新输出的光标；正在放大的输出被拔掉时清空 `zoom_output`。
 
 ## 关键不变量

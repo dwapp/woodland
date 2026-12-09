@@ -32,7 +32,7 @@ struct woodland_magnifier {
     int64_t started_ms;
     bool animating;
     struct woodland_output *zoom_output;
-    double base_scale; /* zoom_output 在放大镜占用 wlr_output->scale 之前的缩放 */
+    bool sw_cursor_locked; /* 已对 zoom_output 加过软件光标锁 */
     double view_x;
     double view_y;
     double anchor_x;
@@ -129,25 +129,13 @@ static struct wlr_box output_box(struct woodland_server *server, struct woodland
     return box;
 }
 
-/* 通过 state 提交缩放（wlr_output->scale 只在 commit 时更新）。 */
-static void magnifier_set_scale(struct wlr_output *output, float scale)
-{
-    if (!output || output->scale == scale) {
-        return;
-    }
-    struct wlr_output_state state;
-    wlr_output_state_init(&state);
-    wlr_output_state_set_scale(&state, scale);
-    wlr_output_commit_state(output, &state);
-    wlr_output_state_finish(&state);
-}
-
 /*
  * 移动输出上的硬件光标。放大时这些坐标是"光标指示点被看到的位置"。
  * 失焦输出（链表里没有 output cursor）立即锁软件光标，避免放大后
  * 硬件光标消失。
  */
-static void move_output_cursors(struct woodland_output *output, double x, double y)
+static void move_output_cursors(struct woodland_magnifier *m, struct woodland_output *output,
+                                double x, double y)
 {
     if (!output || !output->wlr_output) {
         return;
@@ -157,8 +145,10 @@ static void move_output_cursors(struct woodland_output *output, double x, double
     {
         wlr_output_cursor_move(c, x, y);
     }
-    if (wl_list_empty(&output->wlr_output->cursors)) {
+    /* 只锁一次：lock 是计数的，每帧重复 lock 会让关闭时解不干净 */
+    if (!m->sw_cursor_locked && wl_list_empty(&output->wlr_output->cursors)) {
         wlr_output_lock_software_cursors(output->wlr_output, true);
+        m->sw_cursor_locked = true;
     }
 }
 
@@ -166,7 +156,7 @@ static void move_output_cursors(struct woodland_output *output, double x, double
  * 同步视野/缩放/光标到场景。每帧（或每次 zoom 目标变化）调用。
  *
  * 只有光标所在输出被放大：它的 scene_output 位置设为视野左上角
- * （布局坐标），scale 设为 base_scale × zoom；其余输出恢复普通位置与缩放。
+ * （布局坐标），缩放只在渲染期生效（woodland_magnifier_render_scale），不改 wlr_output->scale；其余输出恢复普通位置。
  */
 static void magnifier_apply(struct woodland_magnifier *m)
 {
@@ -181,11 +171,14 @@ static void magnifier_apply(struct woodland_magnifier *m)
     /* 不再放大旧输出（关闭，或切到别的输出）：恢复它的缩放与 scene 位置。 */
     if (m->zoom_output && (!zoomed || m->zoom_output != out)) {
         struct wlr_box box = output_box(server, m->zoom_output);
-        magnifier_set_scale(m->zoom_output->wlr_output, m->base_scale);
         wlr_scene_output_set_position(m->zoom_output->scene_output, box.x, box.y);
         wlr_damage_ring_add_whole(&m->zoom_output->scene_output->damage_ring);
-        move_output_cursors(m->zoom_output, server->cursor->x - box.x,
+        move_output_cursors(m, m->zoom_output, server->cursor->x - box.x,
                             server->cursor->y - box.y);
+        if (m->sw_cursor_locked) {
+            wlr_output_lock_software_cursors(m->zoom_output->wlr_output, false);
+            m->sw_cursor_locked = false;
+        }
         m->zoom_output = NULL;
     }
 
@@ -199,7 +192,6 @@ static void magnifier_apply(struct woodland_magnifier *m)
     if (out != m->zoom_output) {
         /* 光标切到了别的输出：视野锚到光标，记下这个输出的普通缩放。 */
         m->zoom_output = out;
-        m->base_scale = out->wlr_output->scale;
         struct wlr_box box = output_box(server, out);
         m->view_x = box.x + (server->cursor->x - box.x) / m->zoom;
         m->view_y = box.y + (server->cursor->y - box.y) / m->zoom;
@@ -218,9 +210,8 @@ static void magnifier_apply(struct woodland_magnifier *m)
 
     wlr_scene_output_set_position(out->scene_output, (int)round(m->view_x),
                                   (int)round(m->view_y));
-    magnifier_set_scale(out->wlr_output, m->base_scale * m->zoom);
     wlr_damage_ring_add_whole(&out->scene_output->damage_ring);
-    move_output_cursors(out, (server->cursor->x - m->view_x) * m->zoom,
+    move_output_cursors(m, out, (server->cursor->x - m->view_x) * m->zoom,
                         (server->cursor->y - m->view_y) * m->zoom);
     wlr_output_schedule_frame(out->wlr_output);
 
@@ -229,6 +220,18 @@ static void magnifier_apply(struct woodland_magnifier *m)
         m->anchor_x = (server->cursor->x - m->view_x) * m->zoom;
         m->anchor_y = (server->cursor->y - m->view_y) * m->zoom;
     }
+}
+
+bool woodland_magnifier_render_scale(const struct woodland_server *server,
+                                     const struct woodland_output *output, float *scale)
+{
+    struct woodland_magnifier *m = magnifier(server);
+    if (!m || !output || !output->wlr_output || output != m->zoom_output ||
+        m->zoom <= 1.0 + MAGNIFIER_EPS) {
+        return false;
+    }
+    *scale = output->wlr_output->scale * (float)m->zoom;
+    return true;
 }
 
 void woodland_magnifier_init(struct woodland_server *server)
@@ -275,6 +278,7 @@ void woodland_magnifier_output_destroyed(struct woodland_server *server,
     }
     if (m->zoom_output == output) {
         m->zoom_output = NULL;
+        m->sw_cursor_locked = false; /* 输出已销毁，锁随之消失 */
         woodland_trace_add("magnifier", 0, "output destroyed");
     }
 }
@@ -320,8 +324,7 @@ void woodland_magnifier_zoom(struct woodland_server *server, int direction)
         struct woodland_output *out = magnifier_cursor_output(server);
         if (out) {
             m->zoom_output = out;
-            m->base_scale = out->wlr_output->scale;
-            struct wlr_box box = output_box(server, out);
+                struct wlr_box box = output_box(server, out);
             m->view_x = box.x;
             m->view_y = box.y;
             m->anchor_x = server->cursor->x - box.x;
@@ -383,6 +386,17 @@ bool woodland_magnifier_animate(const struct woodland_server *server)
 {
     struct woodland_magnifier *m = magnifier(server);
     return m ? m->animate : true;
+}
+
+bool woodland_magnifier_tick_output(struct woodland_server *server,
+                                    const struct woodland_output *output)
+{
+    struct woodland_magnifier *m = magnifier(server);
+    /* 多输出只让放大输出的 frame 推进 tween，避免一个时刻被推进 N 次 */
+    if (!m || (m->zoom_output && m->zoom_output != output)) {
+        return false;
+    }
+    return woodland_magnifier_tick(server);
 }
 
 bool woodland_magnifier_tick(struct woodland_server *server)

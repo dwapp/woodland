@@ -6,21 +6,19 @@ Win+Esc（或缩回 1.0）关闭。它不是"画中画"式局部镜头，而是�
 
 ## 设计
 
-### 整屏重建：scene_output 位置 + scale 字段
+### 整屏重建：scene_output 位置 + 渲染期 scale
 
 放大时只动两处：
 
-1. 光标所在输出的 `scene_output` 位置设为"视野左上角在布局坐标里的点"
-   （负偏移 / 普通偏移），渲染出的 buffer 尺寸不变、内容跟着偏移。
-2. 该输出的 `wlr_output->scale` 设为 `base_scale × zoom`。
+1. 光标所在输出的 `scene_output` 位置设为"视野左上角在布局坐标里的点"，
+   渲染出的 buffer 尺寸不变、内容跟着偏移。
+2. `woodland_output_commit` 把 `base × zoom` 写进 pending state 的 scale，交给
+   `wlr_scene_output_build_state` 渲染，build 完立刻清掉 `WLR_OUTPUT_STATE_SCALE`
+   位，**不提交**到 `wlr_output`。
 
-`wlr_output->scale` 对 wlr_scene 而言是"输出物理缩放"，scene 把它当作渲染参数，
-不参与节点几何。放大后渲染走合成路径，direct scanout 因为放大后的 scale 与
-buffer 尺寸不再 1:1 而自动失效——这正是我们要的效果：放大镜不需要 scanout。
-
-`base_scale` 是放大镜占用 `wlr_output->scale` 之前的普通缩放（来自配置
-`[output] scale`）。它在开启时保存，关闭/切输出/输出销毁时恢复，且与
-`src/output/output.c` 的 `handle_commit` 里 `last_scale` 闸门保持一致。
+不能改 `wlr_output->scale`：它会让 `wlr_output_layout` 的 box 缩成 1/zoom、其它输出
+位移，客户端收到 scale 变化并重排，`handle_commit` 还会每帧重排 SSD。渲染期缩放
+对应 vela renderer 里的 zoom 参数。放大后渲染走合成路径，direct scanout 自动失效。
 
 ### frame 驱动 tween（无独立定时器）
 
@@ -33,7 +31,7 @@ buffer 尺寸不再 1:1 而自动失效——这正是我们要的效果：放�
 
 放大时把光标指示的那个点保持在屏上同一位置：`move_output_cursors` 用
 `(cursor - view) × zoom` 重放硬件光标；失焦输出（`output->cursors` 为空，
-如 `--debug-ctl` 或点阵样本）立即 `wlr_output_lock_software_cursors`，
+如 `--debug-ctl` 或点阵样本）只加一次 `wlr_output_lock_software_cursors`（恢复时解锁），
 避免放大后硬件光标消失。
 
 光标移动到视野边缘时"推"视野，语义与 vela 一致：视野先以光标夹取
@@ -41,7 +39,7 @@ buffer 尺寸不再 1:1 而自动失效——这正是我们要的效果：放�
 
 ### 多输出
 
-放大只作用于光标所在输出；其余输出恢复"普通 scale + 普通 scene_output 位置"。
+放大只作用于光标所在输出；其余输出恢复"普通 scene_output 位置"。
 光标切到另一个输出时，视野锚到新输出上的光标。正在放大的输出被拔掉时，
 模块清空 `zoom_output` 并不再持有野指针。
 
@@ -61,24 +59,24 @@ magnifier_animate = true  # 平滑 tween 开关，独立于 [effects].enabled
 
 | 键位 | 动作 |
 | --- | --- |
-| Win+Plus / Win+KP_Add | 放大一步 |
+| Win+Plus / Win+Equal / Win+KP_Add | 放大一步 |
 | Win+Minus / Win+KP_Subtract | 缩小一步（降到 1.0 即关闭） |
 | Win+Esc | 关闭 |
 
-四个入口：
+合成器本身不内置这些键（seat 里没有硬编码），三个入口：
 
-1. **内置键位**：`src/seat/seat.c` 直接处理，锁屏前生效、优先于协议绑定。
-2. **shortcutd 默认键位**：`Meta+Plus` / `Meta+Minus` / `Meta+Esc` 映射到
-   `zoom_in` / `zoom_out` / `zoom_reset`，经 `src/shell/action.c` 的
+1. **shortcutd 默认键位**：`Meta+Plus`、`Meta+Shift+Plus`（主键盘 "+" 通常要 Shift，
+   匹配是 mods 精确相等所以两种都登记）、`Meta+Equal`（免 Shift 的 "="）、`Meta+KP_Add` → `zoom_in`；`Meta+Minus`、
+   `Meta+KP_Subtract` → `zoom_out`；`Meta+Esc` → `zoom_reset`。经 `src/shell/action.c` 的
    `WOODLAND_ACTION_MAGNIFIER_*` 执行。
-3. **compositor-action 协议**：`treeland-compositor-action-v1` 的 19/20/21
+2. **compositor-action 协议**：`treeland-compositor-action-v1` 的 19/20/21
    号动作真接状态机，outcome 为 `zoom`。
-4. **wctl**：写命令 `magnifier <in|out|reset|off>`（别名 `zoom`）；
+3. **wctl**：写命令 `magnifier <in|out|reset|off>`（别名 `zoom`）；
    只读查询 `magnifier`（无参数）输出 `{active, zoom, target, step, animate}`。
 
 ## 验证
 
 - 单元：`tests/unit/test_magnifier.c` 覆盖状态机、tween 收敛、真实输出路径
   （headless 输出 + 光标）。
-- 冒烟：`tests/smoke/run_magnifier_smoke.sh` 覆盖写命令、seat 键位注入、
+- 冒烟：`tests/smoke/run_magnifier_smoke.sh` 覆盖写命令、shortcutd 键位注入、
   坏参数与不变量。

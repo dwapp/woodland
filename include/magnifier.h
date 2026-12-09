@@ -37,8 +37,19 @@ double woodland_magnifier_target_zoom(const struct woodland_server *server);
 int woodland_magnifier_step(const struct woodland_server *server);
 bool woodland_magnifier_animate(const struct woodland_server *server);
 
+/*
+ * 渲染期缩放：output 是当前放大输出时返回 true，*scale 为 base × zoom。
+ * 只用于 woodland_output_commit 的 build_state；不改 wlr_output->scale，
+ * 因此布局 box、客户端 scale 与 SSD 都不受影响。
+ */
+bool woodland_magnifier_render_scale(const struct woodland_server *server,
+                                     const struct woodland_output *output, float *scale);
+
 /* output frame handler 每帧调用：推进 tween，动画中返回 true */
 bool woodland_magnifier_tick(struct woodland_server *server);
+/* output frame 入口：仅放大输出（或尚无放大输出时）推进 tween */
+bool woodland_magnifier_tick_output(struct woodland_server *server,
+                                    const struct woodland_output *output);
 /* 视野/光标已变后请求当前输出再出一帧 */
 void woodland_magnifier_schedule(struct woodland_server *server);
 

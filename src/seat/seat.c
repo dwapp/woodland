@@ -18,7 +18,6 @@
 #include "ime.h"
 #include "protocol.h"
 #include "input_config.h"
-#include "magnifier.h"
 #include "seat.h"
 #include "touch.h"
 #include "session_lock.h"
@@ -161,36 +160,6 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
                seat_consume_swallowed_release(server, event->keycode)) {
         /* 孤儿 release：press 被 VT 切换、切换器或快捷键绑定吃掉的那颗键，release 不下传 */
         return;
-    }
-
-    /*
-     * 无障碍放大镜键位（Win+Plus / Win+Minus / Win+Esc）。放在锁屏判定
-     * 之前：放大镜是全局无障碍能力，锁屏状态下仍可用；也优先于协议绑定，
-     * 避免客户端把这三个键劫持成自己的快捷键。
-     */
-    if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED &&
-        xkb_state_mod_name_is_active(keyboard->wlr_keyboard->xkb_state,
-                                     XKB_MOD_NAME_LOGO, XKB_STATE_MODS_DEPRESSED)) {
-        for (int i = 0; i < nsyms; i++) {
-            switch (syms[i]) {
-            case XKB_KEY_plus:
-            case XKB_KEY_KP_Add:
-                seat_swallow_key_press(server, event->keycode);
-                woodland_magnifier_zoom(server, +1);
-                return;
-            case XKB_KEY_minus:
-            case XKB_KEY_KP_Subtract:
-                seat_swallow_key_press(server, event->keycode);
-                woodland_magnifier_zoom(server, -1);
-                return;
-            case XKB_KEY_Escape:
-                seat_swallow_key_press(server, event->keycode);
-                woodland_magnifier_close(server);
-                return;
-            default:
-                break;
-            }
-        }
     }
 
     /* 锁屏状态下：禁止所有快捷键，按键只能发给锁屏表面 */
