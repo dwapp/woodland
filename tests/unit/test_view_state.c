@@ -243,7 +243,18 @@ int main(void)
     assert_selfcheck_all_ok(&server, "initial");
 
     /* 1. NORMAL -> MAX -> NORMAL */
-    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_MAXIMIZED, NULL);
+    assert(woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_MAXIMIZED, NULL) ==
+           WOODLAND_VIEW_TRANSITION_CHANGED);
+    /* 再来一次：已在目标状态 -> UNCHANGED，状态不动 */
+    assert(woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_MAXIMIZED, NULL) ==
+           WOODLAND_VIEW_TRANSITION_UNCHANGED);
+    /* 无效模式 -> REJECTED */
+    assert(woodland_view_set_mode(&v.view, (enum woodland_view_mode)99, NULL) ==
+           WOODLAND_VIEW_TRANSITION_REJECTED);
+    /* 指定了合成器不认识的输出 -> NO_OUTPUT，且模式不变 */
+    struct wlr_output bogus_output = {0};
+    assert(woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_MAXIMIZED, &bogus_output) ==
+           WOODLAND_VIEW_TRANSITION_NO_OUTPUT);
     assert(woodland_view_mode(&v.view) == WOODLAND_VIEW_MODE_MAXIMIZED);
     assert(woodland_view_is_maximized(&v.view));
     assert(!woodland_view_is_fullscreen(&v.view));
@@ -257,7 +268,11 @@ int main(void)
     assert_selfcheck_all_ok(&server, "normal->max");
 
     v.xdg_surface.geometry = (struct wlr_box){.width = 1920, .height = 1040};
-    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+    assert(woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_NORMAL, NULL) ==
+           WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(woodland_view_set_maximized(&v.view, false) == WOODLAND_VIEW_TRANSITION_UNCHANGED);
+    assert(woodland_view_set_fullscreen(&v.view, false, NULL) ==
+           WOODLAND_VIEW_TRANSITION_UNCHANGED);
     assert(woodland_view_mode(&v.view) == WOODLAND_VIEW_MODE_NORMAL);
     assert(!v.view.presentation.restore_geometry_valid);
     assert(v.view.scene_tree->node.x == 100 && v.view.scene_tree->node.y == 100);

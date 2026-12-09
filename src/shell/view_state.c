@@ -350,15 +350,16 @@ void woodland_view_clear_snap(struct woodland_view *view)
 
 /* ==================== 窗口呈现状态转换 ==================== */
 
-void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
-                            struct wlr_output *output)
+enum woodland_view_transition_result
+woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
+                       struct wlr_output *output)
 {
     if (!view || !view->server || view->destroying) {
-        return;
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
     }
     if (mode != WOODLAND_VIEW_MODE_NORMAL && mode != WOODLAND_VIEW_MODE_MAXIMIZED &&
         mode != WOODLAND_VIEW_MODE_FULLSCREEN) {
-        return;
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
     }
 
     struct woodland_server *server = view->server;
@@ -367,11 +368,14 @@ void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode 
     bool same_mode = (old_mode == mode);
     if (same_mode) {
         if (mode == WOODLAND_VIEW_MODE_NORMAL || !output) {
-            return;
+            return WOODLAND_VIEW_TRANSITION_UNCHANGED;
         }
         struct woodland_output *target_wo = output_for_wlr_output(server, output);
-        if (!target_wo || target_wo == woodland_output_for_view(view)) {
-            return;
+        if (!target_wo) {
+            return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
+        }
+        if (target_wo == woodland_output_for_view(view)) {
+            return WOODLAND_VIEW_TRANSITION_UNCHANGED;
         }
     }
 
@@ -399,7 +403,7 @@ void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode 
         target_box = woodland_view_maximized_geometry_on(server, wo);
         if (target_box.width <= 0 || target_box.height <= 0) {
             shell_view_schedule_configure(view);
-            return;
+            return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
         }
         is_outer_box = true;
     } else {
@@ -407,7 +411,7 @@ void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode 
         target_box = woodland_view_fullscreen_geometry(server, target_output);
         if (target_box.width <= 0 || target_box.height <= 0) {
             shell_view_schedule_configure(view);
-            return;
+            return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
         }
         is_outer_box = true;
     }
@@ -439,7 +443,7 @@ void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode 
             .sync_top_layer = (old_mode == WOODLAND_VIEW_MODE_FULLSCREEN),
             .selfcheck_reason = "view_mode",
         });
-        return;
+        return WOODLAND_VIEW_TRANSITION_CHANGED;
     }
 
     if (is_outer_box) {
@@ -459,6 +463,7 @@ void woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode 
         .selfcheck_reason = "view_mode",
     };
     view_project_presentation(view, &opts);
+    return WOODLAND_VIEW_TRANSITION_CHANGED;
 }
 
 void shell_view_restore_to_geometry(struct woodland_view *view,
@@ -495,29 +500,35 @@ void shell_view_restore_to_geometry(struct woodland_view *view,
     view_project_presentation(view, &opts);
 }
 
-void woodland_view_set_maximized(struct woodland_view *view, bool maximized)
+enum woodland_view_transition_result
+woodland_view_set_maximized(struct woodland_view *view, bool maximized)
 {
     if (!view) {
-        return;
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
     }
     if (maximized) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_MAXIMIZED, NULL);
-    } else if (view->presentation.mode == WOODLAND_VIEW_MODE_MAXIMIZED) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+        return woodland_view_set_mode(view, WOODLAND_VIEW_MODE_MAXIMIZED, NULL);
     }
+    if (view->presentation.mode == WOODLAND_VIEW_MODE_MAXIMIZED) {
+        return woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+    }
+    return WOODLAND_VIEW_TRANSITION_UNCHANGED;
 }
 
-void woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen,
-                                  struct wlr_output *output)
+enum woodland_view_transition_result
+woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen,
+                             struct wlr_output *output)
 {
     if (!view) {
-        return;
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
     }
     if (fullscreen) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_FULLSCREEN, output);
-    } else if (view->presentation.mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+        return woodland_view_set_mode(view, WOODLAND_VIEW_MODE_FULLSCREEN, output);
     }
+    if (view->presentation.mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
+        return woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+    }
+    return WOODLAND_VIEW_TRANSITION_UNCHANGED;
 }
 
 void woodland_view_set_minimized(struct woodland_view *view, bool minimized)
