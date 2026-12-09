@@ -113,7 +113,7 @@ static void test_tween_converges_on_tick(void)
     woodland_magnifier_finish(&server);
 }
 
-/* 真输出路径：放大后 scene_output 位置 = 视野左上角，scale = base × zoom。 */
+/* 真输出路径：放大后 scene_output 位置 = 视野左上角，render_scale = base × zoom（wlr_output->scale 不变）。 */
 static void test_real_output_viewport(void)
 {
     struct woodland_server server = {0};
@@ -140,8 +140,14 @@ static void test_real_output_viewport(void)
     /* scene_output 位置 = 视野左上角（cursor - view/2），量级在输出中心左上 */
     assert(out->scene_output->x <= base_box.x + (int)(base_box.width / 2));
     assert(out->scene_output->y <= base_box.y + (int)(base_box.height / 2));
-    /* 缩放占用后 wlr_output->scale = base × 2 */
-    assert(fabsf(wlr_out->scale - base_scale * 2.0f) < 0.01f);
+    /* 缩放只在渲染期生效：wlr_output->scale 与布局 box 不变，render_scale = base × 2 */
+    assert(fabsf(wlr_out->scale - base_scale) < 0.01f);
+    struct wlr_box zoom_box;
+    wlr_output_layout_get_box(server.output_layout, wlr_out, &zoom_box);
+    assert(zoom_box.width == base_box.width && zoom_box.height == base_box.height);
+    float rs = 0.0f;
+    assert(woodland_magnifier_render_scale(&server, out, &rs));
+    assert(fabsf(rs - base_scale * 2.0f) < 0.01f);
 
     /* 缩回 1.0：位置回 base_box、缩放回 base */
     woodland_magnifier_zoom(&server, -1);
@@ -150,6 +156,7 @@ static void test_real_output_viewport(void)
     assert(out->scene_output->x == base_box.x);
     assert(out->scene_output->y == base_box.y);
     assert(fabsf(wlr_out->scale - base_scale) < 0.01f);
+    assert(!woodland_magnifier_render_scale(&server, out, &rs));
 
     woodland_magnifier_finish(&server);
     test_server_finish(&server);

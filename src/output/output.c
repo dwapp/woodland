@@ -153,7 +153,21 @@ bool woodland_output_commit(struct woodland_output *output)
 
     struct wlr_output_state state;
     wlr_output_state_init(&state);
-    if (!wlr_scene_output_build_state(output->scene_output, &state, NULL)) {
+    /*
+     * 放大镜：scene 的 build_state 会按 pending state 里的 scale 渲染。把
+     * base×zoom 只塞进渲染，build 完立刻摘掉 SCALE 位，不提交到 wlr_output，
+     * 这样布局 box、客户端缩放与 SSD 都保持不变（vela 同样是渲染期缩放）。
+     */
+    float zoom_scale = 0.0f;
+    bool zoomed = woodland_magnifier_render_scale(output->server, output, &zoom_scale);
+    if (zoomed) {
+        wlr_output_state_set_scale(&state, zoom_scale);
+    }
+    bool built = wlr_scene_output_build_state(output->scene_output, &state, NULL);
+    if (zoomed) {
+        state.committed &= ~WLR_OUTPUT_STATE_SCALE;
+    }
+    if (!built) {
         wlr_output_state_finish(&state);
         return false;
     }
@@ -186,7 +200,7 @@ static void handle_frame(struct wl_listener *listener, void *data)
     if (session && !session->active) {
         return;
     }
-    woodland_magnifier_tick(output->server);
+    woodland_magnifier_tick_output(output->server, output);
     if (!woodland_output_commit(output)) {
         return;
     }

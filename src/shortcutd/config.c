@@ -490,9 +490,17 @@ static const struct wsd_default wsd_defaults[] = {
     {"Meta+7", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_7, NULL},
     {"Meta+8", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_8, NULL},
     {"Meta+9", WSD_FLAG_PRESS, WSD_ACTION_WORKSPACE_9, NULL},
-    /* 无障碍放大镜（Win+Plus/Minus/Esc 与 seat 内置同效；交给合成器动作） */
+    /*
+     * 无障碍放大镜。合成器不再内置这三个键，全部经协议注册。
+     * 主键盘的 "+" 在多数布局上要 Shift，匹配又是 mods 精确相等，所以
+     * Plus 要同时登记带/不带 Shift 的两种，另加小键盘 KP_Add / KP_Subtract。
+     */
     {"Meta+Plus", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_IN, NULL},
+    {"Meta+Shift+Plus", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_IN, NULL},
+    {"Meta+Equal", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_IN, NULL},
+    {"Meta+KP_Add", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_IN, NULL},
     {"Meta+Minus", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_OUT, NULL},
+    {"Meta+KP_Subtract", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_OUT, NULL},
     {"Meta+Esc", WSD_FLAG_PRESS, WSD_ACTION_ZOOM_RESET, NULL},
     /* 启动器 / 常用工具：非 DDE 环境的基本可用性靠这些补齐 */
     {"Meta+Return", WSD_FLAG_PRESS, WSD_ACTION_NOTIFY, default_terminal_cmds},
