@@ -21,6 +21,8 @@
 #include <wlr/util/edges.h>
 
 #include "selfcheck.h"
+#include "layer.h"
+#include "output.h"
 #include "show_desktop.h"
 #include "ssd.h"
 #include "util/json.h"
@@ -207,6 +209,34 @@ int main(void) {
     assert(strstr(ws->actual, "scene_tree not under workspace tree"));
     wlr_scene_node_reparent(&b.view.scene_tree->node, ws1.tree);
     assert_all_ok(&server, "reparented back");
+
+    /* ---------- tag 窗口的场景树在专用树下，不算"挂错工作区" ---------- */
+    /*
+     * privileged-overlay / snap-mask / im-candidate-panel 窗口被搬进专用树，
+     * 本来就不在 workspace->tree 下；它们的归属由 special_trees_consistent
+     * 按 tag_kind 校验。mapped_in_workspace 若不豁免，任何 tag 窗口一出现
+     * self_check 就会报错（冒烟 smoke-tag 抓到过这个）。
+     */
+    server.focused_view = NULL;
+    fake_set_activated(&b, false);
+    server.privileged_overlay_tree = wlr_scene_tree_create(&server.scene->tree);
+    assert(server.privileged_overlay_tree);
+    b.view.tag_kind = WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY;
+    wlr_scene_node_reparent(&b.view.scene_tree->node, server.privileged_overlay_tree);
+    n = run(&server, out);
+    assert(find(out, n, "mapped_in_workspace")->ok);
+    assert(find(out, n, "special_trees_consistent")->ok);
+    /* 豁免只针对 tag 窗口：同样的位置，tag_kind 一撤销就必须被抓出来 */
+    b.view.tag_kind = WOODLAND_VIEW_TAG_NONE;
+    n = run(&server, out);
+    assert(!find(out, n, "mapped_in_workspace")->ok);
+    /* 还原 */
+    wlr_scene_node_reparent(&b.view.scene_tree->node, ws1.tree);
+    wlr_scene_node_destroy(&server.privileged_overlay_tree->node);
+    server.privileged_overlay_tree = NULL;
+    fake_set_activated(&b, true);
+    server.focused_view = &b.view;
+    assert_all_ok(&server, "tag exemption restored");
 
     /* 链表里留着已卸载或销毁中的视图 */
     server.focused_view = NULL;
@@ -455,22 +485,67 @@ int main(void) {
     assert(server.snap_mask_tree);
     server.privileged_overlay_tree = wlr_scene_tree_create(&server.scene->tree);
     assert(server.privileged_overlay_tree);
+    /*
+     * 这三棵树是尾插创建的，初始顺序天然是 popup < snap < priv，但"位置已收敛"
+     * 的标志由 raise_special_trees() 置位——生产路径上 server.c 建完就调。
+     */
+    woodland_server_raise_special_trees(&server);
     assert_all_ok(&server, "special trees adjacent");
+
+    /*
+     * 只插一棵临时树到专用树之上（不插进它们之间）：相邻性仍然成立，
+     * layer tree / popup 也都还在专用树之下，所以这一条必须**通过**——
+     * session-lock、窗口菜单这类临时树本来就允许压在专用树上面。
+     */
+    struct wlr_scene_tree *on_top = wlr_scene_tree_create(&server.scene->tree);
+    assert(on_top);
+    wlr_scene_node_raise_to_top(&on_top->node);
+    assert_all_ok(&server, "transient tree above special trees is legal");
+    wlr_scene_node_destroy(&on_top->node);
 
     /*
      * 插一棵树到两棵专用树之间 → 相邻性被破坏。
      * 用 place_above 精确插进 snap_mask 与 privileged_overlay 之间，
      * 模拟"有人在这两棵树之间新建了一棵"（treeland 未来加新特判层时会发生）。
      */
+    const struct woodland_check *st;
     struct wlr_scene_tree *intruder = wlr_scene_tree_create(&server.scene->tree);
     assert(intruder);
     wlr_scene_node_place_above(&intruder->node, &server.snap_mask_tree->node);
     n = run(&server, out);
-    const struct woodland_check *st = find(out, n, "special_trees_consistent");
+    st = find(out, n, "special_trees_consistent");
     assert(!st->ok);
     assert(strstr(st->actual, "not adjacent"));
 
     wlr_scene_node_destroy(&intruder->node);
+
+    /*
+     * 热插拔事故形态：新建的 layer tree 被尾插到 scene 根末尾，压过专用树
+     * （output.c 建完 layer tree 后没有重抬专用树就是这个样子）。
+     * 注意此时 popup 仍紧邻 snap 之下，所以旧断言"两树相邻"照样通过——
+     * 只有按 scene 根顺序扫"layer tree 是否高于专用树"才抓得到。
+     */
+    struct woodland_output fake = { 0 };
+    wl_list_init(&fake.link);
+    fake.layer_tree[3] = wlr_scene_tree_create(&server.scene->tree);
+    assert(fake.layer_tree[3]);
+    wl_list_insert(&server.outputs, &fake.link);
+    n = run(&server, out);
+    st = find(out, n, "special_trees_consistent");
+    assert(!st->ok);
+    assert(strstr(st->actual, "layer tree sits above"));
+
+    /*
+     * 照 output.c 的修复动作走一遍：先把 popup 放回 layer[3] 之上，
+     * 再 raise_special_trees。做完必须全绿——证明修复手段与断言是配对的。
+     */
+    wlr_scene_node_place_above(&server.popup_tree->node, &fake.layer_tree[3]->node);
+    woodland_server_raise_special_trees(&server);
+    assert_all_ok(&server, "special trees re-raised after hotplug");
+
+    wl_list_remove(&fake.link);
+    wlr_scene_node_destroy(&fake.layer_tree[3]->node);
+    fake.layer_tree[3] = NULL;
 
     server.popup_tree = NULL;
     server.snap_mask_tree = NULL;

@@ -176,10 +176,16 @@ enum woodland_layout_mode woodland_layout_mode(const struct woodland_layout *lay
  * 口径（initial commit 时窗口还没 map，但装饰模式必须提前定下来）。两者的
  * 排除规则必须逐条相同，否则会出现"协商时以为是平铺、map 后其实不是"，
  * 表现为客户端白撤一次 CSD 标题栏。
+ *
+ * ignore_policy=true 表示"只看规则之外的事实"：判据不读 view->policy.floating。
+ * 规则引擎求值时用它算 floating 条件的取值——否则"规则里写了 floating"会通过
+ * 这个函数反过来影响"当前是不是 floating"，形成自指（详见
+ * docs/window-rules.md §4.3.1）。用参数而不是复制一份 view，是因为
+ * struct woodland_view 里全是 wl_listener 钩子，整份拷贝既浪费又容易误用。
  */
 static bool layout_view_wants_tiling(const struct woodland_view *view,
                                      const struct woodland_workspace *workspace,
-                                     bool require_mapped)
+                                     bool require_mapped, bool ignore_policy)
 {
     if (!view || !workspace) {
         return false;
@@ -217,7 +223,7 @@ static bool layout_view_wants_tiling(const struct woodland_view *view,
      * 匹配，是为了避免"floating 条件 ↔ floating 效果"自指
      * （见 docs/window-rules.md §4.3.1）。
      */
-    if (view->policy.floating == WOODLAND_TRI_TRUE) {
+    if (view->policy.floating == WOODLAND_TRI_TRUE && !ignore_policy) {
         return false;
     }
     /*
@@ -240,13 +246,19 @@ static bool layout_view_wants_tiling(const struct woodland_view *view,
 bool woodland_layout_view_wants_tiling(const struct woodland_view *view,
                                        const struct woodland_workspace *workspace)
 {
-    return layout_view_wants_tiling(view, workspace, true);
+    return layout_view_wants_tiling(view, workspace, true, false);
 }
 
 bool woodland_layout_view_would_tile(const struct woodland_view *view,
                                      const struct woodland_workspace *workspace)
 {
-    return layout_view_wants_tiling(view, workspace, false);
+    return layout_view_wants_tiling(view, workspace, false, false);
+}
+
+bool woodland_layout_view_wants_tiling_ignoring_policy(
+    const struct woodland_view *view, const struct woodland_workspace *workspace)
+{
+    return layout_view_wants_tiling(view, workspace, true, true);
 }
 
 bool woodland_layout_view_is_tiled(const struct woodland_view *view)

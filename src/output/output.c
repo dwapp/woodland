@@ -452,6 +452,19 @@ static void handle_new_output(struct wl_listener *listener, void *data)
     if (server->popup_tree) {
         wlr_scene_node_place_above(&server->popup_tree->node, &output->layer_tree[3]->node);
     }
+    /*
+     * 新建的 layer tree 是插到 scene->tree 末尾的（= 全场景最顶层），
+     * popup_tree 又被显式插到 overlay 之上，于是此时的不变量是
+     *   ... < layer[3] < popup_tree < (新建的 layer tree 们)
+     * 而专用树 snap_mask / privileged_overlay 若已存在，就被压到了新 layer tree
+     * 之下 —— 热插拔一块输出后，贴边遮罩与特权覆盖层会突然"钻到"该输出的
+     * 面板底下。这里重新抬一次，把不变量恢复：
+     *   ... < popup_tree < snap_mask_tree < privileged_overlay_tree
+     *
+     * selfcheck 的 special_trees_consistent 直接按 scene 根顺序断言这条链，
+     * 漏掉这一步就会红（test_selfcheck 里造了同样的现场）。
+     */
+    woodland_server_raise_special_trees(server);
 
     /* ---- 4. 入链 + 布局 + 提交 + 广播 ---- */
     wl_list_insert(&server->outputs, &output->link);

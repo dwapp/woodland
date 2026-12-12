@@ -277,6 +277,17 @@ static bool view_is_descendant_of(const struct woodland_view *view,
 
 enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *view)
 {
+    /*
+     * 下面所有"层级比较"（view_raise_node / 焦点回退 / 命中测试）都是裸的
+     * `>` 比较，没有专门分支处理 tag 特判层。成立的前提是这两个枚举值确实
+     * 大于 OVERLAY —— 一旦有人在 include/view.h 里调整顺序，比较语义就会
+     * 悄悄失效，所以钉死在编译期。
+     */
+    _Static_assert(WOODLAND_VIEW_LAYER_SNAP_MASK > WOODLAND_VIEW_LAYER_OVERLAY,
+                   "SNAP_MASK must outrank OVERLAY for the layer comparisons to work");
+    _Static_assert(WOODLAND_VIEW_LAYER_PRIVILEGED_OVERLAY > WOODLAND_VIEW_LAYER_SNAP_MASK,
+                   "PRIVILEGED_OVERLAY must outrank SNAP_MASK");
+
     if (!view) {
         return WOODLAND_VIEW_LAYER_NORMAL;
     }
@@ -342,6 +353,9 @@ static struct wlr_scene_tree *tag_target_tree(const struct woodland_view *view)
     return NULL;
 }
 
+/* 场景节点的层内排位，定义见下方（只动场景节点，不碰 views 链表）。 */
+static void view_place_in_layer(struct woodland_view *view);
+
 void woodland_view_sync_special_state(struct woodland_view *view)
 {
     if (!view || !view->server || view->destroying) {
@@ -356,28 +370,51 @@ void woodland_view_sync_special_state(struct woodland_view *view)
     }
 
     struct wlr_scene_tree *target = tag_target_tree(view);
+    bool restored = false; /* 目标树是工作区树 → 属于"撤销 tag"的分支 */
     if (!target) {
         /* 撤销：回到工作区树。workspace 为空时保持原状（尚无归属，交由 map 决定） */
         target = view->workspace ? view->workspace->tree : NULL;
+        restored = true;
     }
     if (!target || !target->node.enabled || !view->scene_tree->node.enabled) {
         /*
          * 目标树不存在或已被禁用（输出拔除、销毁中）：保守地不动节点。
-         * 重排会由下一次 map / arrange 收敛。
+         * 重排会由下一次 map / arrange 收敛。这里留 trace 是因为"什么都没
+         * 发生"在现象上和一个 bug 无法区分，必须能从决策轨迹里看到原因。
          */
+        woodland_trace_add("tag", view->id, "sync skipped kind=%d target=%s", view->tag_kind,
+                           !target                                         ? "none"
+                           : !target->node.enabled                         ? "disabled"
+                           : !view->scene_tree->node.enabled               ? "view-disabled"
+                                                                           : "?");
         return;
     }
     if (view->scene_tree->node.parent == target) {
-        return; /* 幂等：同一 tag 重复设置不重排 */
+        /*
+         * 幂等：同一 tag 重复设置不重排。但"挽留 tag"（撤销后仍回到同一棵树）
+         * 也要让 z 序按层收敛一次，否则撤销瞬间窗口会停在撤销前被抬到顶层的位置，
+         * 压过同树的 always_on_top 窗口。
+         */
+        if (restored) {
+            view_place_in_layer(view);
+        }
+        return;
     }
 
     wlr_scene_node_reparent(&view->scene_tree->node, target);
     /*
-     * reparent 之后 view_raise_node 的"同父节点兄弟比较"对本窗口已经失效
-     * （它不再是 workspace 树的子节点），所以显式抬到目标树顶层：
+     * reparent 会把节点插到目标树末尾（= 该树顶层）。这对专用树是对的——
      * 目标树本身就是 z 序的一段，抬到顶层即"该层内最上"。
+     *
+     * 但撤销 tag、回到工作区树时不对：工作区树里还有 always_on_top 窗口，
+     * 无脑抬到顶层会让一个普通窗口压过它们。这种情况下改走 view_place_in_layer()，
+     * 按层找到"同父树里比我高的第一个"再插到它下面，与正常运行期的堆叠一致。
      */
-    wlr_scene_node_raise_to_top(&view->scene_tree->node);
+    if (restored) {
+        view_place_in_layer(view);
+    } else {
+        wlr_scene_node_raise_to_top(&view->scene_tree->node);
+    }
 
     if (woodland_trace_enabled()) {
         woodland_trace_add("tag", view->id, "reparent kind=%d to=%s", view->tag_kind,
@@ -388,8 +425,51 @@ void woodland_view_sync_special_state(struct woodland_view *view)
                                : "workspace");
     }
 
+    /*
+     * 窗口变成不可聚焦（被归类为 tag 特判窗口）而它恰好是记录中的焦点：
+     * 必须把焦点让出去，否则 server->focused_view 悬在一个不可聚焦的窗口上，
+     * 键盘没有实际接收者，输入全部丢失。new 窗口 map 时先抢到焦点、tag 随后
+     * 才到达是常态，所以这条路径不是边角。
+     *
+     * 判据用 server->focused_view 而不是 woodland_focus_current()：后者对
+     * 不可聚焦的窗口返回 NULL，恰好看不到要处理的对象。
+     */
+    if (view->server->focused_view == view && !woodland_view_focusable(view)) {
+        woodland_focus_fallback(view->server);
+    }
+
     /* 换了父树，树的相对 z 序变了，焦点与外层可见性要重新收敛一次 */
     woodland_layer_update_top_layer_visibility(view->server);
+}
+
+/*
+ * 只做场景节点的层内排位，不碰 server->views 链表。
+ *
+ * 场景节点与 views 链表是两套 z 序（前者管渲染，后者管"谁是下一个焦点"），
+ * 正常提窗时两者要一起动，所以 view_raise_node() 末尾会重排链表。但
+ * "撤销 tag 后回到工作区树"这种情况里，窗口在链表中的相对位置并没有变
+ * （tag 本身不改链表），只需要把场景节点插回"同树内、比我高的那些之下"。
+ *
+ * 必须在 reparent 之后调用：它拿"同父树兄弟"做比较。
+ */
+static void view_place_in_layer(struct woodland_view *view)
+{
+    enum woodland_view_layer target_layer = woodland_view_get_layer(view);
+    struct woodland_view *lowest_higher = NULL;
+    struct woodland_view *v;
+    wl_list_for_each_reverse(v, &view->server->views, link) {
+        if (v != view && v->workspace == view->workspace && v->mapped && v->scene_tree &&
+            v->scene_tree->node.parent == view->scene_tree->node.parent &&
+            woodland_view_get_layer(v) > target_layer) {
+            lowest_higher = v;
+            break;
+        }
+    }
+    if (lowest_higher) {
+        wlr_scene_node_place_below(&view->scene_tree->node, &lowest_higher->scene_tree->node);
+    } else {
+        wlr_scene_node_raise_to_top(&view->scene_tree->node);
+    }
 }
 
 static void view_raise_node(struct woodland_view *view)
@@ -397,27 +477,15 @@ static void view_raise_node(struct woodland_view *view)
     if (!view || !view->mapped) {
         return;
     }
-    enum woodland_view_layer target_layer = woodland_view_get_layer(view);
-
-    /* 1. 场景节点提升：保持在同一工作区同层级顶层，但低于任何更高层级的窗口 */
+    /*
+     * 1. 场景节点：插回"同父树里层内最上"，但低于任何更高层级的窗口。
+     *    跨工作区的窗口不参与比较（它们不在同一棵树/同一屏）。
+     */
     if (view->scene_tree) {
-        struct woodland_view *lowest_higher = NULL;
-        struct woodland_view *v;
-        wl_list_for_each_reverse(v, &view->server->views, link) {
-            if (v != view && v->workspace == view->workspace && v->mapped && v->scene_tree &&
-                v->scene_tree->node.parent == view->scene_tree->node.parent) {
-                if (woodland_view_get_layer(v) > target_layer) {
-                    lowest_higher = v;
-                    break;
-                }
-            }
-        }
-        if (lowest_higher) {
-            wlr_scene_node_place_below(&view->scene_tree->node, &lowest_higher->scene_tree->node);
-        } else {
-            wlr_scene_node_raise_to_top(&view->scene_tree->node);
-        }
+        view_place_in_layer(view);
     }
+
+    enum woodland_view_layer target_layer = woodland_view_get_layer(view);
 
     /* 2. views 链表提升：按从高层到低层、同层内先到先得的顺序，插入到首个 layer <= target_layer 之前 */
     wl_list_remove(&view->link);

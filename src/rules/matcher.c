@@ -50,16 +50,18 @@ static bool glob_match_ci(const char *pattern, const char *value)
                 q++;
             }
             bool matched = false;
-            /* 首个字符是 ']' 时按字面量处理（POSIX 惯例） */
-            if (*q == '\0') {
-                /* 未闭合：按字面量 '[' 处理 */
-                goto literal;
-            }
             /*
-             * 注意这里不能再 q++：下面的循环从 q 处开始读区间项，
-             * 提前跳过一个字符会把 `[bc]` 里的 b 漏掉（曾经的真实 bug，
-             * 由 test_window_rules 的 `a[bc]d` 用例捕获）。
+             * 首个字符是 ']' 时按字面量处理（POSIX 惯例，`[]abc]` 匹配
+             * ']' 'a' 'b' 'c'）。下面的循环以 "lo == ']' 即集合结束" 为出口，
+             * 所以这个 ']' 必须在进循环前单独吃掉，否则 `[]` 会被当成空集、
+             * `[]a]` 会退化成"匹配任意字符再要求一个 'a'"，与注释不符。
              */
+            if (*q == ']') {
+                if (*s == ']') {
+                    matched = true;
+                }
+                q++;
+            }
             for (;;) {
                 char lo = *q;
                 if (lo == '\0') {
@@ -136,8 +138,13 @@ static bool match_string_ci(const struct woodland_rule_match_string *cond,
     if (cond->op == WOODLAND_MATCH_NONE) {
         return true; /* 这个条件没参与匹配 */
     }
+    /*
+     * 写了 op 却没给值：配置错误。这里必须判不匹配而不是"视为未参与"——
+     * 后者会让一条残缺规则（op 写对、值忘了填）命中所有窗口，是最坏的失败模式。
+     * 加载阶段由 woodland_rule_set_validate() 拦下这种规则，但引擎不能依赖它。
+     */
     if (!cond->value) {
-        return true; /* 写了 op 却没给值：视为未参与（配置错误由检查器拦） */
+        return false;
     }
     if (!value) {
         return false;

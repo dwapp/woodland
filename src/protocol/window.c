@@ -67,7 +67,13 @@ static void window_handle_set_tag(struct wl_listener *listener, void *data) {
         return;
     }
     /* 只记录，不参与规则匹配：窗口规则还没做，存下来至少能在 wctl 里看到 */
-    woodland_view_set_tag(view, event->tag);
+    /*
+     * 协议里 tag 是必填字符串，没有独立的"撤销"请求，空串就是撤销。
+     * 转成 NULL 再下发，避免 view->tag 留下空串：空串不是 NULL，会让
+     * "有没有 tag" 的判断、规则的 match.tag 与 explain 输出都出现歧义。
+     */
+    const char *tag = (event->tag && event->tag[0] != '\0') ? event->tag : NULL;
+    woodland_view_set_tag(view, tag);
     (void)window;
 }
 

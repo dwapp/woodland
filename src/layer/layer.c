@@ -74,11 +74,63 @@ static bool layer_scope_is_desktop(enum woodland_layer_scope scope)
  *
  * 实现用"稳定分区 + 重挂"：先按原顺序收集两类节点（命中 scope 的 / 其余），
  * 再依次 reinsert 到树尾。相对顺序由收集顺序保证，天然幂等。
+ *
+ * 幂等不等于免费：本函数被每次 arrange 调用（每个输出每次布局），而重挂
+ * 每次都走一遍 O(n) 快照 + O(n) raise/lower。wlroots 侧对"位置没变"有短路
+ * （place_above 判 link.prev == sibling 就直接返回），所以顺序正确时不会产生
+ * damage，但快照与链表遍历照跑不误。这里先扫一遍判"已经就绪"就早退，
+ * 把稳态开销降到一次纯读遍历——也让"本函数不会改顺序"在代码里显式化，
+ * 而不是依赖库内的短路实现。
  */
+static bool layer_scope_z_is_settled(const struct wlr_scene_tree *tree)
+{
+    /*
+     * 就绪的形态（自底向上）：
+     *   launchpad* other* desktop*
+     *
+     * 这正是 reorder_layer_by_scope() 的不动点：它先把 desktop 逐个
+     * raise_to_top（desktop 群落到最上、内部保持收集顺序），再把 launchpad 群
+     * 逆序 lower_to_bottom（沉到最底、内部同样保持收集顺序），中间的 other
+     * 节点相对顺序完全不动。
+     *
+     * 所以判据只需要"类别序列单调不减"——各类别**内部**的顺序由重排函数自己
+     * 保证不变，任何内部排列都是不动点，不需要（也无法）在这里复述。
+     *
+     * 注意 launchpad 与 quick-launchpad 属于同一类：它们是一起被收集、一起
+     * 逆序压底的，彼此的相对顺序由收集顺序决定，test_layer 钉住的
+     * `launchpad < quick` 就是这么来的。
+     */
+    int phase = 0; /* 0 launchpad / 1 other / 2 desktop */
+    const struct wlr_scene_node *node;
+    wl_list_for_each(node, &tree->children, link)
+    {
+        const struct woodland_layer_surface *layer = node->data;
+        if (!layer) {
+            continue;
+        }
+        int want;
+        if (layer_scope_is_launchpad(layer->scope)) {
+            want = 0;
+        } else if (layer_scope_is_desktop(layer->scope)) {
+            want = 2;
+        } else {
+            want = 1;
+        }
+        if (want < phase) {
+            return false; /* 类别顺序回退 = 还没整理好 */
+        }
+        phase = want;
+    }
+    return true;
+}
+
 static void reorder_layer_by_scope(struct wlr_scene_tree *tree)
 {
     if (!tree) {
         return;
+    }
+    if (layer_scope_z_is_settled(tree)) {
+        return; /* 稳态：不改顺序，也不做 O(n) 重挂 */
     }
 
     /* 1. 快照：把命中 desktop / launchpad 的节点按原顺序收集起来 */
@@ -94,13 +146,14 @@ static void reorder_layer_by_scope(struct wlr_scene_tree *tree)
         if (!layer) {
             continue;
         }
+        struct wl_array *bucket = NULL;
         if (layer_scope_is_desktop(layer->scope)) {
-            struct wlr_scene_node **e = wl_array_add(&desktop, sizeof(*e));
-            if (e) {
-                *e = node;
-            }
+            bucket = &desktop;
         } else if (layer_scope_is_launchpad(layer->scope)) {
-            struct wlr_scene_node **e = wl_array_add(&launchpad, sizeof(*e));
+            bucket = &launchpad;
+        }
+        if (bucket) {
+            struct wlr_scene_node **e = wl_array_add(bucket, sizeof(*e));
             if (e) {
                 *e = node;
             }
@@ -108,9 +161,10 @@ static void reorder_layer_by_scope(struct wlr_scene_tree *tree)
     }
 
     /*
-     * 2. 先抬 desktop 到顶层（保持收集顺序），再把 launchpad 压到底层
+     * 2. 先抬 desktop 到顶层（保持收集顺序），再把 launchpad 群压到底层
      *    （逆序压，才能让收集顺序 1..n 在最终链表里仍是 1..n）。
-     *    两者分属 Background / Top，实际每层只走一条分支。
+     *    launchpad 与 quick-launchpad 在同一个数组里，所以两者之间的相对
+     *    顺序也是收集顺序（test_layer 钉住 launchpad < quick）。
      */
     struct wlr_scene_node **it;
     wl_array_for_each(it, &desktop) {

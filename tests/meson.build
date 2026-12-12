@@ -373,6 +373,9 @@ if get_option('test').enabled()
   endif
 
   # treeland-dde-shell-unstable-v2
+  # smoke-tag 需要 dde_shell_probe 提供 always_on_top 基线窗口；缺依赖时保持 disabler，
+  # 对应的测试直接不注册，而不是让 configure 失败。
+  dde_shell_probe_bin = disabler()
   dde_shell_xml = meson.project_source_root() / 'protocols' / 'treeland' / 'treeland-dde-shell-unstable-v2.xml'
   if wayland_client_dep.found() and wayland_scanner.found() and fs.exists(dde_shell_xml) and wp_datadir != ''
     dde_shell_xdg_xml = wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml'
@@ -398,6 +401,7 @@ if get_option('test').enabled()
       ]
       dde_shell_probe = executable('dde_shell_probe', dde_shell_probe_srcs,
                                    dependencies: [wayland_client_dep])
+      dde_shell_probe_bin = dde_shell_probe
       test('smoke-dde-shell',
            find_program('sh'),
            args: [meson.current_source_dir() / 'smoke' / 'run_dde_shell_smoke.sh',
@@ -589,6 +593,44 @@ if get_option('test').enabled()
            suite: ['smoke', 'quick'],
            is_parallel: false,
            timeout: 90)
+
+      # xdg-toplevel-tag：tag 特判的整条链（专用场景树归属、z 序、焦点回落）。
+      # 探针在 map **之后**设/清 tag——这正是"tag 晚于 first_map 到达"的路径，
+      # 也是规则重求值与 set_tag 收敛逻辑唯一能被真实客户端走到的入口。
+      tag_probe_srcs = [
+        'smoke/tag_probe.c',
+        custom_target('tag-probe-xdg-shell-header',
+          input: wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml',
+          output: 'tag-probe-xdg-shell-client-protocol.h',
+          command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+        custom_target('tag-probe-xdg-shell-code',
+          input: wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml',
+          output: 'tag-probe-xdg-shell-protocol.c',
+          command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+      ]
+      tag_xml = wp_datadir / 'staging' / 'xdg-toplevel-tag' / 'xdg-toplevel-tag-v1.xml'
+      if fs.exists(tag_xml) and not is_disabler(dde_shell_probe_bin)
+        tag_probe_srcs += custom_target('tag-probe-tag-header',
+          input: tag_xml,
+          output: 'xdg-toplevel-tag-v1-client-protocol.h',
+          command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+        tag_probe_srcs += custom_target('tag-probe-tag-code',
+          input: tag_xml,
+          output: 'xdg-toplevel-tag-v1-protocol.c',
+          command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+        tag_probe_bin = executable('tag_probe', tag_probe_srcs,
+                                   dependencies: [wayland_client_dep])
+        test('smoke-tag',
+             find_program('sh'),
+             args: [meson.current_source_dir() / 'smoke' / 'run_tag_smoke.sh',
+                    woodland_bin.full_path(),
+                    wctl_bin.full_path(),
+                    tag_probe_bin.full_path(),
+                    dde_shell_probe_bin.full_path()],
+             suite: ['smoke', 'quick'],
+             is_parallel: false,
+             timeout: 90)
+      endif
 
       # 无障碍放大镜：写命令 + seat 键位路径
       test('smoke-magnifier',

@@ -58,11 +58,19 @@ void woodland_rule_info_from_view(struct woodland_rule_view_info *info,
 
     /*
      * floating 语义取"用户看到的：这个窗口是不是自由浮动的"，即是否被布局
-     * 接管的反面。注意这里读的是**布局判据的当前结论**，而不是 policy 本身
-     * ——policy 里若写了 floating，wants_tiling 会据此返回 false，于是 next
-     * 次求值时 floating 条件自然为真。单向，无自指（见 docs/window-rules.md §4.3.1）。
+     * 接管的反面。
+     *
+     * 自指风险：wants_tiling() 内部会读 view->policy.floating。若规则同时写了
+     * `floating = true` 条件与 `floating = true` 效果，第一次求值时读到的还是旧
+     * policy（通常 UNSET），条件可能不成立；效果生效后**再次求值**就会读到
+     * TRI_TRUE，条件变成立 —— 结论随求值次数振荡。
+     *
+     * 当前是 INITIAL 模型（只在 first_map 求值一次），所以不会触发；但 reload /
+     * 元数据变化回到这里重求值时就会。这里改用"看不见 policy"的判据，
+     * floating 条件只反映规则之外的事实，与求值次数无关。
      */
-    info->floating = !woodland_layout_view_wants_tiling(view, view->workspace);
+    info->floating = !woodland_layout_view_wants_tiling_ignoring_policy(view,
+                                                                       view->workspace);
 
     info->maximized = view->presentation.mode == WOODLAND_VIEW_MODE_MAXIMIZED;
     info->fullscreen = view->presentation.mode == WOODLAND_VIEW_MODE_FULLSCREEN;
@@ -80,11 +88,8 @@ void woodland_rule_evaluate_view(struct woodland_view *view)
     }
     const struct woodland_rule_set *set = &view->server->rule_set;
     if (!set->rules || set->count == 0) {
-        /* 没有配置任何规则：policy 保持全零（= 全部走默认），别留下上一次的残渣 */
-        memset(&view->policy, 0, sizeof(view->policy));
-        for (int i = 0; i < WOODLAND_POLICY_PROP_COUNT; i++) {
-            view->policy.source[i].rule_index = -1;
-        }
+        /* 没有配置任何规则：policy 回到"全部默认"，别留下上一次的残渣 */
+        woodland_view_policy_reset(&view->policy);
         return;
     }
 
@@ -113,7 +118,7 @@ static void apply_always_on_top(struct woodland_view *view, enum woodland_tri wa
     struct woodland_tri_decode d = woodland_tri_decode(want);
     if (d.set && view->always_on_top != d.value) {
         woodland_view_set_always_on_top(view, d.value);
-        woodland_trace_add("rule", view->id, "always_on_top %d->%d", d_prev.set,
+        woodland_trace_add("rule", view->id, "always_on_top %d->%d", d_prev.value,
                            d.value);
     }
 }
@@ -212,7 +217,27 @@ void woodland_rule_apply_view(struct woodland_view *view, const struct woodland_
      * 都在 SSD 创建时读 policy，不需要在这里主动触发回调。
      */
 
-    apply_maximized(view, view->policy.maximized);
-    apply_fullscreen(view, view->policy.fullscreen);
+    /*
+     * maximized 与 fullscreen 都走 woodland_view_set_mode()，后者是覆盖式赋值
+     * （不是叠加），所以两条规则分别要求两者时，谁后调谁赢——结果取决于代码
+     * 顺序，这不可接受。裁决规则：**fullscreen 覆盖 maximized**。
+     *
+     * 依据是全仓的既有语义：最大化窗口再请求全屏时，退出全屏要回到最大化态
+     * （presentation.mode 只有一个字段，无法同时表达两者）；反过来说
+     * "同时要求两者"时保留更严格的那个，退出全屏后窗口仍是最大化，
+     * 与用户"既要又全屏"的意图偏差最小。
+     */
+    bool want_max = woodland_tri_decode(view->policy.maximized).set &&
+                    woodland_tri_decode(view->policy.maximized).value;
+    bool want_fs = woodland_tri_decode(view->policy.fullscreen).set &&
+                   woodland_tri_decode(view->policy.fullscreen).value;
+    if (want_max && want_fs) {
+        woodland_trace_add("rule", view->id,
+                           "maximized+fullscreen both true, fullscreen wins");
+        apply_fullscreen(view, view->policy.fullscreen);
+    } else {
+        apply_maximized(view, view->policy.maximized);
+        apply_fullscreen(view, view->policy.fullscreen);
+    }
     apply_minimized(view, view->policy.minimized);
 }
