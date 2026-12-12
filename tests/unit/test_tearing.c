@@ -14,7 +14,6 @@
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_output_layout.h>
-#include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_tearing_control_v1.h>
 
@@ -26,6 +25,7 @@
 #include "output.h"
 #include "placement.h"
 #include "protocol.h"
+#include "scene.h"
 #include "seat.h"
 #include "session_lock.h"
 #include "tearing-control-v1-client-protocol.h"

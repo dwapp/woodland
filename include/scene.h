@@ -20,4 +20,14 @@
 #include <wlr/types/wlr_scene.h>
 #endif
 
+static inline const float *woodland_scene_rect_color(
+        const struct wlr_scene_rect *rect)
+{
+#if WOODLAND_HAVE_EFFECTS
+    return rect->fill.solid_color;
+#else
+    return rect->color;
+#endif
+}
+
 #endif /* WOODLAND_SCENE_H */

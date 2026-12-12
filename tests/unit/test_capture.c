@@ -19,11 +19,15 @@ int main(void) {
     assert(server.screencopy_manager);
     assert(server.image_copy_capture_manager);
     assert(server.output_capture_source_manager);
+    assert(server.output_capture_request.link.prev);
+    assert(server.output_capture_request.link.next);
     assert(server.toplevel_capture_manager);
     assert(server.toplevel_capture_request.link.prev);
     assert(server.toplevel_capture_request.link.next);
 
     woodland_capture_finish(&server);
+    assert(server.output_capture_request.link.prev == NULL);
+    assert(server.output_capture_request.link.next == NULL);
     assert(server.toplevel_capture_request.link.prev == NULL);
     assert(server.toplevel_capture_request.link.next == NULL);
 

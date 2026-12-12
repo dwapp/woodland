@@ -149,7 +149,7 @@ int main(void)
     wl_list_for_each(out_cur, &out->cursors, link) {
         assert(!out_cur->enabled);
     }
-    wl_signal_emit_mutable(&constraint.events.destroy, &constraint);
+    wl_signal_emit_mutable(&constraint.events.destroy, NULL);
     assert(server.current_constraint == NULL);
     wl_list_for_each(out_cur, &out->cursors, link) {
         assert(out_cur->enabled);

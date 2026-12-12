@@ -49,9 +49,10 @@ static void handle_constraint_destroy(struct wl_listener *listener, void *data)
 {
     struct woodland_server *server =
         wl_container_of(listener, server, constraint_destroy);
-    struct wlr_pointer_constraint_v1 *constraint = data;
+    struct wlr_pointer_constraint_v1 *constraint = server->current_constraint;
+    (void)data;
 
-    if (server->current_constraint == constraint) {
+    if (constraint) {
         bool was_locked = (constraint->type == WLR_POINTER_CONSTRAINT_V1_LOCKED);
         warp_cursor_to_constraint_hint(server, constraint);
         if (server->constraint_commit.link.prev) {

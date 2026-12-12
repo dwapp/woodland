@@ -24,7 +24,6 @@
 #include <wlr/types/wlr_fixes.h>
 #include <wlr/types/wlr_fractional_scale_v1.h>
 #include <wlr/types/wlr_output_layout.h>
-#include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_security_context_v1.h>
 #include <wlr/types/wlr_single_pixel_buffer_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
@@ -33,6 +32,7 @@
 #include "config.h"
 #include "cursor.h"
 #include "ime.h"
+#include "scene.h"
 #include "layer.h"
 #include "output.h"
 #include "protocol.h"

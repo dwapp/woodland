@@ -1,0 +1,13 @@
+diff --git a/xwayland/xwm.c b/xwayland/xwm.c
+index f8a88ce5..08b2f185 100644
+--- a/xwayland/xwm.c
++++ b/xwayland/xwm.c
+@@ -2261,7 +2261,7 @@ static int x11_event_handler(int fd, uint32_t mask, void *data) {
+ 	}
+ 
+ 	int count = 0;
+-	if (mask & WL_EVENT_READABLE) {
++	if (mask == 0 || (mask & WL_EVENT_READABLE)) {
+ 		count = read_x11_events(xwm);
+ 		if (count) {
+ 			xwm_schedule_flush(xwm);
