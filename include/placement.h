@@ -259,20 +259,6 @@ void woodland_view_place_initial(struct woodland_view *view);
 void woodland_view_apply_outer_geometry(struct woodland_view *view,
                                         const struct wlr_box *box);
 
-/**
- * 把视图贴到指定的工作区边（左/右半屏、上边最大化、四角 1/4）。
- *
- * 会记录贴边前的外框，供再次拖动时恢复（见 view_unsnap_for_drag）。
- * 返回 false 表示该边组合不支持/窗口当前状态不允许。
- */
-bool woodland_view_snap_to(struct woodland_view *view, uint32_t edges);
-/**
- * 把视图贴到指定输出的指定边（左/右半屏、上边最大化、四角 1/4）。
- * output 为 NULL 时自动取视图当前所在输出。
- */
-bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
-                                  struct woodland_output *output);
-
 /** 贴边铺满预览状态序列化（供 wctl get_tree）。 */
 struct woodland_json;
 void woodland_snap_preview_status(struct woodland_server *server, struct woodland_json *out);

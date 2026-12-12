@@ -5,7 +5,7 @@
  * 收口窗口四维模型除基础生命周期外的主状态写入入口：
  *   1. Presentation：mode（NORMAL / MAXIMIZED / FULLSCREEN）与 minimized 正交管理；
  *   2. Focus：activated 与 attention 的状态写入及向客户端/SSD/FT 的统一投影；
- *   3. Placement / Snap：跨工作区迁移、always_on_top / DDE 角色同步与贴边清理；
+ *   3. Placement / Snap：跨工作区迁移、always_on_top / DDE 角色同步与贴边状态写入/清理；
  *   4. 状态变化或显式同步时，向 Scene、XDG / XWayland 协议、Foreign Toplevel、
  *      SSD/Effects 视觉装饰、输出归属、view_changed 与顶层 Layer Shell 做统一投影。
  */
@@ -15,6 +15,7 @@
 
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/util/edges.h>
 
 #include "scene.h"
 
@@ -31,6 +32,7 @@
 #include "shell_internal.h"
 #include "show_desktop.h"
 #include "ssd.h"
+#include "trace.h"
 #include "view.h"
 #include "window_switcher.h"
 #include "woodland.h"
@@ -330,6 +332,74 @@ void shell_view_reset_detached_state(struct woodland_view *view)
     view->pending_snap_edges = 0;
 }
 
+enum woodland_view_transition_result
+woodland_view_set_snap(struct woodland_view *view, uint32_t edges,
+                       struct woodland_output *output)
+{
+    if (!view || !view->server || !view->mapped || view->destroying || edges == 0) {
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
+    }
+    if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
+    }
+    if (!output) {
+        output = woodland_output_for_view(view);
+    }
+    if (!output) {
+        return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
+    }
+    struct wlr_box area;
+    woodland_output_workarea(output, &area);
+    if (area.width <= 0 || area.height <= 0) {
+        return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
+    }
+
+    /* 只有上边贴住 = 最大化：由 mode 单独表达，不再叠加 snapped_edges */
+    if (edges == WLR_EDGE_TOP) {
+        enum woodland_view_transition_result res =
+            woodland_view_set_mode(view, WOODLAND_VIEW_MODE_MAXIMIZED, output->wlr_output);
+        if (woodland_view_transition_ok(res)) {
+            woodland_trace_add("snap", view->id, "apply output=%s edges=top (maximize)",
+                               output->wlr_output ? output->wlr_output->name : "-");
+        }
+        return res;
+    }
+
+    struct wlr_box tile;
+    if (!woodland_snap_tile_box(&area, edges, &tile)) {
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
+    }
+    /* 仅从非贴边进入贴边时保存原始外框；连续在左右贴边之间切换不覆盖原始浮动几何 */
+    if (view->snapped_edges == 0) {
+        woodland_view_outer_box(view, &view->snap_saved_geometry);
+    }
+    view->snapped_edges = edges;
+    /*
+     * 贴边 = 离开布局成员表：先重建成员表，margins/SSD 才是贴边状态下的值，
+     * 否则 apply_outer_geometry 会按平铺成员的零边距算，把内容铺出贴边格子；
+     * 同时布局 detach 会把 tiled 清 0，因此必须先 relayout 再下发新的 tiled 边掩码。
+     */
+    view_relayout_workspace(view);
+    woodland_view_set_tiled(view, edges);
+    woodland_view_apply_outer_geometry(view, &tile);
+    /*
+     * 走统一投影而不是手搓 sync_visuals + emit + selfcheck：贴边不改 mode，
+     * 投影里那几步（场景可见性 / FT / 协议模式）此刻都是幂等的，但少写一遍就少一处漂移。
+     * configure 不必在此排程——request_size 的 wlr_xdg_toplevel_set_size() 与
+     * set_tiled() 各自都会 schedule_configure（见 shell.c 的 initialized 守卫注释）。
+     */
+    view_project_presentation(view, &(const struct view_projection_opts){
+        .sync_visuals = true,
+        .sync_outputs = true,
+        .emit_changed = true,
+        .selfcheck_reason = "snap",
+    });
+    woodland_trace_add("snap", view->id, "apply output=%s edges=%u tile=%dx%d at %d,%d",
+                       output->wlr_output ? output->wlr_output->name : "-",
+                       edges, tile.width, tile.height, tile.x, tile.y);
+    return WOODLAND_VIEW_TRANSITION_CHANGED;
+}
+
 void woodland_view_clear_snap(struct woodland_view *view)
 {
     if (!view) {
@@ -345,6 +415,7 @@ void woodland_view_clear_snap(struct woodland_view *view)
         woodland_view_set_tiled(view, 0);
         /* 撤掉贴边后窗口可能重新满足 wants_tiling：重建成员表让它回到布局里 */
         view_relayout_workspace(view);
+        woodland_selfcheck_schedule(view->server, "snap");
     }
 }
 

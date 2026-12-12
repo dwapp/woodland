@@ -25,7 +25,6 @@
 #include "output.h"
 #include "layout.h"
 #include "placement.h"
-#include "selfcheck.h"
 #include "shell_internal.h"
 #include "ssd.h"
 #include "trace.h"
@@ -961,66 +960,6 @@ void woodland_view_set_tiled(struct woodland_view *view, uint32_t edges)
             view->xdg_toplevel->scheduled.tiled = edges;
         }
     }
-}
-
-bool woodland_view_snap_to_output(struct woodland_view *view, uint32_t edges,
-                                  struct woodland_output *output)
-{
-    if (!view || !view->mapped || view->destroying || edges == 0) {
-        return false;
-    }
-    if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
-        return false;
-    }
-    if (!output) {
-        output = woodland_output_for_view(view);
-    }
-    if (!output) {
-        return false;
-    }
-    struct wlr_box area;
-    woodland_output_workarea(output, &area);
-    if (area.width <= 0 || area.height <= 0) {
-        return false;
-    }
-
-    /* 只有上边贴住 = 最大化：由 mode 单独表达，不再叠加 snapped_edges */
-    if (edges == WLR_EDGE_TOP) {
-        woodland_view_set_mode(view, WOODLAND_VIEW_MODE_MAXIMIZED, output->wlr_output);
-        woodland_trace_add("snap", view->id, "apply output=%s edges=top (maximize)",
-                           output->wlr_output ? output->wlr_output->name : "-");
-        return true;
-    }
-
-    struct wlr_box tile;
-    if (!woodland_snap_tile_box(&area, edges, &tile)) {
-        return false;
-    }
-    /* 仅从非贴边进入贴边时保存原始外框；连续在左右贴边之间切换不覆盖原始浮动几何 */
-    if (view->snapped_edges == 0) {
-        woodland_view_outer_box(view, &view->snap_saved_geometry);
-    }
-    view->snapped_edges = edges;
-    /*
-     * 贴边 = 离开布局成员表：先重建成员表，margins/SSD 才是贴边状态下的值，
-     * 否则 apply_outer_geometry 会按平铺成员的零边距算，把内容铺出贴边格子。
-     */
-    if (view->workspace) {
-        woodland_workspace_layout_arrange(view->workspace);
-    }
-    woodland_view_set_tiled(view, edges);
-    woodland_view_apply_outer_geometry(view, &tile);
-    woodland_view_sync_visuals(view);
-    woodland_selfcheck_schedule(view->server, "snap");
-    woodland_trace_add("snap", view->id, "apply output=%s edges=%u tile=%dx%d at %d,%d",
-                       output->wlr_output ? output->wlr_output->name : "-",
-                       edges, tile.width, tile.height, tile.x, tile.y);
-    return true;
-}
-
-bool woodland_view_snap_to(struct woodland_view *view, uint32_t edges)
-{
-    return woodland_view_snap_to_output(view, edges, NULL);
 }
 
 /* ==================== 尺寸限制 ==================== */

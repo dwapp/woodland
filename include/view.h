@@ -18,6 +18,7 @@
 #include "view_state.h"
 
 struct woodland_server;
+struct woodland_output;
 struct woodland_workspace;
 struct woodland_ssd;
 struct woodland_ssd_margins;
@@ -160,9 +161,10 @@ struct woodland_view {
     enum woodland_tearing_hint tearing_hint;
     /*
      * 贴边铺满（snap to edge）：
-     *   snapped_edges       当前贴住的边（WLR_EDGE_* 位掩码，0 = 未贴边）
-     *   pending_snap_edges  拖动中"松手就会贴"的边，释放时据此决策
-     *   snap_saved_geometry 贴边前的外框，拖出时按它恢复尺寸
+     *   snapped_edges       当前已提交的贴边状态（WLR_EDGE_* 位掩码，0 = 未贴边），
+     *                       仅由 view_state.c 的 woodland_view_set_snap()/clear_snap() 写入
+     *   pending_snap_edges  拖动中"松手就会贴"的临时交互意图，由 interactive.c 管理
+     *   snap_saved_geometry 贴边前的外框（已提交状态），拖出时按它恢复尺寸
      */
     uint32_t snapped_edges;
     uint32_t pending_snap_edges;
@@ -395,6 +397,20 @@ void woodland_view_move_to_workspace(struct woodland_view *view,
                                      struct woodland_workspace *target, bool follow);
 /** 同步 treeland-dde-shell role 与 always_on_top 状态，并在已映射时重排堆叠。 */
 void woodland_view_sync_dde_role(struct woodland_view *view, enum woodland_dde_shell_role role);
+/**
+ * 已提交 Snap 状态的唯一写入口：保存原始外框几何、更新 snapped_edges 与 tiled 状态、
+ * 退出/同步工作区布局成员表、应用目标贴边外框并刷新 SSD/Effects/信号与自检。
+ *
+ * output 为 NULL 时自动取视图当前所在输出。WLR_EDGE_TOP 遵循上边最大化规则，
+ * 转入 MAXIMIZED（避免同时处于 MAXIMIZED 与 TOP Snap 的双重状态）。
+ *
+ * 返回值沿用 view_set_mode 的转换结果约定（CHANGED / REJECTED / NO_OUTPUT）。
+ * 不做「已是该边就短路」的 UNCHANGED 分支：贴边状态与几何必须每次一起落，
+ * 否则会退化成「标志位说贴着边、几何被别处改掉了」的脱钩。
+ */
+enum woodland_view_transition_result woodland_view_set_snap(struct woodland_view *view,
+                                                            uint32_t edges,
+                                                            struct woodland_output *output);
 /** 清空贴边状态与临时目标，并向支持 tiled 的后端下发 cleared 通知。 */
 void woodland_view_clear_snap(struct woodland_view *view);
 enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *view);
