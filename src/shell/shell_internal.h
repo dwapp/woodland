@@ -27,10 +27,9 @@ struct wlr_box;
 
 /* ---- view_state.c ---- */
 
-/* 下面函数给 interactive.c / window_menu.c / toplevel_state.c 用：拖动恢复、贴边恢复、松手铺满、跨屏移动、句柄同步 */
+/* 下面函数给 interactive.c / window_menu.c / toplevel_state.c 用：拖动恢复、贴边恢复、松手铺满、句柄同步 */
 void shell_view_apply_geometry(struct woodland_view *view, const struct wlr_box *box);
 void shell_view_schedule_configure(struct woodland_view *view);
-void shell_view_move_restore_position(struct woodland_view *view, int x, int y);
 void shell_view_restore_to_geometry(struct woodland_view *view,
                                     const struct wlr_box *content_box);
 void shell_view_sync_foreign_toplevel_presentation(struct woodland_view *view);

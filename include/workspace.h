@@ -112,7 +112,12 @@ void woodland_workspace_switch_focus(struct woodland_server *server,
                                      bool restore_focus);
 
 /**
- * 将视图迁移到目标工作区（更新 view->workspace 并 reparent 场景树，不切换当前工作区）。
+ * 底层工作区迁移原语：更新 view->workspace、reparent 场景树并重排源/目标工作区布局
+ * （不处理 Z 序重排、工作区切换、焦点回退、Layer 可见性、view_changed 与自检）。
+ *
+ * 仅供 view_state.c 的 woodland_view_move_to_workspace() 调用；shell / action / UI
+ * 调用方必须使用 woodland_view_move_to_workspace() 或 woodland_view_move_to_output()，
+ * 避免绕开状态同步。
  */
 void woodland_workspace_move_view(struct woodland_view *view,
                                   struct woodland_workspace *target);

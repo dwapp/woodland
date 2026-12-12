@@ -15,10 +15,8 @@
 #include "layout.h"
 #include "magnifier.h"
 #include "multitask_view.h"
-#include "output.h"
 #include "placement.h"
 #include "scene.h"
-#include "shell_internal.h"
 #include "show_desktop.h"
 #include "ssd.h"
 #include "trace.h"
@@ -58,52 +56,6 @@ static void action_warp_for_interactive(struct woodland_server *server,
         y = node_y + content.y + content.height + margins.bottom;
     }
     wlr_cursor_warp(server->cursor, NULL, x, y);
-}
-
-static enum woodland_action_result action_move_to_output(struct woodland_view *view,
-                                                         struct woodland_output *target)
-{
-    if (!target || !target->wlr_output) {
-        return WOODLAND_ACTION_REJECTED;
-    }
-    struct woodland_server *server = view->server;
-    struct wlr_box workarea = {0};
-    woodland_output_workarea(target, &workarea);
-    if (woodland_view_mode(view) != WOODLAND_VIEW_MODE_NORMAL) {
-        shell_view_move_restore_position(view, workarea.x + 50, workarea.y + 50);
-        if (!woodland_view_transition_ok(
-                woodland_view_set_mode(view, woodland_view_mode(view), target->wlr_output))) {
-            return WOODLAND_ACTION_REJECTED;
-        }
-    } else {
-        if (view->snapped_edges != 0) {
-            woodland_view_clear_snap(view);
-        }
-        struct woodland_ssd_margins margins;
-        woodland_ssd_get_margins(view, &margins);
-        struct wlr_box cur;
-        woodland_view_content_box(view, &cur);
-        int outer_w = cur.width + margins.left + margins.right;
-        int outer_h = cur.height + margins.top + margins.bottom;
-        struct wlr_box new_box = {
-            .x = workarea.x + (workarea.width - outer_w) / 2,
-            .y = workarea.y + (workarea.height - outer_h) / 2,
-            .width = outer_w,
-            .height = outer_h,
-        };
-        woodland_view_apply_outer_geometry(view, &new_box);
-        shell_view_schedule_configure(view);
-        woodland_view_sync_visuals(view);
-    }
-    woodland_view_update_outputs(view);
-    /* 跨输出移动时，工作区归属也要跟着目标输出走，否则视图会留在原输出的组里。 */
-    struct woodland_workspace *target_ws =
-        woodland_workspace_active_for_output(server, target);
-    if (target_ws) {
-        woodland_workspace_move_view(view, target_ws);
-    }
-    woodland_focus_view(view, true);
-    return WOODLAND_ACTION_OK;
 }
 
 enum woodland_action_result woodland_action_run(struct woodland_server *server,
@@ -176,7 +128,9 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
             woodland_window_menu_show_for_view(view);
             return WOODLAND_ACTION_OK;
         case WOODLAND_ACTION_MOVE_TO_OUTPUT:
-            return action_move_to_output(view, req->output);
+            return woodland_view_transition_ok(woodland_view_move_to_output(view, req->output))
+                       ? WOODLAND_ACTION_OK
+                       : WOODLAND_ACTION_REJECTED;
         case WOODLAND_ACTION_MOVE_TO_WORKSPACE:
             if (!req->workspace) {
                 return WOODLAND_ACTION_NO_WORKSPACE;

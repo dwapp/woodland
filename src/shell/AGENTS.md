@@ -7,7 +7,7 @@
 - `src/shell/view_state.c`：四维模型核心状态写入口与统一投影：
   - **Presentation**（`mode` 与 `minimized` 正交、`restore_geometry` 记忆，统一投影至 Scene/协议/FT/SSD/Effects/顶层 Layer Shell）；
   - **Focus 激活/注意**（`woodland_view_set_activated` 三态统一同步、`woodland_view_set_attention`）；
-  - **Placement / Snap 迁移与边界**（`woodland_view_move_to_workspace`、`woodland_view_set_always_on_top`、`woodland_view_sync_dde_role`、`woodland_view_set_snap`、`woodland_view_clear_snap`，保持 `mode != NORMAL` 与 `snapped_edges` 互斥，`WLR_EDGE_TOP` 转入 `MAXIMIZED` 而不残留 `snapped_edges`）。
+  - **Placement / Snap 迁移与边界**（`woodland_view_move_to_workspace`、`woodland_view_move_to_output`、`woodland_view_set_always_on_top`、`woodland_view_sync_dde_role`、`woodland_view_set_snap`、`woodland_view_clear_snap`，保持 `mode != NORMAL` 与 `snapped_edges` 互斥，`WLR_EDGE_TOP` 转入 `MAXIMIZED` 而不残留 `snapped_edges`）。
 - `src/shell/focus.c`：聚焦策略、焦点回退、Z 序堆叠与模态对话框接管。
 - `src/shell/toplevel_state.c`：窗口元信息（`title`/`app_id`/`tag`/`parent`）、协议请求监听器、foreign-toplevel 句柄生命周期与输出归属跟踪。
 - `src/shell/placement.c`：新窗口初始摆位策略、外框几何与贴边吸附几何计算。
