@@ -1,0 +1,785 @@
+diff --git a/include/render/color.h b/include/render/color.h
+index 60c841d..613b69f 100644
+--- a/include/render/color.h
++++ b/include/render/color.h
+@@ -1,65 +1,14 @@
+ #ifndef RENDER_COLOR_H
+ #define RENDER_COLOR_H
+ 
+-#include <stdint.h>
+ #include <wlr/render/color.h>
+-#include <wlr/util/addon.h>
+-
+-enum wlr_color_transform_type {
+-	COLOR_TRANSFORM_INVERSE_EOTF,
+-	COLOR_TRANSFORM_LCMS2,
+-	COLOR_TRANSFORM_LUT_3X1D,
+-	COLOR_TRANSFORM_MATRIX,
+-	COLOR_TRANSFORM_PIPELINE,
+-};
+-
+-struct wlr_color_transform {
+-	int ref_count;
+-	struct wlr_addon_set addons; // per-renderer helper state
+-
+-	enum wlr_color_transform_type type;
+-};
+-
+-struct wlr_color_transform_inverse_eotf {
+-	struct wlr_color_transform base;
+-
+-	enum wlr_color_transfer_function tf;
+-};
+-
+-/**
+- * The formula is approximated via three 1D look-up tables. The flat lut_3x1d
+- * array has a length of 3 * dim.
+- *
+- * The offset of a color value for a given channel and color index is:
+- *
+- *     offset = channel_index * dim + color_index
+- */
+-struct wlr_color_transform_lut_3x1d {
+-	struct wlr_color_transform base;
+-
+-	uint16_t *lut_3x1d;
+-	size_t dim;
+-};
+-
+-struct wlr_color_transform_matrix {
+-	struct wlr_color_transform base;
+-
+-	float matrix[9];
+-};
+-
+-struct wlr_color_transform_pipeline {
+-	struct wlr_color_transform base;
+-
+-	struct wlr_color_transform **transforms;
+-	size_t len;
+-};
+ 
+ void wlr_color_transform_init(struct wlr_color_transform *tr,
+ 	enum wlr_color_transform_type type);
+ 
+ /**
+  * Get a struct wlr_color_transform_lcms2 from a generic struct wlr_color_transform.
+- * Asserts that the base type is COLOR_TRANSFORM_LCMS2.
++ * Asserts that the base type is WLR_COLOR_TRANSFORM_LCMS2.
+  */
+ struct wlr_color_transform_lcms2 *color_transform_lcms2_from_base(
+ 	struct wlr_color_transform *tr);
+@@ -72,21 +21,6 @@ void color_transform_lcms2_finish(struct wlr_color_transform_lcms2 *tr);
+ void color_transform_lcms2_eval(struct wlr_color_transform_lcms2 *tr,
+ 	float out[static 3], const float in[static 3]);
+ 
+-/**
+- * Gets a wlr_color_transform_inverse_eotf from a generic wlr_color_transform.
+- * Asserts that the base type is COLOR_TRANSFORM_INVERSE_EOTF
+- */
+-struct wlr_color_transform_inverse_eotf *wlr_color_transform_inverse_eotf_from_base(
+-	struct wlr_color_transform *tr);
+-
+-/**
+- * Get a struct wlr_color_transform_lut_3x1d from a generic
+- * struct wlr_color_transform. Asserts that the base type is
+- * COLOR_TRANSFORM_LUT_3X1D.
+- */
+-struct wlr_color_transform_lut_3x1d *color_transform_lut_3x1d_from_base(
+-	struct wlr_color_transform *tr);
+-
+ /**
+  * Create a simplified / normalized wlr_color_transform pipeline.
+  * `transforms` may contain NULL transforms, they will be interpreted as the
+diff --git a/include/scenefx/types/wlr_scene.h b/include/scenefx/types/wlr_scene.h
+index c7e1f17..dcc12c7 100644
+--- a/include/scenefx/types/wlr_scene.h
++++ b/include/scenefx/types/wlr_scene.h
+@@ -117,6 +117,11 @@ struct wlr_scene_tree {
+ 	struct wlr_scene_node node;
+ 
+ 	struct wl_list children; // wlr_scene_node.link
++
++	struct {
++		struct wlr_box bounding_box;
++		bool bounding_box_valid;
++	} WLR_PRIVATE;
+ };
+ 
+ /** The root scene-graph node. */
+@@ -242,8 +247,6 @@ struct wlr_scene_buffer {
+ 
+ 	struct {
+ 		struct wl_signal outputs_update; // struct wlr_scene_outputs_update_event
+-		struct wl_signal output_enter; // struct wlr_scene_output
+-		struct wl_signal output_leave; // struct wlr_scene_output
+ 		struct wl_signal output_sample; // struct wlr_scene_output_sample_event
+ 		struct wl_signal frame_done; // struct wlr_scene_frame_done_event
+ 	} events;
+diff --git a/include/types/wlr_scene.h b/include/types/wlr_scene.h
+index c4b40cd..1f1cd60 100644
+--- a/include/types/wlr_scene.h
++++ b/include/types/wlr_scene.h
+@@ -5,8 +5,16 @@
+ 
+ struct wlr_scene *scene_node_get_root(struct wlr_scene_node *node);
+ 
++bool scene_node_get_extents(struct wlr_scene_node *node, struct wlr_box *box);
++
+ void scene_node_get_size(struct wlr_scene_node *node, int *width, int *height);
+ 
++typedef bool (*scene_node_box_iterator_func_t)(struct wlr_scene_node *node,
++	int sx, int sy, void *data);
++
++bool scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box,
++	scene_node_box_iterator_func_t iterator, void *user_data);
++
+ void scene_surface_set_clip(struct wlr_scene_surface *surface, struct wlr_box *clip);
+ 
+ #endif
+diff --git a/meson.build b/meson.build
+index 0502b77..6062c0a 100644
+--- a/meson.build
++++ b/meson.build
+@@ -88,8 +88,8 @@ wayland_server = dependency('wayland-server',
+ )
+ 
+ wlroots_options = [ 'examples=false' ]
+-wlroots_version = ['>=0.20.0', '<0.21.0']
+-wlroots = dependency('wlroots-0.20',
++wlroots_version = ['>=0.21.0', '<0.22.0']
++wlroots = dependency('wlroots-0.21',
+ 	version: wlroots_version,
+ 	default_options: wlroots_options,
+ 	required: false,
+diff --git a/render/color.c b/render/color.c
+index e89fab2..3dbbf52 100644
+--- a/render/color.c
++++ b/render/color.c
+@@ -35,7 +35,7 @@ struct wlr_color_transform *wlr_color_transform_init_linear_to_inverse_eotf(
+ 	if (!tx) {
+ 		return NULL;
+ 	}
+-	wlr_color_transform_init(&tx->base, COLOR_TRANSFORM_INVERSE_EOTF);
++	wlr_color_transform_init(&tx->base, WLR_COLOR_TRANSFORM_INVERSE_EOTF);
+ 	tx->tf = tf;
+ 	return &tx->base;
+ }
+@@ -56,7 +56,7 @@ struct wlr_color_transform *wlr_color_transform_init_lut_3x1d(size_t dim,
+ 		free(lut_3x1d);
+ 		return NULL;
+ 	}
+-	wlr_color_transform_init(&tx->base, COLOR_TRANSFORM_LUT_3X1D);
++	wlr_color_transform_init(&tx->base, WLR_COLOR_TRANSFORM_LUT_3X1D);
+ 	tx->lut_3x1d = lut_3x1d;
+ 	tx->dim = dim;
+ 	return &tx->base;
+@@ -67,7 +67,7 @@ struct wlr_color_transform *wlr_color_transform_init_matrix(const float matrix[s
+ 	if (!tx) {
+ 		return NULL;
+ 	}
+-	wlr_color_transform_init(&tx->base, COLOR_TRANSFORM_MATRIX);
++	wlr_color_transform_init(&tx->base, WLR_COLOR_TRANSFORM_MATRIX);
+ 	memcpy(tx->matrix, matrix, sizeof(tx->matrix));
+ 	return &tx->base;
+ }
+@@ -86,7 +86,7 @@ struct wlr_color_transform *wlr_color_transform_init_pipeline(
+ 		free(copy);
+ 		return NULL;
+ 	}
+-	wlr_color_transform_init(&tx->base, COLOR_TRANSFORM_PIPELINE);
++	wlr_color_transform_init(&tx->base, WLR_COLOR_TRANSFORM_PIPELINE);
+ 
+ 	for (size_t i = 0; i < len; i++) {
+ 		assert(transforms[i] != NULL);
+@@ -101,19 +101,20 @@ struct wlr_color_transform *wlr_color_transform_init_pipeline(
+ 
+ static void color_transform_destroy(struct wlr_color_transform *tr) {
+ 	switch (tr->type) {
+-	case COLOR_TRANSFORM_INVERSE_EOTF:
+-	case COLOR_TRANSFORM_MATRIX:
++	case WLR_COLOR_TRANSFORM_INVERSE_EOTF:
++	case WLR_COLOR_TRANSFORM_MATRIX:
+ 		break;
+-	case COLOR_TRANSFORM_LCMS2:
++	case WLR_COLOR_TRANSFORM_LCMS2:
+ 		color_transform_lcms2_finish(color_transform_lcms2_from_base(tr));
+ 		break;
+-	case COLOR_TRANSFORM_LUT_3X1D:;
+-		struct wlr_color_transform_lut_3x1d *lut_3x1d = color_transform_lut_3x1d_from_base(tr);
++	case WLR_COLOR_TRANSFORM_LUT_3X1D:;
++		struct wlr_color_transform_lut_3x1d *lut_3x1d =
++			wlr_color_transform_lut_3x1d_from_base(tr);
+ 		free(lut_3x1d->lut_3x1d);
+ 		break;
+-	case COLOR_TRANSFORM_PIPELINE:;
++	case WLR_COLOR_TRANSFORM_PIPELINE:;
+ 		struct wlr_color_transform_pipeline *pipeline =
+-			wl_container_of(tr, pipeline, base);
++			wlr_color_transform_pipeline_from_base(tr);
+ 		for (size_t i = 0; i < pipeline->len; i++) {
+ 			wlr_color_transform_unref(pipeline->transforms[i]);
+ 		}
+@@ -142,18 +143,32 @@ void wlr_color_transform_unref(struct wlr_color_transform *tr) {
+ 
+ struct wlr_color_transform_inverse_eotf *wlr_color_transform_inverse_eotf_from_base(
+ 		struct wlr_color_transform *tr) {
+-	assert(tr->type == COLOR_TRANSFORM_INVERSE_EOTF);
++	assert(tr->type == WLR_COLOR_TRANSFORM_INVERSE_EOTF);
+ 	struct wlr_color_transform_inverse_eotf *inverse_eotf = wl_container_of(tr, inverse_eotf, base);
+ 	return inverse_eotf;
+ }
+ 
+-struct wlr_color_transform_lut_3x1d *color_transform_lut_3x1d_from_base(
++struct wlr_color_transform_lut_3x1d *wlr_color_transform_lut_3x1d_from_base(
+ 		struct wlr_color_transform *tr) {
+-	assert(tr->type == COLOR_TRANSFORM_LUT_3X1D);
++	assert(tr->type == WLR_COLOR_TRANSFORM_LUT_3X1D);
+ 	struct wlr_color_transform_lut_3x1d *lut_3x1d = wl_container_of(tr, lut_3x1d, base);
+ 	return lut_3x1d;
+ }
+ 
++struct wlr_color_transform_matrix *wlr_color_transform_matrix_from_base(
++		struct wlr_color_transform *tr) {
++	assert(tr->type == WLR_COLOR_TRANSFORM_MATRIX);
++	struct wlr_color_transform_matrix *matrix = wl_container_of(tr, matrix, base);
++	return matrix;
++}
++
++struct wlr_color_transform_pipeline *wlr_color_transform_pipeline_from_base(
++		struct wlr_color_transform *tr) {
++	assert(tr->type == WLR_COLOR_TRANSFORM_PIPELINE);
++	struct wlr_color_transform_pipeline *pipeline = wl_container_of(tr, pipeline, base);
++	return pipeline;
++}
++
+ static float srgb_eval_inverse_eotf(float x) {
+ 	// See https://www.w3.org/Graphics/Color/srgb
+ 	if (x <= 0.0031308) {
+@@ -242,22 +257,23 @@ static void multiply_matrix_vector(float out[static 3], float m[static 9], const
+ void wlr_color_transform_eval(struct wlr_color_transform *tr,
+ 		float out[static 3], const float in[static 3]) {
+ 	switch (tr->type) {
+-	case COLOR_TRANSFORM_INVERSE_EOTF:
++	case WLR_COLOR_TRANSFORM_INVERSE_EOTF:
+ 		color_transform_inverse_eotf_eval(wlr_color_transform_inverse_eotf_from_base(tr), out, in);
+ 		break;
+-	case COLOR_TRANSFORM_LCMS2:
++	case WLR_COLOR_TRANSFORM_LCMS2:
+ 		color_transform_lcms2_eval(color_transform_lcms2_from_base(tr), out, in);
+ 		break;
+-	case COLOR_TRANSFORM_LUT_3X1D:
+-		color_transform_lut_3x1d_eval(color_transform_lut_3x1d_from_base(tr), out, in);
++	case WLR_COLOR_TRANSFORM_LUT_3X1D:
++		color_transform_lut_3x1d_eval(wlr_color_transform_lut_3x1d_from_base(tr), out, in);
+ 		break;
+-	case COLOR_TRANSFORM_MATRIX:;
+-		struct wlr_color_transform_matrix *matrix = wl_container_of(tr, matrix, base);
++	case WLR_COLOR_TRANSFORM_MATRIX:;
++		struct wlr_color_transform_matrix *matrix =
++			wlr_color_transform_matrix_from_base(tr);
+ 		multiply_matrix_vector(out, matrix->matrix, in);
+ 		break;
+-	case COLOR_TRANSFORM_PIPELINE:;
++	case WLR_COLOR_TRANSFORM_PIPELINE:;
+ 		struct wlr_color_transform_pipeline *pipeline =
+-			wl_container_of(tr, pipeline, base);
++			wlr_color_transform_pipeline_from_base(tr);
+ 		float color[3];
+ 		memcpy(color, in, sizeof(color));
+ 		for (size_t i = 0; i < pipeline->len; i++) {
+@@ -277,9 +293,9 @@ static size_t color_transform_compose_collect(struct wlr_color_transform **out,
+ 			continue;
+ 		}
+ 
+-		if (transform->type == COLOR_TRANSFORM_PIPELINE) {
+-			struct wlr_color_transform_pipeline *pipeline = wl_container_of(transform,
+-				pipeline, base);
++		if (transform->type == WLR_COLOR_TRANSFORM_PIPELINE) {
++			struct wlr_color_transform_pipeline *pipeline =
++				wlr_color_transform_pipeline_from_base(transform);
+ 			count += color_transform_compose_collect(out, out_capacity,
+ 				pipeline->transforms, pipeline->len);
+ 		} else {
+diff --git a/render/color_lcms2.c b/render/color_lcms2.c
+index 39e16cd..9da7945 100644
+--- a/render/color_lcms2.c
++++ b/render/color_lcms2.c
+@@ -81,7 +81,7 @@ struct wlr_color_transform *wlr_color_transform_init_linear_to_icc(
+ 		cmsDeleteTransform(lcms_tr);
+ 		goto error_ctx;
+ 	}
+-	wlr_color_transform_init(&tx->base, COLOR_TRANSFORM_LCMS2);
++	wlr_color_transform_init(&tx->base, WLR_COLOR_TRANSFORM_LCMS2);
+ 
+ 	tx->ctx = ctx;
+ 	tx->lcms = lcms_tr;
+@@ -102,7 +102,7 @@ void color_transform_lcms2_finish(struct wlr_color_transform_lcms2 *tr) {
+ 
+ struct wlr_color_transform_lcms2 *color_transform_lcms2_from_base(
+ 		struct wlr_color_transform *tr) {
+-	assert(tr->type == COLOR_TRANSFORM_LCMS2);
++	assert(tr->type == WLR_COLOR_TRANSFORM_LCMS2);
+ 	struct wlr_color_transform_lcms2 *lcms2 = wl_container_of(tr, lcms2, base);
+ 	return lcms2;
+ }
+diff --git a/types/scene/wlr_scene.c b/types/scene/wlr_scene.c
+index 899a9d1..ea89711 100644
+--- a/types/scene/wlr_scene.c
++++ b/types/scene/wlr_scene.c
+@@ -158,6 +158,111 @@ struct wlr_scene *scene_node_get_root(struct wlr_scene_node *node) {
+ 	return scene;
+ }
+ 
++static void scene_node_invalidate_bounding_box(struct wlr_scene_node *node) {
++	if (node->type == WLR_SCENE_NODE_TREE) {
++		struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
++		tree->bounding_box_valid = false;
++		tree->bounding_box = (struct wlr_box){0};
++	}
++
++	if (node->parent && node->parent->bounding_box_valid) {
++		scene_node_invalidate_bounding_box(&node->parent->node);
++	}
++}
++
++static bool scene_node_get_bounding_box(struct wlr_scene_node *node,
++		struct wlr_box *box) {
++	*box = (struct wlr_box){0};
++	if (!node->enabled) {
++		return false;
++	}
++
++	switch (node->type) {
++	case WLR_SCENE_NODE_TREE:;
++		struct wlr_scene_tree *scene_tree = wlr_scene_tree_from_node(node);
++		if (!scene_tree->bounding_box_valid) {
++			struct wlr_scene_node *child;
++			scene_tree->bounding_box = (struct wlr_box){0};
++
++			wl_list_for_each(child, &scene_tree->children, link) {
++				struct wlr_box child_box;
++				scene_node_get_bounding_box(child, &child_box);
++				child_box.x += child->x;
++				child_box.y += child->y;
++				wlr_box_bounds(&scene_tree->bounding_box,
++						&scene_tree->bounding_box, &child_box);
++			}
++
++			scene_tree->bounding_box_valid = true;
++		}
++		wlr_box_bounds(box, box, &scene_tree->bounding_box);
++		break;
++	case WLR_SCENE_NODE_BUFFER:;
++		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
++		struct wlr_box buffer_box = {0};
++		if (scene_buffer->dst_width > 0 && scene_buffer->dst_height > 0) {
++			buffer_box.width = scene_buffer->dst_width;
++			buffer_box.height = scene_buffer->dst_height;
++		} else {
++			buffer_box.width = scene_buffer->buffer_width;
++			buffer_box.height = scene_buffer->buffer_height;
++			wlr_output_transform_coords(scene_buffer->transform,
++					&buffer_box.width, &buffer_box.height);
++		}
++		wlr_box_bounds(box, box, &buffer_box);
++		break;
++	case WLR_SCENE_NODE_RECT:;
++		struct wlr_scene_rect *scene_rect = wlr_scene_rect_from_node(node);
++		struct wlr_box rect_box = {
++			.width = scene_rect->width,
++			.height = scene_rect->height,
++		};
++		wlr_box_bounds(box, box, &rect_box);
++		break;
++	case WLR_SCENE_NODE_SHADOW:;
++		struct wlr_scene_shadow *scene_shadow = wlr_scene_shadow_from_node(node);
++		struct wlr_box shadow_box = {
++			.width = scene_shadow->width,
++			.height = scene_shadow->height,
++		};
++		wlr_box_bounds(box, box, &shadow_box);
++		break;
++	case WLR_SCENE_NODE_OPTIMIZED_BLUR:;
++		struct wlr_scene_optimized_blur *opt_blur =
++			wlr_scene_optimized_blur_from_node(node);
++		struct wlr_box opt_blur_box = {
++			.width = opt_blur->width,
++			.height = opt_blur->height,
++		};
++		wlr_box_bounds(box, box, &opt_blur_box);
++		break;
++	case WLR_SCENE_NODE_BLUR:;
++		struct wlr_scene_blur *blur = wlr_scene_blur_from_node(node);
++		struct wlr_box blur_box = {
++			.width = blur->width,
++			.height = blur->height,
++		};
++		wlr_box_bounds(box, box, &blur_box);
++		break;
++	}
++
++	return !wlr_box_empty(box);
++}
++
++bool scene_node_get_extents(struct wlr_scene_node *node, struct wlr_box *box) {
++	*box = (struct wlr_box){0};
++	int lx, ly;
++	if (!wlr_scene_node_coords(node, &lx, &ly)) {
++		return false;
++	}
++	if (!scene_node_get_bounding_box(node, box)) {
++		return false;
++	}
++	box->x += lx;
++	box->y += ly;
++	return true;
++}
++
+ static void scene_node_init(struct wlr_scene_node *node,
+ 		enum wlr_scene_node_type type, struct wlr_scene_tree *parent) {
+ 	*node = (struct wlr_scene_node){
+@@ -166,6 +271,8 @@ static void scene_node_init(struct wlr_scene_node *node,
+ 		.enabled = true,
+ 	};
+ 
++	scene_node_invalidate_bounding_box(node);
++
+ 	wl_list_init(&node->link);
+ 
+ 	wl_signal_init(&node->events.destroy);
+@@ -206,25 +313,12 @@ void wlr_scene_node_destroy(struct wlr_scene_node *node) {
+ 	if (node->type == WLR_SCENE_NODE_BUFFER) {
+ 		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
+ 
+-		uint64_t active = scene_buffer->active_outputs;
+-		if (active) {
+-			struct wlr_scene_output *scene_output;
+-			wl_list_for_each(scene_output, &scene->outputs, link) {
+-				if (active & (1ull << scene_output->index)) {
+-					wl_signal_emit_mutable(&scene_buffer->events.output_leave,
+-						scene_output);
+-				}
+-			}
+-		}
+-
+ 		scene_buffer_set_buffer(scene_buffer, NULL);
+ 		scene_buffer_set_texture(scene_buffer, NULL);
+ 		pixman_region32_fini(&scene_buffer->opaque_region);
+ 		wlr_drm_syncobj_timeline_unref(scene_buffer->wait_timeline);
+ 		linked_node_destroy(&scene_buffer->blur);
+ 
+-		assert(wl_list_empty(&scene_buffer->events.output_leave.listener_list));
+-		assert(wl_list_empty(&scene_buffer->events.output_enter.listener_list));
+ 		assert(wl_list_empty(&scene_buffer->events.outputs_update.listener_list));
+ 		assert(wl_list_empty(&scene_buffer->events.output_sample.listener_list));
+ 		assert(wl_list_empty(&scene_buffer->events.frame_done.listener_list));
+@@ -313,15 +407,21 @@ struct wlr_scene_tree *wlr_scene_tree_create(struct wlr_scene_tree *parent) {
+ 	return tree;
+ }
+ 
+-typedef bool (*scene_node_box_iterator_func_t)(struct wlr_scene_node *node,
+-	int sx, int sy, void *data);
+-
+ static bool _scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box,
+ 		scene_node_box_iterator_func_t iterator, void *user_data, int lx, int ly) {
+ 	if (!node->enabled) {
+ 		return false;
+ 	}
+ 
++	struct wlr_box bounding_box;
++	scene_node_get_bounding_box(node, &bounding_box);
++	bounding_box.x += lx;
++	bounding_box.y += ly;
++
++	if (!wlr_box_intersects(&bounding_box, box)) {
++		return false;
++	}
++
+ 	switch (node->type) {
+ 	case WLR_SCENE_NODE_TREE:;
+ 		struct wlr_scene_tree *scene_tree = wlr_scene_tree_from_node(node);
+@@ -337,20 +437,13 @@ static bool _scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box
+ 	case WLR_SCENE_NODE_SHADOW:
+ 	case WLR_SCENE_NODE_OPTIMIZED_BLUR:
+ 	case WLR_SCENE_NODE_BLUR:;
+-		struct wlr_box node_box = { .x = lx, .y = ly };
+-		scene_node_get_size(node, &node_box.width, &node_box.height);
+-
+-		if (wlr_box_intersection(&node_box, &node_box, box) &&
+-				iterator(node, lx, ly, user_data)) {
+-			return true;
+-		}
+-		break;
++		return iterator(node, lx, ly, user_data);
+ 	}
+ 
+ 	return false;
+ }
+ 
+-static bool scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box,
++bool scene_nodes_in_box(struct wlr_scene_node *node, struct wlr_box *box,
+ 		scene_node_box_iterator_func_t iterator, void *user_data) {
+ 	int x, y;
+ 	wlr_scene_node_coords(node, &x, &y);
+@@ -655,28 +748,12 @@ static void update_node_update_outputs(struct wlr_scene_node *node,
+ 		}
+ 	}
+ 
+-	uint64_t old_active = scene_buffer->active_outputs;
+-	scene_buffer->active_outputs = active_outputs;
+-
+-	struct wlr_scene_output *scene_output;
+-	wl_list_for_each(scene_output, outputs, link) {
+-		uint64_t mask = 1ull << scene_output->index;
+-		bool intersects = active_outputs & mask;
+-		bool intersects_before = old_active & mask;
+-
+-		if (intersects && !intersects_before) {
+-			wl_signal_emit_mutable(&scene_buffer->events.output_enter, scene_output);
+-		} else if (!intersects && intersects_before) {
+-			wl_signal_emit_mutable(&scene_buffer->events.output_leave, scene_output);
+-		}
+-	}
+-
+ 	// if there are active outputs on this node, we should always have a primary
+ 	// output
+-	assert(!scene_buffer->active_outputs || scene_buffer->primary_output);
++	assert(!active_outputs || scene_buffer->primary_output);
+ 
+ 	// Skip output update event if nothing was updated
+-	if (old_active == active_outputs &&
++	if (scene_buffer->active_outputs == active_outputs &&
+ 			(!force || ((1ull << force->index) & ~active_outputs)) &&
+ 			old_primary_output == scene_buffer->primary_output) {
+ 		return;
+@@ -689,6 +766,7 @@ static void update_node_update_outputs(struct wlr_scene_node *node,
+ 	};
+ 
+ 	size_t i = 0;
++	struct wlr_scene_output *scene_output;
+ 	wl_list_for_each(scene_output, outputs, link) {
+ 		if (~active_outputs & (1ull << scene_output->index)) {
+ 			continue;
+@@ -698,6 +776,7 @@ static void update_node_update_outputs(struct wlr_scene_node *node,
+ 		outputs_array[i++] = scene_output;
+ 	}
+ 
++	scene_buffer->active_outputs = active_outputs;
+ 	wl_signal_emit_mutable(&scene_buffer->events.outputs_update, &event);
+ }
+ 
+@@ -968,6 +1047,8 @@ void wlr_scene_rect_set_size(struct wlr_scene_rect *rect, int width, int height)
+ 
+ 	rect->width = width;
+ 	rect->height = height;
++
++	scene_node_invalidate_bounding_box(&rect->node);
+ 	scene_node_update(&rect->node, NULL);
+ }
+ 
+@@ -1013,6 +1094,8 @@ static void scene_buffer_handle_buffer_release(struct wl_listener *listener,
+ 
+ static void scene_buffer_set_buffer(struct wlr_scene_buffer *scene_buffer,
+ 		struct wlr_buffer *buffer) {
++	scene_node_invalidate_bounding_box(&scene_buffer->node);
++
+ 	wl_list_remove(&scene_buffer->buffer_release.link);
+ 	wl_list_init(&scene_buffer->buffer_release.link);
+ 	if (scene_buffer->own_buffer) {
+@@ -1122,6 +1205,8 @@ void wlr_scene_shadow_set_size(struct wlr_scene_shadow *shadow, int width, int h
+ 
+ 	shadow->width = width;
+ 	shadow->height = height;
++
++	scene_node_invalidate_bounding_box(&shadow->node);
+ 	scene_node_update(&shadow->node, NULL);
+ }
+ 
+@@ -1195,6 +1280,7 @@ struct wlr_scene_blur *wlr_scene_blur_create(struct wlr_scene_tree *parent,
+ 	blur->width = width;
+ 	blur->height = height;
+ 
++	scene_node_invalidate_bounding_box(&blur->node);
+ 	scene_node_update(&blur->node, NULL);
+ 
+ 	return blur;
+@@ -1208,6 +1294,7 @@ void wlr_scene_blur_set_size(struct wlr_scene_blur *blur, int width, int height)
+ 	blur->width = width;
+ 	blur->height = height;
+ 
++	scene_node_invalidate_bounding_box(&blur->node);
+ 	scene_node_update(&blur->node, NULL);
+ }
+ 
+@@ -1421,6 +1508,7 @@ void wlr_scene_optimized_blur_set_size(struct wlr_scene_optimized_blur *blur_nod
+ 	blur_node->width = width;
+ 	blur_node->height = height;
+ 
++	scene_node_invalidate_bounding_box(&blur_node->node);
+ 	wlr_scene_optimized_blur_mark_dirty(blur_node);
+ }
+ 
+@@ -1445,8 +1533,6 @@ struct wlr_scene_buffer *wlr_scene_buffer_create(struct wlr_scene_tree *parent,
+ 	scene_node_init(&scene_buffer->node, WLR_SCENE_NODE_BUFFER, parent);
+ 
+ 	wl_signal_init(&scene_buffer->events.outputs_update);
+-	wl_signal_init(&scene_buffer->events.output_enter);
+-	wl_signal_init(&scene_buffer->events.output_leave);
+ 	wl_signal_init(&scene_buffer->events.output_sample);
+ 	wl_signal_init(&scene_buffer->events.frame_done);
+ 
+@@ -1676,6 +1762,8 @@ void wlr_scene_buffer_set_dest_size(struct wlr_scene_buffer *scene_buffer,
+ 	assert(width >= 0 && height >= 0);
+ 	scene_buffer->dst_width = width;
+ 	scene_buffer->dst_height = height;
++
++	scene_node_invalidate_bounding_box(&scene_buffer->node);
+ 	scene_node_update(&scene_buffer->node, NULL);
+ }
+ 
+@@ -1686,6 +1774,8 @@ void wlr_scene_buffer_set_transform(struct wlr_scene_buffer *scene_buffer,
+ 	}
+ 
+ 	scene_buffer->transform = transform;
++
++	scene_node_invalidate_bounding_box(&scene_buffer->node);
+ 	scene_node_update(&scene_buffer->node, NULL);
+ }
+ 
+@@ -1795,45 +1885,10 @@ static struct wlr_texture *scene_buffer_get_texture(
+ }
+ 
+ void scene_node_get_size(struct wlr_scene_node *node, int *width, int *height) {
+-	*width = 0;
+-	*height = 0;
+-
+-	switch (node->type) {
+-	case WLR_SCENE_NODE_TREE:
+-		return;
+-	case WLR_SCENE_NODE_RECT:;
+-		struct wlr_scene_rect *scene_rect = wlr_scene_rect_from_node(node);
+-		*width = scene_rect->width;
+-		*height = scene_rect->height;
+-		break;
+-	case WLR_SCENE_NODE_BUFFER:;
+-		struct wlr_scene_buffer *scene_buffer = wlr_scene_buffer_from_node(node);
+-		if (scene_buffer->dst_width > 0 && scene_buffer->dst_height > 0) {
+-			*width = scene_buffer->dst_width;
+-			*height = scene_buffer->dst_height;
+-		} else {
+-			*width = scene_buffer->buffer_width;
+-			*height = scene_buffer->buffer_height;
+-			wlr_output_transform_coords(scene_buffer->transform, width, height);
+-		}
+-		break;
+-	case WLR_SCENE_NODE_SHADOW:;
+-		struct wlr_scene_shadow *scene_shadow = wlr_scene_shadow_from_node(node);
+-		*width = scene_shadow->width;
+-		*height = scene_shadow->height;
+-		break;
+-	case WLR_SCENE_NODE_OPTIMIZED_BLUR:;
+-		struct wlr_scene_optimized_blur *scene_blur =
+-			wlr_scene_optimized_blur_from_node(node);
+-		*width = scene_blur->width;
+-		*height = scene_blur->height;
+-		break;
+-	case WLR_SCENE_NODE_BLUR:;
+-		struct wlr_scene_blur *blur = wlr_scene_blur_from_node(node);
+-		*width = blur->width;
+-		*height = blur->height;
+-		break;
+-	}
++	struct wlr_box box;
++	scene_node_get_bounding_box(node, &box);
++	*width = box.width;
++	*height = box.height;
+ }
+ 
+ void wlr_scene_node_set_enabled(struct wlr_scene_node *node, bool enabled) {
+@@ -1850,6 +1905,7 @@ void wlr_scene_node_set_enabled(struct wlr_scene_node *node, bool enabled) {
+ 
+ 	node->enabled = enabled;
+ 
++	scene_node_invalidate_bounding_box(node);
+ 	scene_node_update(node, &visible);
+ }
+ 
+@@ -1860,6 +1916,8 @@ void wlr_scene_node_set_position(struct wlr_scene_node *node, int x, int y) {
+ 
+ 	node->x = x;
+ 	node->y = y;
++
++	scene_node_invalidate_bounding_box(node);
+ 	scene_node_update(node, NULL);
+ }
+ 
+@@ -1930,9 +1988,13 @@ void wlr_scene_node_reparent(struct wlr_scene_node *node,
+ 		scene_node_visibility(node, &visible);
+ 	}
+ 
++	scene_node_invalidate_bounding_box(node);
++
+ 	wl_list_remove(&node->link);
+ 	node->parent = new_parent;
+ 	wl_list_insert(new_parent->children.prev, &node->link);
++
++	scene_node_invalidate_bounding_box(node);
+ 	scene_node_update(node, &visible);
+ }
+ 
+@@ -2900,15 +2962,6 @@ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+ 		return SCANOUT_INELIGIBLE;
+ 	}
+ 
+-	bool is_color_repr_none = buffer->color_encoding == WLR_COLOR_ENCODING_NONE &&
+-			buffer->color_range == WLR_COLOR_RANGE_NONE;
+-	bool is_color_repr_identity_full = buffer->color_encoding == WLR_COLOR_ENCODING_IDENTITY &&
+-			buffer->color_range == WLR_COLOR_RANGE_FULL;
+-
+-	if (!(is_color_repr_none || is_color_repr_identity_full)) {
+-		return SCANOUT_INELIGIBLE;
+-	}
+-
+ 	// We want to ensure optimal buffer selection, but as direct-scanout can be enabled and disabled
+ 	// on a frame-by-frame basis, we wait for a few frames to send the new format recommendations.
+ 	// Maybe we should only send feedback in this case if tests fail.
+@@ -2956,12 +3009,26 @@ static enum scene_direct_scanout_result scene_entry_try_direct_scanout(
+ 		wlr_output_state_set_signal_timeline(&pending, scene_output->out_timeline, scene_output->out_point);
+ 	}
+ 
++	if (buffer->color_encoding == WLR_COLOR_ENCODING_IDENTITY &&
++			buffer->color_range == WLR_COLOR_RANGE_FULL) {
++		// IDENTITY+FULL (used for RGB formats) is equivalent to no color
++		// representation being set at all.
++		wlr_output_state_set_color_encoding_and_range(&pending,
++			WLR_COLOR_ENCODING_NONE, WLR_COLOR_RANGE_NONE);
++	} else {
++		wlr_output_state_set_color_encoding_and_range(&pending,
++			buffer->color_encoding, buffer->color_range);
++	}
++
+ 	if (!wlr_output_test_state(scene_output->output, &pending)) {
+ 		wlr_output_state_finish(&pending);
+ 		return SCANOUT_CANDIDATE;
+ 	}
+ 
+-	wlr_output_state_copy(state, &pending);
++	if (!wlr_output_state_copy(state, &pending)) {
++		wlr_output_state_finish(&pending);
++		return SCANOUT_CANDIDATE;
++	}
+ 	wlr_output_state_finish(&pending);
+ 
+ 	struct wlr_scene_output_sample_event sample_event = {
+@@ -3106,7 +3173,9 @@ static void scene_output_state_attempt_gamma(struct wlr_scene_output *scene_outp
+ 		return;
+ 	}
+ 
+-	wlr_output_state_copy(state, &gamma_pending);
++	if (!wlr_output_state_copy(state, &gamma_pending)) {
++		scene_output->gamma_lut_changed = true;
++	}
+ 	wlr_output_state_finish(&gamma_pending);
+ }
+ 

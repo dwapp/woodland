@@ -12,12 +12,12 @@
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_output_layout.h>
-#include <wlr/types/wlr_scene.h>
 #include <wlr/types/wlr_linux_drm_syncobj_v1.h>
 
 #include "cursor.h"
 #include "output.h"
 #include "protocol.h"
+#include "scene.h"
 #include "seat.h"
 #include "woodland.h"
 #include "workspace.h"

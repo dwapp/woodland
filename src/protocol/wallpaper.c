@@ -26,11 +26,11 @@
 #include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
-#include <wlr/types/wlr_scene.h>
 #include <wlr/util/log.h>
 #include "effect.h"
 #include "output.h"
 #include "protocol_internal.h"
+#include "scene.h"
 #include "session_lock.h"
 #include "wallpaper_internal.h"
 #include "woodland.h"

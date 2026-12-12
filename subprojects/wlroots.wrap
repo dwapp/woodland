@@ -1,8 +1,8 @@
 [wrap-git]
 url = https://gitlab.freedesktop.org/wlroots/wlroots.git
-revision = 0.20.2
-diff_files = wlroots-xwayland-associate-map.patch
+revision = c2d20149313cd23451143f39454de3bc8851e346
+diff_files = wlroots-xwm-check-drain.patch
 
 [provide]
-dependency_names = wlroots-0.20
-wlroots-0.20 = wlroots
+dependency_names = wlroots-0.21
+wlroots-0.21 = wlroots

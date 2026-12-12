@@ -996,9 +996,10 @@ static void dump_node(struct scene_dump_ctx *ctx, struct wlr_scene_node *node, i
         woodland_json_obj_int(&obj, "w", rect->width);
         woodland_json_obj_int(&obj, "h", rect->height);
         /* 颜色按 0-255 给，和人眼/截图工具对得上（内部是 linear float） */
+        const float *color = woodland_scene_rect_color(rect);
         int rgba[4];
         for (int i = 0; i < 4; i++) {
-            float c = rect->color[i];
+            float c = color[i];
             rgba[i] = (int)(c * 255.0f + 0.5f);
         }
         woodland_json_obj_key(&obj, "rgba");

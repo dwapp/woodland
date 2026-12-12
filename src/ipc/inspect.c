@@ -385,14 +385,15 @@ static unsigned float_to_byte(float v)
 
 static bool rect_is_opaque(const struct wlr_scene_rect *rect)
 {
-    return rect->color[3] >= 0.999f;
+    return woodland_scene_rect_color(rect)[3] >= 0.999f;
 }
 
 static uint32_t rect_color_rgb(const struct wlr_scene_rect *rect)
 {
-    return (float_to_byte(rect->color[0]) << 16) |
-           (float_to_byte(rect->color[1]) << 8) |
-           float_to_byte(rect->color[2]);
+    const float *c = woodland_scene_rect_color(rect);
+    return (float_to_byte(c[0]) << 16) |
+           (float_to_byte(c[1]) << 8) |
+           float_to_byte(c[2]);
 }
 
 static bool try_set_rect_expected(struct wlr_scene_node *hit, bool *has_expected,

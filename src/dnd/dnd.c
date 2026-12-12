@@ -374,7 +374,8 @@ static void dnd_handle_start(struct wl_listener *listener, void *data)
 static void dnd_handle_destroy(struct wl_listener *listener, void *data)
 {
     struct woodland_dnd *dnd = wl_container_of(listener, dnd, events.destroy);
-    woodland_dnd_handle_destroy(dnd->server, data);
+    (void)data;
+    woodland_dnd_handle_destroy(dnd->server, dnd->drag);
 }
 
 /* ==================== init / finish ==================== */

@@ -14,12 +14,12 @@ add_project_arguments([
   '-D_POSIX_C_SOURCE=200809L',
 ], language: 'c')
 
-# wlroots（锁定 0.20.x，必须先于 scenefx 解析以确保 subproject override 正常生效；
+# wlroots（锁定 0.21.x，必须先于 scenefx 解析以确保 subproject override 正常生效；
 # 否则 scenefx 内部 dependency 会先命中系统 wlroots 导致后续 override 异常）
-wlroots_version = ['>=0.20.0', '<0.21.0']
-wlroots_sub = subproject('wlroots', default_options: ['examples=false'],
+wlroots_version = ['>=0.21.0', '<0.22.0']
+wlroots_sub = subproject('wlroots', default_options: ['examples=false', 'tests=false'],
                          required: false, version: wlroots_version)
-wlroots = dependency('wlroots-0.20', version: wlroots_version,
+wlroots = dependency('wlroots-0.21', version: wlroots_version,
                      fallback: 'wlroots')
 
 # wlroots 作为子项目构建时，wayland-scanner 生成的协议头落在

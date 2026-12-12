@@ -7,7 +7,7 @@
   1. **兼容 treeland 生态，运行 DDE 桌面环境**：朴素特效（基于 scenefx 适度提供模糊/圆角/阴影，性能优先，克制简洁）。
   2. **支持运行 noctalia / quickshell / lxqt**：完整支持现代 layer-shell 壳体组件与轻量桌面会话。
   3. **发行版优先支持 deepin / arch**：优先保障 deepin 与 Arch Linux 环境下的构建、打包与运行体验。
-- 依赖锁定：wlroots 锁定 tag 0.20.2（经 meson wrap 下载），scenefx 锁定 0.5（随 `-Deffects=enabled` 默认启用）。两者均**不 vendored**。许可证：GPL-2.0-only。
+- 依赖锁定：wlroots 锁定上游 0.21-dev commit（`c2d20149`，经 meson wrap 下载），scenefx 锁定上游 main commit（`40c7188f`，随 `-Deffects=enabled` 默认启用，并通过 `diff_files` 补丁适配 wlroots 0.21）。两者均**不 vendored**。许可证：GPL-2.0-only。
 
 ---
 

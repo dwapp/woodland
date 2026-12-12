@@ -921,7 +921,11 @@ static void deco_apply_mode(struct woodland_view *view,
 static void deco_request_mode(struct wl_listener *listener, void *data)
 {
     struct woodland_view *view = wl_container_of(listener, view, deco_request_mode);
-    struct wlr_xdg_toplevel_decoration_v1 *deco = data;
+    struct wlr_xdg_toplevel_decoration_v1 *deco = view->deco;
+    (void)data;
+    if (!deco) {
+        return;
+    }
 
     deco_apply_mode(view, deco->requested_mode);
 
@@ -1057,7 +1061,7 @@ bool woodland_shell_init(struct woodland_server *server)
      * ext-foreign-toplevel-image-capture-source-v1 做按窗口截图 */
     server->ext_toplevel_list = wlr_ext_foreign_toplevel_list_v1_create(server->display, 1);
 
-    server->xdg_decoration_manager = wlr_xdg_decoration_manager_v1_create(server->display);
+    server->xdg_decoration_manager = wlr_xdg_decoration_manager_v1_create(server->display, 1);
 
     /* xdg-dialog-v1：模态对话框标志。GTK4 / Qt 的模态对话框只通过这个
      * 扩展声明，没有它就只能按 parent 关系猜，焦点分配会不准 */
