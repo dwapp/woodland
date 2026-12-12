@@ -494,6 +494,79 @@ static void check_wallpaper_z_order(struct woodland_server *server,
 }
 
 /*
+ * tag 特判窗口的场景树归属与 z 序不变量。
+ *
+ * 三条都是"看不见 / 盖错东西"的直接成因：
+ *   1. tag_kind 与 scene_tree->node.parent 不一致 —— reparent 失败或回滚漏了，
+ *      表现为 privileged_overlay 窗口被工作区的普通窗口盖住；
+ *   2. popup_tree 之上必须紧接着 snap_mask / privileged_overlay 两棵树，
+ *      且后两者相对顺序固定 —— 任何人新建一棵挂在 scene 根上的树并 raise
+ *      （session_lock 就干过）都会打破它，表现为锁屏时输入法候选窗被吃掉；
+ *   3. 归类为 tag 的窗口不得可聚焦 —— 它们是"装饰性"覆盖层，抢焦点会让
+ *      DDE 的 dock 预览、截图遮罩把真实应用的键盘焦点夺走。
+ */
+static void check_special_trees(struct woodland_server *server,
+                                struct woodland_check *check) {
+    check->ok = true;
+
+    /* 两棵树存在时必须严格相邻、且顺序是 snap_mask < privileged_overlay */
+    if (server->snap_mask_tree && server->privileged_overlay_tree) {
+        struct wl_list *snap = &server->snap_mask_tree->node.link;
+        if (snap->next != &server->privileged_overlay_tree->node.link) {
+            check->ok = false;
+            set_text(check->actual, sizeof(check->actual),
+                     "snap_mask and privileged_overlay trees are not adjacent");
+            return;
+        }
+    }
+
+    /* 每棵专用树的父节点必须是 scene 根，且归类的 view 必须挂在自己那棵树上 */
+    struct woodland_view *view;
+    wl_list_for_each(view, &server->views, link) {
+        if (view->tag_kind == WOODLAND_VIEW_TAG_NONE || !view->scene_tree) {
+            continue;
+        }
+        struct wlr_scene_tree *expect = NULL;
+        switch (view->tag_kind) {
+        case WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY:
+            expect = server->privileged_overlay_tree;
+            break;
+        case WOODLAND_VIEW_TAG_SNAP_MASK:
+            expect = server->snap_mask_tree;
+            break;
+        case WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL:
+            expect = server->popup_tree;
+            break;
+        default:
+            break;
+        }
+        if (expect && view->scene_tree->node.parent != expect) {
+            /* 未 mapped 的窗口还没被 reparent，不算违规 */
+            if (view->mapped) {
+                char buf[64];
+                check->ok = false;
+                set_text(check->actual, sizeof(check->actual),
+                         "%s is not in its special tree",
+                         view_id_str(buf, sizeof(buf), view));
+                return;
+            }
+        }
+        if (view->mapped && woodland_view_focusable(view)) {
+            char buf[64];
+            check->ok = false;
+            set_text(check->actual, sizeof(check->actual),
+                     "%s is tagged but still focusable",
+                     view_id_str(buf, sizeof(buf), view));
+            return;
+        }
+    }
+
+    set_text(check->expected, sizeof(check->expected),
+             "tagged views stay in their special tree and cannot focus");
+    set_text(check->actual, sizeof(check->actual), "all special trees consistent");
+}
+
+/*
  * 拖拽图标树的不变量。
  *
  * 三条都是"画了但看不见 / 掉错窗口"的直接成因：图标树忘了 enable（拖起来
@@ -907,6 +980,7 @@ int woodland_selfcheck_collect(struct woodland_server *server,
         {"presentation_state_valid", check_presentation_state},
         {"placement_state_valid", check_placement_state},
         {"wallpaper_below_layers", check_wallpaper_z_order},
+        {"special_trees_consistent", check_special_trees},
         {"dnd_icon", check_dnd_icon},
         {"switcher_snapshot", check_switcher},
         {"show_desktop_state", check_show_desktop},

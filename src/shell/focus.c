@@ -83,6 +83,17 @@ static bool view_focusable_ex(const struct woodland_view *view, bool ignore_mini
     if (view->dde_shell.active && !view->dde_shell.accept_keyboard_focus) {
         return false;
     }
+    /*
+     * tag 特判窗口不接受键盘焦点：这些是壳体的一部分（贴边遮罩、输入法候选
+     * 面板、特权覆盖层），焦点落上去会让用户"键盘失灵"却看不出原因。
+     * privileged-overlay 尤其如此——它只是渲染在锁屏之上，锁屏的焦点早退
+     * （woodland_focus_view / woodland_seat_focus_surface）仍然照常生效。
+     */
+    if (view->tag_kind == WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY ||
+        view->tag_kind == WOODLAND_VIEW_TAG_SNAP_MASK ||
+        view->tag_kind == WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL) {
+        return false;
+    }
     if (!view->mapped || (!ignore_minimized && woodland_view_is_minimized(view)) ||
         view->override_redirect || !woodland_workspace_is_active(view->workspace)) {
         return false;
@@ -269,6 +280,25 @@ enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *vie
     if (!view) {
         return WOODLAND_VIEW_LAYER_NORMAL;
     }
+    /*
+     * tag 分类优先于 dde-shell role 与 always_on_top：tag 是客户端自报的
+     * "我是覆盖层/遮罩/候选面板"，比"置顶"这类用户态更强。数值上
+     * SNAP_MASK / PRIVILEGED_OVERLAY 也大于 OVERLAY，所以既有所有
+     * "层级比较"都自动把这两类当作最高层，不需要额外分支。
+     *
+     * im-candidate-panel 不在这里：它搬进 popup_tree（见 sync_special_state），
+     * 靠场景树位置就能压过所有普通窗口，层级仍按普通窗口算。
+     */
+    switch (view->tag_kind) {
+    case WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY:
+        return WOODLAND_VIEW_LAYER_PRIVILEGED_OVERLAY;
+    case WOODLAND_VIEW_TAG_SNAP_MASK:
+        return WOODLAND_VIEW_LAYER_SNAP_MASK;
+    case WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL:
+        break; /* 交给下面普通判定：它在 popup_tree 里，z 序已由树保证 */
+    case WOODLAND_VIEW_TAG_NONE:
+        break;
+    }
     if (view->dde_shell.active) {
         if (view->dde_shell.role == WOODLAND_DDE_SHELL_ROLE_OVERLAY) {
             return WOODLAND_VIEW_LAYER_OVERLAY;
@@ -282,6 +312,84 @@ enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *vie
         return WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP;
     }
     return WOODLAND_VIEW_LAYER_NORMAL;
+}
+
+/* ==================== tag 特判：场景树归属 ==================== */
+
+/*
+ * tag 对应的目标父树。NULL 表示"应该回到工作区树"。
+ *
+ * 为什么 privileged_overlay / snap_mask 用 server 级专用树而不是
+ * workspace->tree：这两类窗口要跨工作区、跨输出存在，且要压过所有
+ * layer-shell 图层；挂在 workspace 下会被 workspace_root 的 z 序限制住。
+ */
+static struct wlr_scene_tree *tag_target_tree(const struct woodland_view *view)
+{
+    struct woodland_server *server = view->server;
+    if (!server) {
+        return NULL;
+    }
+    switch (view->tag_kind) {
+    case WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY:
+        return server->privileged_overlay_tree;
+    case WOODLAND_VIEW_TAG_SNAP_MASK:
+        return server->snap_mask_tree;
+    case WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL:
+        return server->popup_tree;
+    case WOODLAND_VIEW_TAG_NONE:
+        break;
+    }
+    return NULL;
+}
+
+void woodland_view_sync_special_state(struct woodland_view *view)
+{
+    if (!view || !view->server || view->destroying) {
+        return;
+    }
+    /*
+     * 未映射时不碰场景节点：map 路径会重新 reparent 到目标树，那时再做一次
+     * 是多余的 configure。这里只保证"分类已更新"，其余等 map。
+     */
+    if (!view->mapped || !view->scene_tree) {
+        return;
+    }
+
+    struct wlr_scene_tree *target = tag_target_tree(view);
+    if (!target) {
+        /* 撤销：回到工作区树。workspace 为空时保持原状（尚无归属，交由 map 决定） */
+        target = view->workspace ? view->workspace->tree : NULL;
+    }
+    if (!target || !target->node.enabled || !view->scene_tree->node.enabled) {
+        /*
+         * 目标树不存在或已被禁用（输出拔除、销毁中）：保守地不动节点。
+         * 重排会由下一次 map / arrange 收敛。
+         */
+        return;
+    }
+    if (view->scene_tree->node.parent == target) {
+        return; /* 幂等：同一 tag 重复设置不重排 */
+    }
+
+    wlr_scene_node_reparent(&view->scene_tree->node, target);
+    /*
+     * reparent 之后 view_raise_node 的"同父节点兄弟比较"对本窗口已经失效
+     * （它不再是 workspace 树的子节点），所以显式抬到目标树顶层：
+     * 目标树本身就是 z 序的一段，抬到顶层即"该层内最上"。
+     */
+    wlr_scene_node_raise_to_top(&view->scene_tree->node);
+
+    if (woodland_trace_enabled()) {
+        woodland_trace_add("tag", view->id, "reparent kind=%d to=%s", view->tag_kind,
+                           view->tag_kind == WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY ? "privileged"
+                           : view->tag_kind == WOODLAND_VIEW_TAG_SNAP_MASK   ? "snap_mask"
+                           : view->tag_kind == WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL
+                               ? "popup"
+                               : "workspace");
+    }
+
+    /* 换了父树，树的相对 z 序变了，焦点与外层可见性要重新收敛一次 */
+    woodland_layer_update_top_layer_visibility(view->server);
 }
 
 static void view_raise_node(struct woodland_view *view)

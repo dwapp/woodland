@@ -11,6 +11,7 @@
 
 #include "dnd.h"
 #include "focus.h"
+#include "layer.h"
 #include "output.h"
 #include "seat.h"
 #include "text_buffer.h"
@@ -187,6 +188,13 @@ session_lock_output_create(struct woodland_session_lock *session_lock,
         return NULL;
     }
     wlr_scene_node_raise_to_top(&lock_output->tree->node);
+    /*
+     * 锁屏树提到了最顶，但 privileged-overlay 必须始终在它之上：那条 tag 的
+     * 全部意义就是"锁屏期间仍然可见"（docs/layer-scope-and-tag-special-cases.md
+     * §2.2 / §4.5）。这一步是渲染层面的例外，焦点例外不在这里——焦点早退
+     * （woodland_focus_view / woodland_seat_focus_surface 的 locked 分支）照常生效。
+     */
+    woodland_server_raise_special_trees(session_lock->server);
 
     /* 协议规定合成器必须以不透明单色填满屏幕，完全遮挡所有正常内容 */
     float black[4] = {0.f, 0.f, 0.f, 1.f};

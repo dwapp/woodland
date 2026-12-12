@@ -16,6 +16,7 @@
 #include "placement.h"
 #include "ssd.h" /* struct woodland_ssd_overrides（按值内嵌，必须完整定义） */
 #include "view_state.h"
+#include "window_rules.h" /* struct woodland_view_policy（按值内嵌） */
 
 struct woodland_server;
 struct woodland_output;
@@ -48,11 +49,34 @@ enum woodland_tearing_hint {
     WOODLAND_TEARING_ASYNC = 1,
 };
 
-/** 视图堆叠层级（NORMAL < ALWAYS_ON_TOP < OVERLAY）。 */
+/*
+ * 视图堆叠层级：NORMAL < ALWAYS_ON_TOP < OVERLAY < SNAP_MASK < PRIVILEGED_OVERLAY。
+ *
+ * 后两级由 xdg-toplevel-tag 决定（见 docs/layer-scope-and-tag-special-cases.md），
+ * 数值故意大于 OVERLAY，这样所有既有"层级比较"（view_raise_node 的压盖判定、
+ * wine 的跨层退化判定、selfcheck）自动把 tag 窗口当作更高层，不需要各自加分支。
+ */
 enum woodland_view_layer {
     WOODLAND_VIEW_LAYER_NORMAL = 0,
     WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP = 1,
     WOODLAND_VIEW_LAYER_OVERLAY = 2,
+    WOODLAND_VIEW_LAYER_SNAP_MASK = 3,
+    WOODLAND_VIEW_LAYER_PRIVILEGED_OVERLAY = 4,
+};
+
+/*
+ * xdg-toplevel-tag 的语义分类。字符串是客户端自报的，分类是唯一把它变成
+ * 行为的地方：tag 本身只存不用。
+ *
+ * 优先级链（与 treeland 一致）：PRIVILEGED_OVERLAY → IM_CANDIDATE_PANEL → SNAP_MASK。
+ * 客户端理论上只会设一个 tag，但分类函数仍按这条链取第一个命中，避免
+ * 未来多 tag 协议出现时行为不确定。
+ */
+enum woodland_view_tag_kind {
+    WOODLAND_VIEW_TAG_NONE = 0,
+    WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY,
+    WOODLAND_VIEW_TAG_SNAP_MASK,
+    WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL,
 };
 
 enum woodland_dde_shell_role {
@@ -133,11 +157,21 @@ struct woodland_view {
     char *title;
     char *app_id;
     /*
-     * xdg-toplevel-tag 的 tag 字符串（客户端自报的窗口类别，如
-     * "org.gnome.Nautilus"）。目前只存不用：窗口规则还没做，但存下来
-     * 才能经 wctl 看见，也免得协议变成"绑得上但什么都不发生"。
+     * xdg-toplevel-tag 的原始 tag 字符串（客户端自报）。只用于 wctl 显示与
+     * 规则匹配；行为一律走下面的 tag_kind。
      */
     char *tag;
+    /* tag 的语义分类（PRIVILEGED_OVERLAY / SNAP_MASK / IM_CANDIDATE_PANEL） */
+    enum woodland_view_tag_kind tag_kind;
+    /*
+     * 规则引擎算出的策略快照。零值 = 没有任何规则命中 = 全部走默认。
+     *
+     * 它存在的唯一理由：让 wants_tiling() / view_wants_ssd() / place_initial()
+     * 这类"到处被问"的判据有一个稳定、可解释、可 wctl 导出的输入，而不是让
+     * 它们各自重跑一遍匹配。求值只在 first_map 与配置 reload 发生，代价可忽略。
+     * 写入归 src/shell/rule_apply.c，其它模块只读。
+     */
+    struct woodland_view_policy policy;
     struct woodland_ssd *ssd;                    // 服务端装饰（默认 SSD，见设计）
     /*
      * treeland-decoration-unstable-v1 的每窗口覆盖（圆角/阴影/边框/标题栏）。
@@ -435,10 +469,33 @@ void woodland_view_clear_snap(struct woodland_view *view);
 enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *view);
 void woodland_view_restack(struct woodland_view *view);
 
+/**
+ * tag 字符串 → 语义分类。纯函数（不碰 view/server），纯字符串比较，
+ * 未知值一律 NONE——与 treeland "不匹配就走默认路径"一致。
+ *
+ * 优先级链：PRIVILEGED_OVERLAY → IM_CANDIDATE_PANEL → SNAP_MASK。
+ */
+enum woodland_view_tag_kind woodland_view_tag_kind_from_string(const char *tag);
+
+/**
+ * 把 tag 派生状态（场景树归属 + 层级 + 焦点）同步到当前 tag_kind。
+ *
+ * 幂等：tag_kind 与场景树已一致时不重排。tag 撤销或改变时先回滚到
+ * workspace 树，再按新 tag_kind 应用（treeland 的"撤销旧状态、应用新状态"）。
+ * unmapped / destroying 的视图只更新分类，不动场景节点。
+ */
+void woodland_view_sync_special_state(struct woodland_view *view);
+
+/** tag_kind 是否为"不参与窗口列表 / 普通焦点循环"的特判类窗口。 */
+static inline bool woodland_view_tag_is_special(const struct woodland_view *view)
+{
+    return view && view->tag_kind != WOODLAND_VIEW_TAG_NONE;
+}
+
 /** 更新标题/应用标识（内部拷一份，不接管入参所有权）。 */
 void woodland_view_set_title(struct woodland_view *view, const char *title);
 void woodland_view_set_app_id(struct woodland_view *view, const char *app_id);
-/** 记录 xdg-toplevel-tag（内部拷一份）。传 NULL 清空。 */
+/** 记录 xdg-toplevel-tag（内部拷一份）。传 NULL 清空。会更新 tag_kind 并广播。 */
 void woodland_view_set_tag(struct woodland_view *view, const char *tag);
 
 /** 设置父视图（transient 对话框相对父窗口居中）。 */

@@ -107,7 +107,7 @@ int main(void) {
     /* ---------- 空状态：全部通过 ---------- */
     struct woodland_check out[WOODLAND_SELFCHECK_MAX];
     int n = run(&server, out);
-    assert(n == 14);
+    assert(n == 15);
     assert_all_ok(&server, "empty");
 
     /* ---------- 壁纸树必须在 scene 最底层 ---------- */
@@ -442,6 +442,40 @@ int main(void) {
 
     a.view.link.next = &server.views;    /* 还原成单链表 */
     assert_all_ok(&server, "list repaired");
+
+    /* ---------- tag 特判树的不变量 ---------- */
+    /*
+     * 两种情况会被抓出来：两棵树不相邻（有人插了一棵树进来，典型是
+     * session_lock 建锁屏树后忘了重抬），以及归类的窗口没挂在自己那棵树上
+     * （reparent 失败或回滚漏了）。
+     */
+    server.popup_tree = wlr_scene_tree_create(&server.scene->tree);
+    assert(server.popup_tree);
+    server.snap_mask_tree = wlr_scene_tree_create(&server.scene->tree);
+    assert(server.snap_mask_tree);
+    server.privileged_overlay_tree = wlr_scene_tree_create(&server.scene->tree);
+    assert(server.privileged_overlay_tree);
+    assert_all_ok(&server, "special trees adjacent");
+
+    /*
+     * 插一棵树到两棵专用树之间 → 相邻性被破坏。
+     * 用 place_above 精确插进 snap_mask 与 privileged_overlay 之间，
+     * 模拟"有人在这两棵树之间新建了一棵"（treeland 未来加新特判层时会发生）。
+     */
+    struct wlr_scene_tree *intruder = wlr_scene_tree_create(&server.scene->tree);
+    assert(intruder);
+    wlr_scene_node_place_above(&intruder->node, &server.snap_mask_tree->node);
+    n = run(&server, out);
+    const struct woodland_check *st = find(out, n, "special_trees_consistent");
+    assert(!st->ok);
+    assert(strstr(st->actual, "not adjacent"));
+
+    wlr_scene_node_destroy(&intruder->node);
+
+    server.popup_tree = NULL;
+    server.snap_mask_tree = NULL;
+    server.privileged_overlay_tree = NULL;
+    assert_all_ok(&server, "intruder removed");
 
     /* 释放场景树：不清的话 LeakSanitizer 会把测试自身当泄漏源，
      * 真出问题时反而被这堆噪音埋掉 */

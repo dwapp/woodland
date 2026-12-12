@@ -39,6 +39,7 @@
 #include "layer.h"
 #include "output.h"
 #include "placement.h"
+#include "rule_apply.h"
 #include "selfcheck.h"
 #include "session_lock.h"
 #include "shell_internal.h"
@@ -303,6 +304,22 @@ static bool view_wants_ssd(const struct woodland_view *view)
     if (!view || view->deco_csd) {
         return false;
     }
+    /*
+     * tag 特判窗口不带装饰：贴边遮罩/候选面板/覆盖层是壳体的一部分，
+     * 画一条标题栏会把它们自己的布局挤歪，也让"按 tag 抬层级"这件事
+     * 在视觉上不成立。
+     */
+    if (view->tag_kind != WOODLAND_VIEW_TAG_NONE) {
+        return false;
+    }
+    /*
+     * 规则声明"客户端装饰"等价于 deco_csd：走同一条早退，协商那边也一致。
+     * 规则声明"服务端装饰"（DECO_SERVER）不在这里强行加回 SSD——那条路径
+     * 会与 deco_csd 的真值打架，留给后续阶段在协商入口处理。
+     */
+    if (view->policy.decoration == WOODLAND_RULE_DECO_CLIENT) {
+        return false;
+    }
     if (woodland_layout_view_is_tiled(view)) {
         return false;
     }
@@ -407,6 +424,19 @@ void woodland_view_map(struct woodland_view *view)
     woodland_trace_add("map", view->id, "ws=%s parent=%u",
                        view->workspace ? view->workspace->name : "-",
                        view->parent ? view->parent->id : 0);
+    /*
+     * 窗口规则求值必须排在 place_initial 之前：
+     *
+     * place_initial 会按默认策略摆完并 mark_placed；之后的 arrange 又会按默认
+     * 判据重建成员表。规则若晚到，只能"事后纠正"，结果是两套 trace、两次
+     * configure，而且用户看到窗口先跳到默认位置再被规则拽走。
+     *
+     * 这里出错也不影响窗口出现：求值只写 policy（+ 少量状态），真正的几何
+     * 由紧随其后的 place_initial / arrange / SSD 创建消费。
+     */
+    woodland_rule_evaluate_view(view);
+    /* 按（可能被规则改过的）tag_kind 把节点搬进专用场景树 */
+    woodland_view_sync_special_state(view);
     /* 只在首次 map 放置；remap 保留用户摆好的位置 */
     if (!view->placed) {
         woodland_view_mark_placed(view);

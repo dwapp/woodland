@@ -27,6 +27,7 @@
 #include "shell_internal.h"
 #include "ssd.h"
 #include "util/listener.h"
+#include "trace.h"
 #include "view.h"
 #include "window_menu.h"
 #include "woodland.h"
@@ -124,14 +125,54 @@ void woodland_view_set_title(struct woodland_view *view, const char *title)
     woodland_signal_emit(&view->server->view_changed, view);
 }
 
+enum woodland_view_tag_kind woodland_view_tag_kind_from_string(const char *tag)
+{
+    if (!tag) {
+        return WOODLAND_VIEW_TAG_NONE;
+    }
+    /*
+     * 优先级链与 treeland 一致：privileged-overlay → im-candidate-panel → snap-mask。
+     * 客户端实际上只会设一个 tag；按链取第一个命中，是为了"未来出现多 tag
+     * 协议"时行为仍然确定，而不是取决于字符串比较的先后。
+     */
+    if (strcmp(tag, "org.deepin.treeland.privileged-overlay") == 0) {
+        return WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY;
+    }
+    if (strcmp(tag, "org.deepin.treeland.im-candidate-panel") == 0) {
+        return WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL;
+    }
+    if (strcmp(tag, "org.deepin.treeland.snap-mask") == 0) {
+        return WOODLAND_VIEW_TAG_SNAP_MASK;
+    }
+    return WOODLAND_VIEW_TAG_NONE;
+}
+
 void woodland_view_set_tag(struct woodland_view *view, const char *tag)
 {
+    if (!view) {
+        return;
+    }
     char *copy = tag ? strdup(tag) : NULL;
     if (tag && !copy) {
         return;
     }
+    bool changed = (view->tag == NULL) != (copy == NULL) ||
+                   (copy && view->tag && strcmp(view->tag, copy) != 0);
     free(view->tag);
     view->tag = copy;
+    view->tag_kind = woodland_view_tag_kind_from_string(view->tag);
+
+    /*
+     * tag 会改变层级、场景树归属、可聚焦性与列表可见性，所以它必须像
+     * title/app_id 一样广播 view_changed —— 这是原实现漏掉的一环，导致
+     * "协议绑上了但什么都没发生"。
+     */
+    woodland_view_sync_special_state(view);
+    if (changed) {
+        woodland_trace_add("tag", view->id, "kind=%d tag=%s", view->tag_kind,
+                           view->tag ? view->tag : "(null)");
+        woodland_signal_emit(&view->server->view_changed, view);
+    }
 }
 
 void woodland_view_set_app_id(struct woodland_view *view, const char *app_id)
@@ -234,6 +275,14 @@ bool woodland_view_wants_foreign_toplevel(const struct woodland_view *view)
         return false;
     }
     if (view->dde_shell.active && (view->dde_shell.skip_flags & 0x2)) {
+        return false;
+    }
+    /*
+     * tag 特判窗口不进任务栏/切换器/多任务：它们在 treeland 里是"壳体的一部分"
+     * 而不是用户窗口。跳过判定必须放在按后端分支之前——否则会先被 XDG 分支
+     * 直接 return true 吃掉。
+     */
+    if (view->tag_kind != WOODLAND_VIEW_TAG_NONE) {
         return false;
     }
     if (view->type == WOODLAND_VIEW_XDG) {
