@@ -5,7 +5,7 @@
  * 收口窗口四维模型除基础生命周期外的主状态写入入口：
  *   1. Presentation：mode（NORMAL / MAXIMIZED / FULLSCREEN）与 minimized 正交管理；
  *   2. Focus：activated 与 attention 的状态写入及向客户端/SSD/FT 的统一投影；
- *   3. Placement / Snap：跨工作区迁移、always_on_top / DDE 角色同步与贴边状态写入/清理；
+ *   3. Placement / Snap：跨工作区/跨输出迁移、always_on_top / DDE 角色同步与贴边状态写入/清理；
  *   4. 状态变化或显式同步时，向 Scene、XDG / XWayland 协议、Foreign Toplevel、
  *      SSD/Effects 视觉装饰、输出归属、view_changed 与顶层 Layer Shell 做统一投影。
  */
@@ -136,7 +136,7 @@ void shell_view_apply_geometry(struct woodland_view *view, const struct wlr_box 
     woodland_view_update_outputs(view);
 }
 
-void shell_view_move_restore_position(struct woodland_view *view, int x, int y)
+static void view_move_restore_position(struct woodland_view *view, int x, int y)
 {
     if (!view || !view->presentation.restore_geometry_valid) {
         return;
@@ -793,4 +793,101 @@ void woodland_view_move_to_workspace(struct woodland_view *view,
         woodland_signal_emit(&server->view_changed, view);
         woodland_selfcheck_schedule(server, "move_workspace");
     }
+}
+
+enum woodland_view_transition_result
+woodland_view_move_to_output(struct woodland_view *view, struct woodland_output *target)
+{
+    if (!view || !view->server || !view->mapped || view->destroying) {
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
+    }
+    /* target 必填：NULL 是调用方错误，与 set_snap 的「参数非法 = REJECTED」对齐；
+     * 输出存在但不可用（销毁中/未启用/无 wlr_output）才是 NO_OUTPUT。 */
+    if (!target) {
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
+    }
+    if (target->destroying || !target->wlr_output || !target->wlr_output->enabled) {
+        return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
+    }
+
+    struct woodland_server *server = view->server;
+    enum woodland_view_mode mode = woodland_view_mode(view);
+    struct wlr_box workarea = {0};
+    woodland_output_workarea(target, &workarea);
+    if (mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
+        struct wlr_box full = woodland_view_fullscreen_geometry(server, target->wlr_output);
+        if (full.width <= 0 || full.height <= 0) {
+            return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
+        }
+    } else if (workarea.width <= 0 || workarea.height <= 0) {
+        return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
+    }
+
+    struct woodland_workspace *target_ws = woodland_workspace_active_for_output(server, target);
+    bool same_output = (woodland_output_for_view(view) == target);
+    /* active_for_output 在目标输出没有组时会回退到 server->active_workspace，
+     * 所以 !target_ws 只在「整个 server 还没有任何工作区」时成立，不是常规路径；
+     * 那时没有可迁的工作区，只能按输出判定。 */
+    bool same_ws = (!target_ws || view->workspace == target_ws);
+    if (same_output && same_ws) {
+        return WOODLAND_VIEW_TRANSITION_UNCHANGED;
+    }
+
+    /* 先经统一工作区入口迁移：确保 reparent、Z 序、布局成员/装饰、焦点与图层同步完整执行 */
+    bool switched_ws = (target_ws && view->workspace != target_ws);
+    if (switched_ws) {
+        woodland_view_move_to_workspace(view, target_ws, true);
+    }
+
+    if (mode != WOODLAND_VIEW_MODE_NORMAL) {
+        if (!same_output && workarea.width > 0 && workarea.height > 0) {
+            view_move_restore_position(view, workarea.x + 50, workarea.y + 50);
+        }
+        enum woodland_view_transition_result res =
+            woodland_view_set_mode(view, mode, target->wlr_output);
+        if (!woodland_view_transition_ok(res)) {
+            return res;
+        }
+    } else {
+        if (view->snapped_edges != 0) {
+            woodland_view_clear_snap(view);
+        }
+        /* 目标工作区若为平铺布局，clear_snap/move_to_workspace 已按布局落位，不覆盖其几何 */
+        if (!woodland_layout_view_is_tiled(view)) {
+            struct woodland_ssd_margins margins;
+            woodland_ssd_get_margins(view, &margins);
+            struct wlr_box cur;
+            woodland_view_content_box(view, &cur);
+            int outer_w = cur.width + margins.left + margins.right;
+            int outer_h = cur.height + margins.top + margins.bottom;
+            struct wlr_box new_box = {
+                .x = workarea.x + (workarea.width - outer_w) / 2,
+                .y = workarea.y + (workarea.height - outer_h) / 2,
+                .width = outer_w,
+                .height = outer_h,
+            };
+            woodland_box_constrain(&new_box, &workarea);
+            /* apply_outer_geometry 内部 request_size → set_size 已排过本次 configure */
+            woodland_view_apply_outer_geometry(view, &new_box);
+        }
+        /* 工作区归属（上面的 move_to_workspace）与这里的「几何+模式」是两次独立
+         * 状态变更，各自发一条 view_changed；消费者要幂等，别指望合并成一条。 */
+        view_project_presentation(view, &(const struct view_projection_opts){
+            .sync_visuals = true,
+            .sync_outputs = true,
+            .emit_changed = true,
+            .sync_top_layer = true,
+            .selfcheck_reason = "move_output",
+        });
+    }
+
+    if (!switched_ws) {
+        if (target_ws && target_ws != server->active_workspace) {
+            woodland_view_move_to_workspace(view, target_ws, true);
+        } else {
+            woodland_focus_view(view, true);
+        }
+    }
+
+    return WOODLAND_VIEW_TRANSITION_CHANGED;
 }

@@ -6,7 +6,9 @@
  */
 #include "action.h"
 #include "harness.h"
+#include "layout.h"
 #include "multitask_view.h"
+#include "output.h"
 #include "scene.h"
 #include "view.h"
 #include "woodland.h"
@@ -16,7 +18,10 @@
 #include <linux/input-event-codes.h>
 #include <stdlib.h>
 #include <string.h>
+#include <wlr/backend/headless.h>
+#include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/util/addon.h>
 #include <wlr/util/edges.h>
 
 int main(void)
@@ -24,6 +29,7 @@ int main(void)
     struct woodland_server server = {0};
     test_server_init(&server, 800, 600);
     wl_list_init(&server.views);
+    wl_list_init(&server.workspace_groups);
 
     struct woodland_workspace ws1 = {0};
     ws1.name = strdup("1");
@@ -44,7 +50,16 @@ int main(void)
     test_workspace_attach(&wsg, &ws2);
     assert(server.active_workspace == &ws1);
 
+    struct wlr_surface fake_surface = {0};
+    wlr_addon_set_init(&fake_surface.addons);
+    wl_list_init(&fake_surface.current.subsurfaces_below);
+    wl_list_init(&fake_surface.current.subsurfaces_above);
+    wl_signal_init(&fake_surface.events.commit);
+    wl_signal_init(&fake_surface.events.new_subsurface);
+    wl_signal_init(&fake_surface.events.destroy);
+
     struct wlr_xdg_surface fake_base = {0};
+    fake_base.surface = &fake_surface;
     fake_base.geometry = (struct wlr_box){.x = 0, .y = 0, .width = 400, .height = 300};
     struct wlr_xdg_toplevel fake_toplevel = {.base = &fake_base};
 
@@ -174,7 +189,69 @@ int main(void)
     assert(woodland_action_run(&server, &req) == WOODLAND_ACTION_OK);
     assert(view.snapped_edges == WLR_EDGE_LEFT);
 
+    /* 跨输出移动：非法输出拒绝，合法输出走统一迁移并切换焦点与工作区 */
+    req = (struct woodland_action_request){
+        .action = WOODLAND_ACTION_MOVE_TO_OUTPUT,
+        .source = WOODLAND_ACTION_SOURCE_DEBUG,
+        .view = &view,
+        .output = NULL,
+    };
+    assert(woodland_action_run(&server, &req) == WOODLAND_ACTION_REJECTED);
+
+    struct wlr_output *out2 = wlr_headless_add_output(server.backend, 1024, 768);
+    assert(out2 != NULL);
+    wl_signal_emit_mutable(&server.backend->events.new_output, out2);
+    wlr_output_layout_add(server.output_layout, out2, 800, 0);
+
+    struct woodland_output *wo2 = NULL;
+    struct woodland_output *it_wo;
+    wl_list_for_each(it_wo, &server.outputs, link) {
+        if (it_wo->wlr_output == out2) {
+            wo2 = it_wo;
+            break;
+        }
+    }
+    assert(wo2 != NULL);
+    wo2->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 1024, .height = 768};
+    wo2->usable_area_valid = true;
+
+    /* 组先建，工作区树挂在组树下，和真实拓扑（workspace.c 的 ws->tree =
+     * wlr_scene_tree_create(group->tree)）一致，避免测试掩盖父节点相关的判断 */
+    struct woodland_workspace_group wsg2 = {0};
+    test_workspace_group_init(&server, &wsg2);
+    wsg2.output = wo2;
+    wsg2.wlr_output = out2;
+
+    struct woodland_workspace ws_out2 = {0};
+    ws_out2.name = strdup("out2-1");
+    ws_out2.server = &server;
+    ws_out2.tree = wlr_scene_tree_create(wsg2.tree);
+    assert(ws_out2.tree != NULL);
+    woodland_layout_init(&ws_out2.layout, &ws_out2);
+    wl_list_insert(server.workspaces.prev, &ws_out2.link);
+    test_workspace_attach(&wsg2, &ws_out2);
+    wl_list_insert(server.workspace_groups.prev, &wsg.link);
+    wl_list_insert(server.workspace_groups.prev, &wsg2.link);
+
+    server.focused_view = NULL;
+    req.output = wo2;
+    assert(woodland_action_run(&server, &req) == WOODLAND_ACTION_OK);
+    assert(view.workspace == &ws_out2);
+    assert(view.scene_tree->node.parent == ws_out2.tree);
+    assert(server.active_group == &wsg2);
+    assert(server.active_workspace == &ws_out2);
+    assert(server.focused_view == &view);
+    assert(view.snapped_edges == 0);
+
+    wl_list_remove(&ws_out2.group_link);
+    wl_list_remove(&ws_out2.link);
+    wl_list_remove(&wsg2.link);
+    wl_list_remove(&wsg.link);
+    woodland_layout_finish(&ws_out2.layout);
+    free(ws_out2.name);
+
     wl_list_remove(&view.link);
+    wlr_addon_set_finish(&fake_surface.addons);
     free(ws1.name);
     free(ws2.name);
     test_server_finish(&server);

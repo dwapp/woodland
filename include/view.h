@@ -395,6 +395,25 @@ void woodland_view_set_attention(struct woodland_view *view, bool attention);
  */
 void woodland_view_move_to_workspace(struct woodland_view *view,
                                      struct woodland_workspace *target, bool follow);
+/**
+ * 跨输出迁移统一入口：把已映射视图迁往目标输出的活动工作区（走
+ * woodland_view_move_to_workspace(..., follow=true) 补齐 reparent、Z 序重排、
+ * 布局成员/装饰同步、焦点跟随、顶层图层可见性、view_changed 与自检），
+ * 并按窗口当前模式与目标工作区布局落位几何。
+ *
+ * 返回转换结果（CHANGED / UNCHANGED / REJECTED / NO_OUTPUT）：
+ * 目标与当前输出/工作区均一致时返回 UNCHANGED，且既不扰动几何也**不改焦点**
+ * （与 CHANGED 的"跟随"语义不同：调用方若需要聚焦，请自己调 woodland_focus_view）；
+ * target 为 NULL（调用方错误）或有视图不可迁移时返回 REJECTED；目标输出存在但
+ * 销毁中/未启用、或可用区/几何非法时返回 NO_OUTPUT，且都不做半途迁移。
+ *
+ * 两点副作用需要调用方知道：
+ *   1. 最小化视图迁移后会经焦点路径恢复（focus_view 会先 unminimize）；
+ *   2. 仅接受已映射视图；未映射时返回 REJECTED，pre-map 阶段请用
+ *      woodland_view_move_to_workspace() 记录目标工作区。
+ */
+enum woodland_view_transition_result
+woodland_view_move_to_output(struct woodland_view *view, struct woodland_output *target);
 /** 同步 treeland-dde-shell role 与 always_on_top 状态，并在已映射时重排堆叠。 */
 void woodland_view_sync_dde_role(struct woodland_view *view, enum woodland_dde_shell_role role);
 /**
