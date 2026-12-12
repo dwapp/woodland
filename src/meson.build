@@ -1,4 +1,7 @@
 subdir('util')
+# rules 是零依赖的纯计算层（匹配 + 合并），要排在所有消费它的模块之前；
+# 它不链任何东西，所以放多早都不会成环。
+subdir('rules')
 # ui 只依赖 cairo/wlroots，给 menu / switcher / multitask 等自绘浮层共用
 subdir('ui')
 # trace 只依赖 util，要排在所有会写轨迹的模块之前

@@ -8,6 +8,13 @@ test_log = executable('test_log', 'test_log.c',
   link_with: util_lib)
 test('log', test_log, suite: ['unit', 'quick'])
 
+# 窗口规则引擎的纯计算层。刻意只链 rules_lib：引擎不碰 scene / server，
+# 哪天有人往 src/rules 里塞了运行时依赖，这里会第一个链接失败——分层哨兵。
+test_window_rules = executable('test_window_rules', 'test_window_rules.c',
+  include_directories: woodland_inc,
+  link_with: rules_lib)
+test('window_rules', test_window_rules, suite: ['unit', 'quick'])
+
 test_output = executable('test_output', 'test_output.c',
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,
