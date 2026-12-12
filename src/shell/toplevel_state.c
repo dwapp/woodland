@@ -23,7 +23,9 @@
 
 #include "focus.h"
 #include "layer.h"
+#include "layout.h"
 #include "output.h"
+#include "rule_apply.h"
 #include "shell_internal.h"
 #include "ssd.h"
 #include "util/listener.h"
@@ -135,13 +137,13 @@ enum woodland_view_tag_kind woodland_view_tag_kind_from_string(const char *tag)
      * 客户端实际上只会设一个 tag；按链取第一个命中，是为了"未来出现多 tag
      * 协议"时行为仍然确定，而不是取决于字符串比较的先后。
      */
-    if (strcmp(tag, "org.deepin.treeland.privileged-overlay") == 0) {
+    if (strcmp(tag, WOODLAND_TAG_PRIVILEGED_OVERLAY) == 0) {
         return WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY;
     }
-    if (strcmp(tag, "org.deepin.treeland.im-candidate-panel") == 0) {
+    if (strcmp(tag, WOODLAND_TAG_IM_CANDIDATE_PANEL) == 0) {
         return WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL;
     }
-    if (strcmp(tag, "org.deepin.treeland.snap-mask") == 0) {
+    if (strcmp(tag, WOODLAND_TAG_SNAP_MASK) == 0) {
         return WOODLAND_VIEW_TAG_SNAP_MASK;
     }
     return WOODLAND_VIEW_TAG_NONE;
@@ -171,6 +173,25 @@ void woodland_view_set_tag(struct woodland_view *view, const char *tag)
     if (changed) {
         woodland_trace_add("tag", view->id, "kind=%d tag=%s", view->tag_kind,
                            view->tag ? view->tag : "(null)");
+        /*
+         * tag 也是规则的一个匹配条件（match.tag），所以 tag 变化必须重求值：
+         * 否则"我 tag 设上了，但规则当初按无 tag 求值的结果一直生效"，
+         * 而 first_map 之后 tag 才到达是常态（协议 set_tag 往往晚于 map）。
+         */
+        woodland_rule_evaluate_view(view);
+        /*
+         * 求值可能把窗口改成不可聚焦（例如规则给了 floating=true 且它自己被
+         * 分到专用树），也可能让它脱离成员表。两件事都必须当场收敛：
+         *   - 焦点回落：当前键盘焦点若落在本窗口上，留着一个不可聚焦的焦点
+         *     会让键盘输入全部丢失；
+         *   - 重排：它可能已从平铺变浮动，成员表与几何都变了。
+         */
+        if (woodland_focus_current(view->server) == view && !woodland_view_focusable(view)) {
+            woodland_focus_fallback(view->server);
+        }
+        if (view->workspace) {
+            woodland_workspace_layout_arrange(view->workspace);
+        }
         woodland_signal_emit(&view->server->view_changed, view);
     }
 }

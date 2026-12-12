@@ -27,6 +27,7 @@
 #endif
 
 #include "selfcheck.h"
+#include "output.h"
 #include "show_desktop.h"
 #include "util/json.h"
 #include "ssd.h"
@@ -166,6 +167,13 @@ static void check_workspace_membership(struct woodland_server *server,
             bad++;
             bad_id = view->id;
             snprintf(what, sizeof(what), "no scene_tree");
+            continue;
+        }
+        /*
+         * tag 特判窗口的场景树本来就在专用树（或 popup 树）下，不在工作区树下；
+         * 它们的归属由 check_special_trees 按 tag_kind 单独校验，这里不重复判。
+         */
+        if (view->tag_kind != WOODLAND_VIEW_TAG_NONE) {
             continue;
         }
         if (view->scene_tree->node.parent != view->workspace->tree) {
@@ -509,10 +517,63 @@ static void check_special_trees(struct woodland_server *server,
                                 struct woodland_check *check) {
     check->ok = true;
 
-    /* 两棵树存在时必须严格相邻、且顺序是 snap_mask < privileged_overlay */
-    if (server->snap_mask_tree && server->privileged_overlay_tree) {
+    /*
+     * 完整不变量是一条链（自下而上）：
+     *   每个输出的 layer_tree[0..3] < popup_tree < snap_mask_tree < privileged_overlay_tree
+     *
+     * 只查"snap 与 priv 相邻"漏掉真实事故：新建输出时 layer_tree 被插到根末尾、
+     * popup 被抬到 overlay 之上，专用树就被压到新 layer_tree 之下
+     * （output.c 建树后必须重新收敛，修复在那边）。
+     *
+     * 这里直接按 scene 根的子链表顺序断言，而不是靠"谁记得调用过 raise"的标志：
+     * 标志只能证明"有人跑过收敛"，证明不了结果；只有链表顺序才是渲染真正看到的。
+     *
+     * 但不能把"专用树必须是根的最后一项"写成硬断言：session-lock、窗口菜单、
+     * 切换器、多任务视图、拖拽图标、输入法候选框都是合法地压在专用树之上的
+     * 临时树。所以断言的是"专用树在下、临时树在上"，只对 layer tree 与 popup
+     * 这两类**常驻**节点要求必须低于专用树。
+     */
+    if (server->scene && server->snap_mask_tree) {
+        struct wlr_scene_node *snap = &server->snap_mask_tree->node;
+        struct wlr_scene_node *node;
+        bool above_snap = false;
+        /* 自底向上遍历：一旦越过 snap，之后出现的常驻节点都是违规 */
+        wl_list_for_each(node, &server->scene->tree.children, link) {
+            if (node == snap) {
+                above_snap = true;
+                continue;
+            }
+            if (!above_snap) {
+                continue;
+            }
+            bool must_be_below = (server->popup_tree && node == &server->popup_tree->node);
+            struct woodland_output *output;
+            wl_list_for_each(output, &server->outputs, link) {
+                for (int i = 0; i < 4; i++) {
+                    if (output->layer_tree[i] && node == &output->layer_tree[i]->node) {
+                        must_be_below = true;
+                    }
+                }
+            }
+            if (must_be_below) {
+                check->ok = false;
+                set_text(check->actual, sizeof(check->actual),
+                         "popup or a layer tree sits above snap_mask/privileged_overlay "
+                         "(output hotplug raised layer trees above the special trees)");
+                return;
+            }
+        }
+    }
+    if (server->snap_mask_tree) {
         struct wl_list *snap = &server->snap_mask_tree->node.link;
-        if (snap->next != &server->privileged_overlay_tree->node.link) {
+        if (server->popup_tree && snap->prev != &server->popup_tree->node.link) {
+            check->ok = false;
+            set_text(check->actual, sizeof(check->actual),
+                     "popup tree and snap_mask tree are not adjacent");
+            return;
+        }
+        if (server->privileged_overlay_tree &&
+            snap->next != &server->privileged_overlay_tree->node.link) {
             check->ok = false;
             set_text(check->actual, sizeof(check->actual),
                      "snap_mask and privileged_overlay trees are not adjacent");

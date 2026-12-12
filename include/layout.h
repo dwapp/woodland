@@ -165,6 +165,17 @@ bool woodland_layout_view_would_tile(const struct woodland_view *view,
                                      const struct woodland_workspace *workspace);
 
 /**
+ * 与 wants_tiling 相同，但**不读 view->policy.floating**：只按规则之外的事实
+ * （模式、贴边、transient、工作区、tag）判断。
+ *
+ * 唯一使用者是规则引擎求值时的 floating 条件快照。若这里也读 policy，
+ * "规则要求 floating" 就会反过来让 "当前是否 floating" 成立，形成自指，
+ * 使同一份规则在不同求值次数下给出不同结论（docs/window-rules.md §4.3.1）。
+ */
+bool woodland_layout_view_wants_tiling_ignoring_policy(
+    const struct woodland_view *view, const struct woodland_workspace *workspace);
+
+/**
  * 该窗口**当前**是否被所在工作区的布局接管几何（已在成员表里）。
  *
  * 这是"平铺模式"唯一的真值：SSD 是否该画、margins 是否为 0、客户端的

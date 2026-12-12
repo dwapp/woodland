@@ -35,6 +35,7 @@
 
 #include "effect.h"
 #include "layout.h"
+#include "rule_apply.h"
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
@@ -852,6 +853,16 @@ static void xwl_set_class(struct wl_listener *listener, void *data) {
     const char *app_id = xsurface->instance ? xsurface->instance
                                             : xsurface->class;
     woodland_view_set_app_id(view, app_id);
+    /*
+     * WM_CLASS 常常晚于 map 到达（X11 客户端先 MapWindow 再设属性，或者
+     * xcb 的 flush 顺序如此），而规则在 map 时已经按"class 还是空"求过值。
+     * 不在这里重求值，所有 x11_class / x11_instance 条件就永远不生效。
+     *
+     * 重求值本身是幂等的（INITIAL 模型下重复求值只会得到同一个结论，
+     * apply 也只写"意图与事实不一致"的属性），所以晚到的 set_class
+     * 不需要额外的"已求值过"标记。
+     */
+    woodland_rule_evaluate_view(view);
     (void)data;
 }
 

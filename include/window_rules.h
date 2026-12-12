@@ -150,6 +150,9 @@ enum woodland_rule_event {
     WOODLAND_RULE_ON_FIRST_MAP = 1u << 0,
 };
 
+/* 所有已定义事件位的并集；新增事件时只改这里，校验自动跟随 */
+#define WOODLAND_RULE_ON_ALL ((uint32_t)WOODLAND_RULE_ON_FIRST_MAP)
+
 enum woodland_rule_apply {
     WOODLAND_RULE_APPLY_INITIAL = 0,
     /*
@@ -246,7 +249,8 @@ struct woodland_view_policy {
     struct woodland_policy_source source[WOODLAND_POLICY_PROP_COUNT];
 
     int32_t matched[WOODLAND_POLICY_MAX_MATCHED];
-    size_t matched_count;
+    size_t matched_count;  /* 记录进 matched[] 的条数（上限截断后 <= MAX_MATCHED） */
+    size_t matched_total;  /* 实际命中的总条数；超过 MAX_MATCHED 时 explain 会明说被截断 */
     bool any_matched;
 };
 
@@ -280,11 +284,17 @@ bool woodland_rule_match_one(const struct woodland_window_rule *rule,
 
 /**
  * 求值：遍历规则集，逐属性算出赢家。
- * out 必须先被清零（或自上次求值后复用——本函数不保留旧值）。
+ * out 会先被重置（见 woodland_view_policy_reset），不复用旧值。
  */
 void woodland_rule_evaluate(const struct woodland_rule_set *set,
                             const struct woodland_rule_view_info *info,
                             struct woodland_view_policy *out);
+
+/**
+ * 把 policy 重置成"没有任何规则命中"的状态：三态全 UNSET、source 全 -1、
+ * matched 清空。客户端是 view_apply 与 evaluate 两处，同一个语义只写一遍。
+ */
+void woodland_view_policy_reset(struct woodland_view_policy *policy);
 
 /**
  * 生成给 wctl rules explain 用的人类可读摘要。返回写入的字节数（不含结尾 NUL）。
@@ -303,5 +313,65 @@ const char *woodland_tri_name(enum woodland_tri t);
 
 /* 通配匹配（暴露给单测；内部也用它）。大小写不敏感，无递归回溯。 */
 bool woodland_rule_glob_match(const char *pattern, const char *value);
+
+/* ==================== 已归类的 xdg-toplevel-tag ==================== */
+
+/*
+ * 合成器认识的三个 tag 字面量。归类（toplevel_state.c）与规则加载期校验
+ * （rules.c）共用这一份，避免新增 tag 时只改一边。
+ */
+#define WOODLAND_TAG_PRIVILEGED_OVERLAY "org.deepin.treeland.privileged-overlay"
+#define WOODLAND_TAG_IM_CANDIDATE_PANEL "org.deepin.treeland.im-candidate-panel"
+#define WOODLAND_TAG_SNAP_MASK "org.deepin.treeland.snap-mask"
+
+/** tag 是否是合成器已归类的 tag 之一。无依赖，规则单测可直接用。 */
+bool woodland_tag_is_known(const char *tag);
+
+/* ==================== 加载期校验 ==================== */
+
+/*
+ * 单条规则的结构性错误。这一层只做"怎么读都是错的"检查：
+ * 不做语义冲突裁决（那是 priority 的事），也不猜作者意图。
+ *
+ * 调用方（未来的 TOML 解析器、wctl rules check）用它把错误定位到具体字段路径，
+ * 所以这里不产出人类可读整句，由调用方拼上下文。
+ */
+enum woodland_rule_error {
+    WOODLAND_RULE_ERROR_NONE = 0,
+    WOODLAND_RULE_ERROR_EVENTS_EMPTY,     /* events == 0：规则永不触发 */
+    WOODLAND_RULE_ERROR_EVENTS_UNKNOWN,   /* events 里有未定义的位 */
+    WOODLAND_RULE_ERROR_APPLY_UNSUPPORTED,/* apply 是占位但未实现的值 */
+    WOODLAND_RULE_ERROR_PRIORITY_RANGE,   /* priority 超出 [MIN, MAX] */
+    WOODLAND_RULE_ERROR_MATCH_OP_NO_VALUE,/* 写了 op 却没给 value */
+    WOODLAND_RULE_ERROR_MATCH_VALUE_NO_OP,/* 给了 value 却没写 op（会被静默忽略） */
+    WOODLAND_RULE_ERROR_MATCH_OP_UNKNOWN, /* op 不是已定义的取值 */
+    WOODLAND_RULE_ERROR_GEOMETRY_NONPOS,  /* width/height 设了但不是正数 */
+    WOODLAND_RULE_ERROR_TAG_KIND_MISMATCH,/* 用 tag 条件但值不是已归类的 tag */
+    WOODLAND_RULE_ERROR_NAME_DUPLICATE,   /* 规则集内重名，explain 输出无法对应 */
+    WOODLAND_RULE_ERROR_COUNT,
+};
+
+/**
+ * 校验单条规则。ok 时为 NONE。
+ * blame_field 非 NULL 时会写入出错字段的路径（如 "match.app_id"），
+ * blame_index 写入在规则集里的下标，便于调用方定位。
+ */
+enum woodland_rule_error woodland_rule_validate(const struct woodland_window_rule *rule,
+                                                const char **blame_field);
+
+/**
+ * 校验整个规则集：逐条校验 + 跨条检查（重名、priority 完全相同且条件重叠）。
+ *
+ * 返回第一个出错的规则下标，并把错误码/字段写进 out_*；全部合法返回 -1。
+ * 这是纯函数，不依赖任何解析器，TOML 解析器与 `wctl rules check` 共用同一套判据。
+ */
+typedef void (*woodland_rule_problem_fn)(size_t index, enum woodland_rule_error error,
+                                         const char *field, void *data);
+
+size_t woodland_rule_set_validate(const struct woodland_rule_set *set,
+                                  woodland_rule_problem_fn cb, void *data);
+
+/** 错误码名（"events_empty"...），用于诊断输出。 */
+const char *woodland_rule_error_name(enum woodland_rule_error error);
 
 #endif /* WOODLAND_WINDOW_RULES_H */

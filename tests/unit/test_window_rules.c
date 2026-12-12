@@ -15,9 +15,11 @@
  *   - decoration 的编码/反解码往返
  *   - matched[] 上限与 any_matched
  *   - explain 不越界、不虚构来源
+ *   - 加载期校验（events / priority / match op-value 配对 / tag / 几何 / 重名）
  */
 #include <assert.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "window_rules.h"
@@ -537,6 +539,298 @@ static void test_set_init(void)
     assert(set.count == 0);
 }
 
+/* ==================== 评审回归：op 写了但没给 value ==================== */
+
+/*
+ * 曾经返回 true（视为"未参与"）。这会让一条残缺规则——op 写对了、值忘了填——
+ * 命中所有窗口，是最坏的失败模式：越写错越"生效"。
+ */
+static void test_match_op_without_value(void)
+{
+    struct woodland_rule_view_info info = base_info();
+
+    struct woodland_window_rule r = WOODLAND_RULE_DEFAULT;
+    r.match.app_id = (struct woodland_rule_match_string){ .op = WOODLAND_MATCH_IS,
+                                                          .value = NULL };
+    assert(!woodland_rule_match_one(&r, &info));
+
+    r.match.app_id = (struct woodland_rule_match_string){ .op = WOODLAND_MATCH_GLOB,
+                                                          .value = NULL };
+    assert(!woodland_rule_match_one(&r, &info));
+
+    /* 即使 info 那边也是 NULL，也不能因为"两边都空"而误判为匹配 */
+    struct woodland_rule_view_info bare = { 0 };
+    r.match.x11_class = (struct woodland_rule_match_string){ .op = WOODLAND_MATCH_IS,
+                                                             .value = NULL };
+    assert(!woodland_rule_match_one(&r, &bare));
+}
+
+/* ==================== 评审回归：glob 的 []a] 与空集 ==================== */
+
+static void test_glob_leading_bracket(void)
+{
+    /* POSIX 惯例：']' 紧跟 '[' 时按字面量，`[]a]` 匹配 ']' 或 'a' */
+    assert(woodland_rule_glob_match("[]a]", "]"));
+    assert(woodland_rule_glob_match("[]a]", "a"));
+    assert(!woodland_rule_glob_match("[]a]", "b"));
+
+    /* `[]` 中的 ']' 之后立刻闭集：空集——不匹配任何字符，也不匹配空串 */
+    assert(!woodland_rule_glob_match("[]", "]"));
+    assert(!woodland_rule_glob_match("[]", "a"));
+    assert(!woodland_rule_glob_match("[]", ""));
+
+    /* 带否定前缀的字面量 ']'：`[!]]` 匹配除 ']' 外的任意单字符 */
+    assert(!woodland_rule_glob_match("[!]]", "]"));
+    assert(woodland_rule_glob_match("[!]]", "a"));
+
+    /* 现有的中括号语义不能被这次修改破坏 */
+    assert(woodland_rule_glob_match("[abc]", "b"));
+    assert(!woodland_rule_glob_match("[abc]", "d"));
+    assert(woodland_rule_glob_match("[a-c]x", "bx"));
+}
+
+/* ==================== 评审回归：matched_total 与截断说明 ==================== */
+
+static void test_matched_total(void)
+{
+    /*
+     * 超过 MAX_MATCHED 时 matched[] 截断，但 matched_total 必须反映真实条数：
+     * explain 靠它说清"还有多少条没列出来"，否则运维会以为就命中这么多。
+     */
+    const size_t N = WOODLAND_POLICY_MAX_MATCHED + 5;
+    struct woodland_window_rule *rules = calloc(N, sizeof(*rules));
+    assert(rules);
+    for (size_t i = 0; i < N; i++) {
+        rules[i].enabled = true;
+        rules[i].events = WOODLAND_RULE_ON_FIRST_MAP;
+    }
+    struct woodland_rule_set set;
+    woodland_rule_set_init(&set, rules, N);
+
+    struct woodland_rule_view_info info = base_info();
+    struct woodland_view_policy policy;
+    woodland_rule_evaluate(&set, &info, &policy);
+
+    assert(policy.matched_count == WOODLAND_POLICY_MAX_MATCHED);
+    assert(policy.matched_total == N);
+    assert(policy.any_matched);
+
+    char buf[2048];
+    woodland_rule_explain(&set, &info, &policy, buf, sizeof(buf));
+    assert(strstr(buf, "truncated"));
+    assert(strstr(buf, "MAX_MATCHED"));
+
+    free(rules);
+}
+
+/* ==================== 评审回归：explain 的截断与 info ==================== */
+
+static void test_explain_truncation_is_safe(void)
+{
+    /*
+     * 旧的 APPEND 宏在截断后继续算 `buf + used`，used 已经超过 buflen，
+     * 指针落在缓冲区之外——形式上是 UB（把越界指针传给 snprintf 本身就不合法，
+     * 哪怕 size=0）。
+     *
+     * 诚实地说：实测 glibc + ASan 下旧写法并不崩（size=0 时 glibc 不解引用
+     * 指针），所以这条用例**钉不住那个 UB 本身**，它钉的是可观察行为：
+     * 无论缓冲区多小，返回值都在 len 以内、结尾 NUL 一定落在缓冲区内。
+     * 修复的理由是"别依赖实现细节"，而不是"现在会崩"。
+     */
+    struct woodland_window_rule rules[2] = {
+        { .name = "wide-rule", .enabled = true, .events = WOODLAND_RULE_ON_FIRST_MAP,
+          .effects = { .floating = WOODLAND_TRI_TRUE } },
+        { .name = "another", .enabled = true, .events = WOODLAND_RULE_ON_FIRST_MAP,
+          .effects = { .always_on_top = WOODLAND_TRI_TRUE } },
+    };
+    struct woodland_rule_set set;
+    woodland_rule_set_init(&set, rules, 2);
+
+    struct woodland_rule_view_info info = base_info();
+    struct woodland_view_policy policy;
+    woodland_rule_evaluate(&set, &info, &policy);
+
+    for (size_t len = 1; len <= 512; len++) {
+        char *buf = malloc(len);
+        assert(buf);
+        memset(buf, 'X', len);
+        size_t n = woodland_rule_explain(&set, &info, &policy, buf, len);
+        /* 返回值恒为 (len - 1) 以内，且结尾 NUL 一定在缓冲区里 */
+        assert(n < len);
+        assert(buf[n] == '\0');
+        free(buf);
+    }
+
+    /* info 为 NULL 时也不能崩（只是少打几行快照） */
+    char small[64];
+    woodland_rule_explain(&set, NULL, &policy, small, sizeof(small));
+    assert(strstr(small, "matched"));
+}
+
+static void test_explain_reports_view(void)
+{
+    struct woodland_window_rule rule = WOODLAND_RULE_DEFAULT;
+    rule.match.app_id = is("org.example.App");
+    rule.effects.floating = WOODLAND_TRI_TRUE;
+    struct woodland_rule_set set;
+    woodland_rule_set_init(&set, &rule, 1);
+
+    struct woodland_rule_view_info info = base_info();
+    struct woodland_view_policy policy;
+    woodland_rule_evaluate(&set, &info, &policy);
+
+    char buf[2048];
+    woodland_rule_explain(&set, &info, &policy, buf, sizeof(buf));
+    /* 没打出快照，运维无法判断"0 命中"是规则写错还是字段本来就是空 */
+    assert(strstr(buf, "org.example.App"));
+    assert(strstr(buf, "backend=wayland"));
+    assert(strstr(buf, "matched 1 rule(s)"));
+}
+
+/* ==================== 评审回归：policy reset ==================== */
+
+static void test_policy_reset(void)
+{
+    struct woodland_view_policy policy;
+    memset(&policy, 0xff, sizeof(policy)); /* 故意弄脏 */
+
+    woodland_view_policy_reset(&policy);
+    assert(policy.floating == WOODLAND_TRI_UNSET);
+    assert(policy.maximized == WOODLAND_TRI_UNSET);
+    assert(policy.decoration == WOODLAND_RULE_DECO_UNSET);
+    assert(policy.matched_count == 0);
+    assert(policy.matched_total == 0);
+    assert(!policy.any_matched);
+    for (int i = 0; i < WOODLAND_POLICY_PROP_COUNT; i++) {
+        assert(policy.source[i].rule_index == -1);
+        assert(policy.source[i].priority == 0);
+    }
+
+    /* NULL 安全 */
+    woodland_view_policy_reset(NULL);
+}
+
+/* ==================== 加载期校验 ==================== */
+
+static size_t count_problems = 0;
+static enum woodland_rule_error last_error = WOODLAND_RULE_ERROR_NONE;
+static char last_field[64];
+
+static void problem_cb(size_t index, enum woodland_rule_error error, const char *field,
+                       void *data)
+{
+    (void)index;
+    (void)data;
+    count_problems++;
+    last_error = error;
+    snprintf(last_field, sizeof(last_field), "%s", field ? field : "(null)");
+}
+
+static void test_validate(void)
+{
+    const char *field = NULL;
+
+    /* 基线：一条最朴素的规则必须通过 */
+    struct woodland_window_rule ok = WOODLAND_RULE_DEFAULT;
+    ok.match.app_id = is("org.example.App");
+    assert(woodland_rule_validate(&ok, &field) == WOODLAND_RULE_ERROR_NONE);
+
+    /* events == 0：规则永不触发 */
+    struct woodland_window_rule no_events = WOODLAND_RULE_DEFAULT;
+    no_events.events = 0;
+    assert(woodland_rule_validate(&no_events, &field) ==
+           WOODLAND_RULE_ERROR_EVENTS_EMPTY);
+    assert(strcmp(field, "events") == 0);
+
+    /* 未定义的事件位 */
+    struct woodland_window_rule bad_events = WOODLAND_RULE_DEFAULT;
+    bad_events.events = 1u << 7;
+    assert(woodland_rule_validate(&bad_events, &field) ==
+           WOODLAND_RULE_ERROR_EVENTS_UNKNOWN);
+
+    /* 占位的 apply 值不得静默按 INITIAL 执行 */
+    struct woodland_window_rule bad_apply = WOODLAND_RULE_DEFAULT;
+    bad_apply.apply = WOODLAND_RULE_APPLY_DYNAMIC;
+    assert(woodland_rule_validate(&bad_apply, &field) ==
+           WOODLAND_RULE_ERROR_APPLY_UNSUPPORTED);
+    assert(strcmp(field, "apply") == 0);
+
+    /* priority 越界（MIN/MAX 宏此前从未被检查过） */
+    struct woodland_window_rule bad_prio = WOODLAND_RULE_DEFAULT;
+    bad_prio.priority = WOODLAND_RULE_PRIORITY_MAX + 1;
+    assert(woodland_rule_validate(&bad_prio, &field) ==
+           WOODLAND_RULE_ERROR_PRIORITY_RANGE);
+    bad_prio.priority = WOODLAND_RULE_PRIORITY_MIN - 1;
+    assert(woodland_rule_validate(&bad_prio, &field) ==
+           WOODLAND_RULE_ERROR_PRIORITY_RANGE);
+    bad_prio.priority = WOODLAND_RULE_PRIORITY_MAX;
+    assert(woodland_rule_validate(&bad_prio, &field) == WOODLAND_RULE_ERROR_NONE);
+
+    /* op 无 value / value 无 op：两种都是配置错误，都要报 */
+    struct woodland_window_rule no_value = WOODLAND_RULE_DEFAULT;
+    no_value.match.title = (struct woodland_rule_match_string){ .op = WOODLAND_MATCH_GLOB };
+    assert(woodland_rule_validate(&no_value, &field) ==
+           WOODLAND_RULE_ERROR_MATCH_OP_NO_VALUE);
+    assert(strcmp(field, "match.title") == 0);
+
+    struct woodland_window_rule no_op = WOODLAND_RULE_DEFAULT;
+    no_op.match.x11_class = (struct woodland_rule_match_string){ .value = "Steam" };
+    assert(woodland_rule_validate(&no_op, &field) ==
+           WOODLAND_RULE_ERROR_MATCH_VALUE_NO_OP);
+    assert(strcmp(field, "match.x11_class") == 0);
+
+    /* tag 条件只接受已归类的三个字面量（打错一个字母就永远不命中） */
+    struct woodland_window_rule bad_tag = WOODLAND_RULE_DEFAULT;
+    bad_tag.match.tag = is("org.deepin.treeland.snap-masl");
+    assert(woodland_rule_validate(&bad_tag, &field) ==
+           WOODLAND_RULE_ERROR_TAG_KIND_MISMATCH);
+    bad_tag.match.tag = is("org.deepin.treeland.snap-mask");
+    assert(woodland_rule_validate(&bad_tag, &field) == WOODLAND_RULE_ERROR_NONE);
+    /* glob 形式的 tag 同样要能通过（按字面量归类不适用，这里只放过 IS/GLOB 有值） */
+    bad_tag.match.tag = glob("*snap-mask");
+    assert(woodland_rule_validate(&bad_tag, &field) ==
+           WOODLAND_RULE_ERROR_TAG_KIND_MISMATCH);
+
+    /* 几何：给了尺寸但不是正数 */
+    struct woodland_window_rule bad_geo = WOODLAND_RULE_DEFAULT;
+    bad_geo.effects.geometry.width_set = true;
+    bad_geo.effects.geometry.width = 0;
+    assert(woodland_rule_validate(&bad_geo, &field) ==
+           WOODLAND_RULE_ERROR_GEOMETRY_NONPOS);
+    bad_geo.effects.geometry.width = 800;
+    assert(woodland_rule_validate(&bad_geo, &field) == WOODLAND_RULE_ERROR_NONE);
+}
+
+static void test_validate_set(void)
+{
+    struct woodland_window_rule rules[4] = {
+        { .name = "a", .enabled = true, .events = WOODLAND_RULE_ON_FIRST_MAP },
+        { .name = "a", .enabled = true, .events = WOODLAND_RULE_ON_FIRST_MAP }, /* 重名 */
+        { .name = "c", .enabled = true, .events = 0 },                          /* 无事件 */
+        { .name = "d", .enabled = true, .events = WOODLAND_RULE_ON_FIRST_MAP },
+    };
+    struct woodland_rule_set set;
+    woodland_rule_set_init(&set, rules, 4);
+
+    count_problems = 0;
+    size_t n = woodland_rule_set_validate(&set, problem_cb, NULL);
+    assert(n == 2); /* 重名 + events==0 */
+    assert(n == count_problems);
+
+    /* 回调可以不传（只要计数） */
+    assert(woodland_rule_set_validate(&set, NULL, NULL) == 2);
+
+    /* 空集合合法 */
+    woodland_rule_set_init(&set, NULL, 0);
+    assert(woodland_rule_set_validate(&set, problem_cb, NULL) == 0);
+
+    /* 错误码名都要有稳定输出 */
+    for (int e = 0; e < WOODLAND_RULE_ERROR_COUNT; e++) {
+        const char *name = woodland_rule_error_name((enum woodland_rule_error)e);
+        assert(name && *name && strcmp(name, "?") != 0);
+    }
+}
+
 int main(void)
 {
     test_glob();
@@ -556,6 +850,14 @@ int main(void)
     test_names();
     test_tri_decode();
     test_set_init();
+    test_match_op_without_value();
+    test_glob_leading_bracket();
+    test_matched_total();
+    test_explain_truncation_is_safe();
+    test_explain_reports_view();
+    test_policy_reset();
+    test_validate();
+    test_validate_set();
 
     puts("test_window_rules: ok");
     return 0;
