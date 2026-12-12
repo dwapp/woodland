@@ -202,9 +202,7 @@ void shell_view_apply_snap(struct woodland_view *view)
         woodland_snap_preview_destroy(server);
     }
     view->pending_snap_edges = 0;
-    if (woodland_view_snap_to_output(view, edges, target_wo)) {
-        shell_view_schedule_configure(view);
-    }
+    woodland_view_set_snap(view, edges, target_wo);
 }
 
 /* ==================== 抓取开始 ==================== */

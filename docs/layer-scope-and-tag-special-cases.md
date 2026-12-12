@@ -170,7 +170,7 @@ struct woodland_view {
 | tag | 场景树 | 层级/焦点 | 列表 | 其他 |
 | --- | --- | --- | --- | --- |
 | `privileged-overlay` | reparent 到 `server->privileged_overlay_tree`（高于 session-lock 树与 popup 树） | `PRIVILEGED_OVERLAY`；`view_focusable_ex()` 返回 false；不参与工作区隐藏 | 跳过 switcher / dock 预览 / multitask | 锁屏时仍可渲染，但 `woodland_focus_view()` 的 locked 早退必须保留；不撤回用户 `always_on_top` |
-| `snap-mask` | reparent 到 `server->snap_mask_tree`（低于 privileged-overlay） | `SNAP_MASK`；不可聚焦 | 跳过三个列表 | `woodland_view_set_mode()` 拒绝 MAXIMIZED/TILING；`woodland_view_snap_to()` 不作为目标；`isResizable/isMaximizable` 为 false |
+| `snap-mask` | reparent 到 `server->snap_mask_tree`（低于 privileged-overlay） | `SNAP_MASK`；不可聚焦 | 跳过三个列表 | `woodland_view_set_mode()` 拒绝 MAXIMIZED/TILING；`woodland_view_set_snap()` 拒绝/`snap` 不作为目标；`isResizable/isMaximizable` 为 false |
 | `im-candidate-panel` | reparent 到 `server->popup_tree`（与 dde-shell 的“popup container”对齐） | 不可聚焦：`view_focusable_ex()` 对 `tag_kind == IM_CANDIDATE_PANEL` 返回 false，与 dde-shell 的 `accept_keyboard_focus=false` 走同一道门 | 从 foreign-toplevel 移除 | 无装饰：SSD 创建时跳过；不参与 Alt+Tab |
 
 - tag 撤销/改变时：`woodland_view_sync_special_state()` 先把节点 reparent 回

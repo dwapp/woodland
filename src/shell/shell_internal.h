@@ -14,7 +14,7 @@ struct wlr_box;
  *   shell.c           xdg toplevel 生命周期、popup、decoration、双后端访问器
  *   view_state.c      四维核心状态写入口与统一投影：
  *                     Presentation（mode/minimized）、Focus（activated/attention）、
- *                     Placement/Snap（workspace/always_on_top/dde_role/snap 清理）
+ *                     Placement/Snap（workspace/always_on_top/dde_role/snap 写入与清理）
  *   toplevel_state.c  窗口元信息（标题/app_id/tag/parent）、
  *                     foreign-toplevel 句柄生命周期及事件监听
  *   interactive.c     交互式 move/resize、拖动吸附与松手铺满

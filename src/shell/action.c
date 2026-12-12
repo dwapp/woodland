@@ -196,8 +196,10 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
             return WOODLAND_ACTION_OK;
         }
         case WOODLAND_ACTION_TILE:
-            return woodland_view_snap_to(view, req->tile_edges) ? WOODLAND_ACTION_OK
-                                                                : WOODLAND_ACTION_REJECTED;
+            return woodland_view_transition_ok(
+                       woodland_view_set_snap(view, req->tile_edges, NULL))
+                       ? WOODLAND_ACTION_OK
+                       : WOODLAND_ACTION_REJECTED;
         case WOODLAND_ACTION_FOCUS:
             if (req->force_focus) {
                 return woodland_focus_force_activate(view) ? WOODLAND_ACTION_OK

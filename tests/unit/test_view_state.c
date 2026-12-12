@@ -26,6 +26,7 @@
 
 #include "focus.h"
 #include "layer.h"
+#include "layout.h"
 #include "output.h"
 #include "placement.h"
 #include "scene.h"
@@ -81,6 +82,13 @@ static void assert_box_eq(struct wlr_box box, int x, int y, int width, int heigh
     assert(box.y == y);
     assert(box.width == width);
     assert(box.height == height);
+}
+
+/* 贴边写入沿用 view_set_mode 的转换结果约定，用例只关心"这条路走通了没有" */
+static bool view_snap_ok(struct woodland_view *view, uint32_t edges,
+                         struct woodland_output *output)
+{
+    return woodland_view_transition_ok(woodland_view_set_snap(view, edges, output));
 }
 
 static void assert_selfcheck_all_ok(struct woodland_server *server, const char *stage)
@@ -851,11 +859,17 @@ int main(void)
     /* 16. PR 3：WLR_EDGE_TOP 贴边进入 MAXIMIZED 且不残留 snapped_edges */
     wlr_scene_node_set_position(&v.view.scene_tree->node, 100, 100);
     v.xdg_surface.geometry = (struct wlr_box){.width = 800, .height = 600};
-    assert(woodland_view_snap_to_output(&v.view, WLR_EDGE_TOP, wo1));
+    prev_changes = view_changed_count;
+    assert(view_snap_ok(&v.view, WLR_EDGE_TOP, wo1));
     assert(woodland_view_is_maximized(&v.view));
     assert(v.view.snapped_edges == 0);
     assert(!woodland_view_is_snapped(&v.view));
+    assert(view_changed_count == prev_changes + 1);
     assert_selfcheck_all_ok(&server, "snap top -> maximized without snapped_edges");
+
+    /* 拒绝路径：已处于 MAXIMIZED / FULLSCREEN、无效边、edges == 0、未映射 */
+    assert(!view_snap_ok(&v.view, WLR_EDGE_LEFT, wo1));
+    assert(v.view.snapped_edges == 0);
 
     v.xdg_surface.geometry = (struct wlr_box){.width = 1920, .height = 1040};
     woodland_view_set_maximized(&v.view, false);
@@ -866,6 +880,15 @@ int main(void)
     assert(v.toplevel.scheduled.width == 800 && v.toplevel.scheduled.height == 600);
     v.xdg_surface.geometry = (struct wlr_box){.width = 800, .height = 600};
     assert_selfcheck_all_ok(&server, "snap top unmaximized back to floating");
+
+    assert(!view_snap_ok(&v.view, 0, wo1));
+    assert(!view_snap_ok(&v.view, WLR_EDGE_BOTTOM, wo1));
+    assert(v.view.snapped_edges == 0);
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_FULLSCREEN, out1);
+    assert(!view_snap_ok(&v.view, WLR_EDGE_LEFT, wo1));
+    assert(v.view.snapped_edges == 0);
+    woodland_view_set_mode(&v.view, WOODLAND_VIEW_MODE_NORMAL, NULL);
+    v.xdg_surface.geometry = (struct wlr_box){.width = 800, .height = 600};
 
     /* 17. PR 3：连续贴边保留原始浮动外框 + 贴边进最大化/全屏清 snapped 并准确还原 */
     struct test_xdg_view sv;
@@ -880,9 +903,15 @@ int main(void)
     assert(sv_m.bottom == WOODLAND_SSD_BORDER_W &&
            sv_m.top == WOODLAND_SSD_TITLEBAR_H + WOODLAND_SSD_BORDER_W);
 
-    assert(woodland_view_snap_to_output(&sv.view, WLR_EDGE_LEFT, wo1));
+    /* output == NULL 自动落到视图当前输出；触发 view_changed 并应用左半屏外框 */
+    prev_changes = view_changed_count;
+    assert(view_snap_ok(&sv.view, WLR_EDGE_LEFT, NULL));
+    assert(view_changed_count == prev_changes + 1);
     assert(sv.view.snapped_edges == WLR_EDGE_LEFT);
     assert(sv.toplevel.scheduled.tiled == WLR_EDGE_LEFT);
+    assert(sv.view.scene_tree->node.x == sv_m.left && sv.view.scene_tree->node.y == sv_m.top);
+    assert(sv.toplevel.scheduled.width == 960 - sv_m.left - sv_m.right);
+    assert(sv.toplevel.scheduled.height == 1040 - sv_m.top - sv_m.bottom);
     assert_box_eq(sv.view.snap_saved_geometry,
                   120 - sv_m.left, 90 - sv_m.top,
                   700 + sv_m.left + sv_m.right, 500 + sv_m.top + sv_m.bottom);
@@ -893,7 +922,9 @@ int main(void)
         .width = 960 - sv_m.left - sv_m.right,
         .height = 1040 - sv_m.top - sv_m.bottom,
     };
-    assert(woodland_view_snap_to_output(&sv.view, WLR_EDGE_RIGHT, wo1));
+    prev_changes = view_changed_count;
+    assert(view_snap_ok(&sv.view, WLR_EDGE_RIGHT, wo1));
+    assert(view_changed_count == prev_changes + 1);
     assert(sv.view.snapped_edges == WLR_EDGE_RIGHT);
     assert(sv.toplevel.scheduled.tiled == WLR_EDGE_RIGHT);
     assert_box_eq(sv.view.snap_saved_geometry,
@@ -922,6 +953,25 @@ int main(void)
     sv.xdg_surface.geometry = (struct wlr_box){.width = 700, .height = 500};
     woodland_ssd_update(&sv.view);
     assert_selfcheck_all_ok(&server, "snapped -> max -> normal");
+
+    /* 已贴边状态下再贴上边（WLR_EDGE_TOP）：直接转入 MAXIMIZED 并清零 snap 状态、保留原始浮动几何 */
+    assert(view_snap_ok(&sv.view, WLR_EDGE_LEFT, wo1));
+    assert(sv.view.snapped_edges == WLR_EDGE_LEFT);
+    sv.xdg_surface.geometry = (struct wlr_box){
+        .width = 960 - sv_m.left - sv_m.right,
+        .height = 1040 - sv_m.top - sv_m.bottom,
+    };
+    assert(view_snap_ok(&sv.view, WLR_EDGE_TOP, wo1));
+    assert(woodland_view_is_maximized(&sv.view));
+    assert(sv.view.snapped_edges == 0);
+    assert(sv.toplevel.scheduled.tiled == 0);
+    assert_box_eq(sv.view.snap_saved_geometry, 0, 0, 0, 0);
+    assert(sv.view.presentation.restore_geometry_valid);
+    assert_box_eq(sv.view.presentation.restore_geometry, 120, 90, 700, 500);
+    sv.xdg_surface.geometry =
+        (struct wlr_box){.width = 1920, .height = 1040 - WOODLAND_SSD_TITLEBAR_H};
+    woodland_ssd_update(&sv.view);
+    assert_selfcheck_all_ok(&server, "snapped left -> snap top (maximized)");
     fini_xdg_view(&sv);
 
     /* 18. PR 3：Focus 维度统一投影与 Wine attention 共存语义 */
@@ -977,7 +1027,7 @@ int main(void)
     assert(!woodland_view_is_always_on_top(&dv.view));
     woodland_view_move_to_workspace(&dv.view, &ws2, false);
     assert(dv.view.workspace == &ws1);
-    assert(!woodland_view_snap_to_output(&dv.view, WLR_EDGE_LEFT, wo1));
+    assert(!view_snap_ok(&dv.view, WLR_EDGE_LEFT, wo1));
     assert(dv.view.snapped_edges == 0);
 
     /* destroying 阶段仍允许 activated=false 同步清空三态，再激活则被拦住 */
@@ -1021,6 +1071,8 @@ int main(void)
     pre2.xdg_surface.data = pre2.view.scene_tree;
 
     assert(woodland_view_lifecycle(&pre2.view) == WOODLAND_VIEW_UNMAPPED);
+    assert(!view_snap_ok(&pre2.view, WLR_EDGE_LEFT, wo1));
+    assert(pre2.view.snapped_edges == 0);
     woodland_view_move_to_workspace(&pre2.view, &ws2, false);
     assert(pre2.view.workspace == &ws2);
     assert(!pre2.view.mapped);
@@ -1117,6 +1169,65 @@ int main(void)
     pre2.view.dde_shell.user_data = NULL;
     woodland_view_unmap(&pre2.view);
     fini_xdg_view(&pre2);
+
+    /* 22. P1：平铺布局工作区下 set_snap() 脱离成员表、恢复 SSD 并保留 tiled/外框 */
+    struct woodland_workspace_group lwsg = {0};
+    test_workspace_group_init(&server, &lwsg);
+    lwsg.output = wo1;
+    lwsg.wlr_output = out1;
+    struct woodland_workspace lws = {
+        .server = &server,
+        .name = "layout",
+        .tree = wlr_scene_tree_create(lwsg.tree),
+    };
+    assert(lws.tree != NULL);
+    woodland_layout_init(&lws.layout, &lws);
+    test_workspace_attach(&lwsg, &lws);
+
+    struct test_xdg_view lv1, lv2;
+    init_xdg_view(&lv1, &server, &lws, 12, 100, 100, 500, 400, false);
+    init_xdg_view(&lv2, &server, &lws, 13, 200, 120, 500, 400, false);
+    woodland_layout_set_mode(&lws.layout, WOODLAND_LAYOUT_MASTER);
+    assert(woodland_layout_member_count(&lws.layout) == 2);
+    assert(woodland_layout_view_is_tiled(&lv1.view));
+    assert(woodland_layout_view_is_tiled(&lv2.view));
+    assert(lv1.view.ssd == NULL);
+
+    prev_changes = view_changed_count;
+    assert(view_snap_ok(&lv1.view, WLR_EDGE_LEFT, wo1));
+    assert(view_changed_count == prev_changes + 1);
+    assert(!woodland_layout_view_is_tiled(&lv1.view));
+    assert(woodland_layout_member_count(&lws.layout) == 1);
+    assert(lv1.view.ssd != NULL);
+    assert(lv1.view.snapped_edges == WLR_EDGE_LEFT);
+    assert(lv1.toplevel.scheduled.tiled == WLR_EDGE_LEFT);
+    struct woodland_ssd_margins lv_m = {0};
+    woodland_ssd_get_margins(&lv1.view, &lv_m);
+    assert(lv_m.top == WOODLAND_SSD_TITLEBAR_H + WOODLAND_SSD_BORDER_W);
+    assert(lv1.view.scene_tree->node.x == lv_m.left && lv1.view.scene_tree->node.y == lv_m.top);
+    assert(lv1.toplevel.scheduled.width == 960 - lv_m.left - lv_m.right);
+    assert(lv1.toplevel.scheduled.height == 1040 - lv_m.top - lv_m.bottom);
+    lv1.xdg_surface.geometry = (struct wlr_box){
+        .width = lv1.toplevel.scheduled.width,
+        .height = lv1.toplevel.scheduled.height,
+    };
+    woodland_ssd_update(&lv1.view);
+    assert_selfcheck_all_ok(&server, "layout view snapped left");
+
+    woodland_view_clear_snap(&lv1.view);
+    assert(lv1.view.snapped_edges == 0);
+    assert_box_eq(lv1.view.snap_saved_geometry, 0, 0, 0, 0);
+    assert(woodland_layout_view_is_tiled(&lv1.view));
+    assert(woodland_layout_member_count(&lws.layout) == 2);
+    assert(lv1.view.ssd == NULL);
+    assert_selfcheck_all_ok(&server, "layout view clear snap rejoins master");
+
+    fini_xdg_view(&lv2);
+    fini_xdg_view(&lv1);
+    woodland_layout_finish(&lws.layout);
+    wl_list_remove(&lws.group_link);
+    wlr_scene_node_destroy(&lws.tree->node);
+    wlr_scene_node_destroy(&lwsg.tree->node);
 
     wl_list_remove(&view_changed_listener.link);
     fini_xdg_view(&v);
