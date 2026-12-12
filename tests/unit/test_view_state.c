@@ -32,6 +32,7 @@
 #include "scene.h"
 #include "selfcheck.h"
 #include "ssd.h"
+#include "trace.h"
 #include "view.h"
 #include "window_switcher.h"
 #include "woodland.h"
@@ -1253,6 +1254,26 @@ int main(void)
     woodland_view_outer_box(lv, &after_drag);
     assert_box_eq(after_drag, layout_cell.x, layout_cell.y, layout_cell.width, layout_cell.height);
     assert_selfcheck_all_ok(&server, "drag out of snap in layout workspace");
+
+    /*
+     * 24. 松手贴边被拒时要留一条轨迹。MAXIMIZED 不接受 snap，apply_snap 过去是
+     * 完全静默的：几何没变、也没有 view_changed，事后没法区分「没走到 apply_snap」
+     * 和「走到了但被 set_snap 拒掉」。trace 是唯一能看到这个分支的手段。
+     */
+    woodland_trace_init(true);
+    assert(woodland_trace_enabled());
+    assert(woodland_view_transition_ok(
+        woodland_view_set_mode(&lv2.view, WOODLAND_VIEW_MODE_MAXIMIZED, out1)));
+    uint32_t trace_before = woodland_trace_total();
+    lv2.view.pending_snap_edges = WLR_EDGE_LEFT;
+    shell_view_apply_snap(&lv2.view);
+    assert(woodland_trace_total() == trace_before + 1);
+    assert(woodland_trace_has_match("snap", lv2.view.id, true,
+                                    "release ignored result=rejected"));
+    assert(lv2.view.pending_snap_edges == 0);
+    assert(lv2.view.snapped_edges == 0);
+    assert_selfcheck_all_ok(&server, "rejected snap release leaves trace");
+    woodland_trace_finish();
 
     fini_xdg_view(&lv2);
     fini_xdg_view(&lv1);

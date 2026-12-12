@@ -474,6 +474,9 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
         }
         target_box = woodland_view_maximized_geometry_on(server, wo);
         if (target_box.width <= 0 || target_box.height <= 0) {
+            /* 这条 configure 不是冗余：客户端请求只置 requested.maximized 并发信号
+             * （wlr_xdg_toplevel.c 的 handle_set_maximized），不会自己排 configure。
+             * 拒绝转换时也得发一次当前状态，否则客户端一直等 ack。 */
             shell_view_schedule_configure(view);
             return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
         }
@@ -482,6 +485,7 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
         struct wlr_output *target_output = resolve_fullscreen_output(view, output);
         target_box = woodland_view_fullscreen_geometry(server, target_output);
         if (target_box.width <= 0 || target_box.height <= 0) {
+            /* 同上：拒绝也要 ack 客户端的 fullscreen 请求 */
             shell_view_schedule_configure(view);
             return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
         }

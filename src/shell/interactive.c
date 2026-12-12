@@ -186,9 +186,25 @@ static bool layout_took_over_drag(struct woodland_view *view)
     return true;
 }
 
+static const char *transition_result_name(enum woodland_view_transition_result res)
+{
+    switch (res) {
+    case WOODLAND_VIEW_TRANSITION_CHANGED:
+        return "changed";
+    case WOODLAND_VIEW_TRANSITION_UNCHANGED:
+        return "unchanged";
+    case WOODLAND_VIEW_TRANSITION_REJECTED:
+        return "rejected";
+    case WOODLAND_VIEW_TRANSITION_NO_OUTPUT:
+        return "no-output";
+    }
+    return "unknown";
+}
+
 /* 释放鼠标时把"拖到边上的窗口"铺满（左/右半屏、上边最大化、四角 1/4） */
 void shell_view_apply_snap(struct woodland_view *view)
 {
+
     struct woodland_server *server = view->server;
     uint32_t edges = view->pending_snap_edges;
     struct woodland_output *target_wo = NULL;
@@ -202,7 +218,13 @@ void shell_view_apply_snap(struct woodland_view *view)
         woodland_snap_preview_destroy(server);
     }
     view->pending_snap_edges = 0;
-    woodland_view_set_snap(view, edges, target_wo);
+    enum woodland_view_transition_result res = woodland_view_set_snap(view, edges, target_wo);
+    if (!woodland_view_transition_ok(res)) {
+        /* 松手贴边失败不会反映在别处：几何没变、也没有 view_changed，
+         * 排查时只能靠这条轨迹区分"没走到这"与"走到了但被拒"。 */
+        woodland_trace_add("snap", view->id, "release ignored result=%s edges=%u",
+                           transition_result_name(res), edges);
+    }
 }
 
 /* ==================== 抓取开始 ==================== */
