@@ -60,7 +60,7 @@ wctl wait <cond> [key=val...]  # 等待事件/状态/像素就绪（替代脚本
 
 ## 核心硬约束
 
-1. **纯 C11 与语言限制**：严禁引入 C++、Qt 或 QML。单实例全局 `struct woodland_server` 经指针传递，不做依赖注入。
+1. **纯 C23 与语言限制**：严禁引入 C++、Qt 或 QML。单实例全局 `struct woodland_server` 经指针传递，不做依赖注入。
 2. **源码规范**：
    - 每个新源文件顶部必须带单行 `// SPDX-License-Identifier: GPL-2.0-only`。
    - 保持 diff 最小，禁止无关联代码格式化。
