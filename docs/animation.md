@@ -1,0 +1,462 @@
+# 窗口动画与过渡系统设计
+
+本文档定义 Woodland 的窗口动画/过渡系统：先按项目的轻量定位筛选"什么值得做"，
+再给出"架构怎么落"的具体设计。当前阶段只产出文档与代码锚点，不落地实现。
+
+参考实现：`reference/mango`（纯 C + wlroots + scenefx 薄封装）、`reference/umbriel`
+（C++23 + in-tree `umbrielfx`）、`reference/kylin-wayland-compositor`（下称 KYWC，
+纯 C、自研 scene 与 render pass）。
+
+---
+
+## 1. 背景与定位
+
+`docs/background-effect.md` §8 已做过结论：Woodland 的特效渲染层面与 mango 基本齐平
+（模糊、圆角、阴影、预模糊缓存都有），**真正的差距是没有任何窗口动画系统**——开场、
+关闭、最大化、布局重排、工作区切换全是瞬间跳变。
+
+但"补齐动画"不等于"照抄 mango/umbriel"。三大核心目标第一条是
+"朴素特效（性能优先，克制简洁）"，所以本设计的第一性问题不是"如何做全"，而是
+"哪些动画值得为它付出每帧重绘与一条新的状态机"。
+
+衡量标准（三条，按优先级）：
+
+1. **观感收益 / 成本比**：一次动画是否做得动（一屏全重绘）且用户真的看得见。
+2. **不破坏现有不变量**：`view->presentation.mode`、`restore_geometry`、
+   `apply_outer_geometry` 的唯一几何落点、selfcheck 断言都必须继续成立。
+3. **静止零成本**：没有动画在跑时，不得比现在多提交一帧
+   （`woodland_output_commit()` 的 `wlr_scene_output_needs_frame()` 门控不能被绕过）。
+
+---
+
+## 2. 非目标（明确不做）
+
+这些在 mango/umbriel/KYWC 里都有，但在 Woodland 定位下不划算或风险过高，直接排除：
+
+| 事项 | 为什么不入本期 |
+| --- | --- |
+| overview/曝光相机动画（多工作区缩放运行时重新排版、飞入飞出） | 需要整套"临时相机变换 + 全工作区同时可见"，会打破"一个 workspace 一棵 tree、非激活 set_enabled(false)"的核心结构；Woodland 已有 `multitask_view` 承担总览职能，另有入口，不抢 |
+| 拖拽物理（带速度、惯性的甩动、橡皮筋回弹） | 交互期每帧几何都在变，物理模型与 `interactive.c` 的绝对定位语义冲突；且需连续采样指针速度，收益主要在"手感"，与"克制简洁"不符 |
+| spring / 过冲用于平铺逻辑几何 | 平铺格子的 `logical` 几何是布局的唯一权威，过冲会让 window box 短暂超出格子，破坏 `layout_ops` 的边界不变量与 selfcheck |
+| shader slot / 自定义着色器过渡 | 需要 scenefx 之外的自建 render pass（KYWC 的 `effect_chain` 那套），与"scenefx 只做模糊圆角阴影"的分层约定冲突 |
+| layer-shell 图层动画（panel/dock 滑入滑出） | 协议方（quickshell/noctalia）自己就在动画；合成器再套一层会双重动画并抢 damage 预算 |
+| scratchpad/对话框 dim、聚焦窗口背景压暗 | 非必需装饰，且全屏 dim 意味着每帧整屏混合，是该名单里最贵的一项 |
+| 快照式关闭动画（关窗时保留画面继续淡出） | 上游 wlroots 0.21-dev 与 scenefx 0.5 **都没有** `wlr_scene_tree_snapshot`（mango 自研），需要自造一套 buffer 共享 + 节点克隆，且 rect/shadow/blur 的克隆都不可靠；一期不做，二期评估（见 §9.2） |
+
+注意：这里的"不做"**只针对当期范围**。二期若要补，落点在 §9.2，不需要推翻本文的任何架构结论——`anim_layer` 的托管模型本来就是为快照预留的。
+
+---
+
+## 3. 值得做的清单（按优先级）
+
+### P0：窗口开关的淡入淡出（opacity only）
+
+- **观感收益最大、实现最便宜**：不改变任何几何，只改 alpha。
+- 完整链路已存在：`wlr_scene_node_for_each_buffer()`（`wlr_scene.h:421`）遍历节点下
+  全部 buffer，`wlr_scene_buffer_set_opacity()`（`:850`）逐 buffer 设值。仓库里
+  `view_card.c:746`、`window_switcher.c:632` 已在用同款接口，不需要新依赖。
+- 不需要快照：map 时从 0→1；unmap 时先不销毁场景树，1→0 结束后再走既有清理。
+- 顺带解决一个历史遗留：`[appearance] window_opacity`（`include/woodland_config.h`
+  的 `opacity_set`/`window_opacity`）至今**没有渲染消费方**（`wctl` 标 `recorded_only`）。
+  本设计把它作为窗口的基础 alpha，动画在其上乘算，于是该字段自然有了消费者。
+
+### P1：几何补间（最大化/还原/平铺重排/贴边）
+
+- 复用唯一几何落点 `woodland_view_apply_outer_geometry()`（`src/shell/placement.c:925`）。
+- 只补间**外框**（x/y/w/h 一起插值），内容尺寸仍由 `woodland_view_request_size()`
+  按动画末值一次性发给客户端——即"客户端只收到一次 configure，画面由合成器拉伸到中间值"。
+  这样避免 60fps 的 configure 风暴，也避免 X11 与 xdg 两条路径产生不同的中途状态。
+- 拉伸靠 scenefx 已有的 `wlr_scene_buffer_set_dest_size()`（`scenefx/types/wlr_scene.h:838`）
+  逐 buffer 设置，与 `set_position` 在同一个 tick 里成对更新；不需要新接口。
+- **全屏不参与补间**：全屏切到/切出直接跳变（`WOODLAND_VIEW_MODE_FULLSCREEN`），
+  避免"全屏画面被逐帧拉伸"这种最刺眼的观感，也避开全屏自己那套 layer/top-layer
+  可见性联动。
+
+### P2：最小化/还原的消失与出现
+
+- 与 P0 同一条路径（`view_sync_scene_visibility` 控制 `set_enabled`），只是在
+  disable 之前先跑一次 1→0；还原时 0→1 再 enable。
+- `show_desktop` 复用最小化状态，因此自动搭车，不需要单独实现。
+
+### P3：工作区切换的位移过渡（可选，默认关）
+
+- 现状是 `src/workspace/workspace.c:622-640` 的裸开关：旧树 `set_enabled(false)`，
+  新树 `set_enabled(true)`。
+- 做法：切换时两棵树同时可见，各自给 `ws->tree->node` 一个水平位移补间，结束后
+  再把旧树关掉。收益明显但成本最高（两屏同时绘制 + 全屏 damage），故默认关闭，
+  且只给普通工作区切换用，不进 overview。
+
+---
+
+## 4. 架构设计
+
+### 4.1 驱动模型：复用 output frame，不引入独立定时器
+
+Woodland 已有唯一先例——放大镜（`docs/magnifier.md`）：用单调时钟的消逝时间算进度，
+推进挂在 `wlr_output.events.frame` 上，无独立定时器。动画系统完全沿用：
+
+```
+wlr_output.events.frame
+  └─ handle_frame()            src/output/output.c:191
+       ├─ woodland_magnifier_tick_output()   现有
+       ├─ woodland_animation_tick(server, output)   ← 新增，并列
+       └─ woodland_output_commit()
+            └─ if (!wlr_scene_output_needs_frame(...)) return true;   ← 静止零成本
+```
+
+关键约束（照抄 `woodland_magnifier_tick_output()` 的多输出守卫）：**一个 tween 只能被
+一个 output 的 frame 推进**，否则同一进度会被多个输出各推一次，动画跑得越快输出越多。
+动画自身记录"驱动输出"，其余输出的 frame 只负责把 damage 提交出去。
+
+### 4.2 双几何：逻辑（目标）vs 渲染（当前值）
+
+mango 的双几何与 KYWC 的三通道 mask 本质是同一件事：几何有两个值。Woodland 的最小
+版本只需要在 view 上多一个结构：
+
+```c
+/* include/animation.h（拟） */
+struct woodland_anim_geometry {
+    struct wlr_box current;      /* 渲染用的外框，场景节点按它摆 */
+    struct wlr_box from;         /* 起始值 */
+    struct wlr_box target;       /* 目标值 = apply_outer_geometry 收到的那一个 */
+    int64_t started_ms;
+    uint32_t duration_ms;
+    bool running;
+};
+
+struct woodland_anim_state {
+    struct woodland_anim_geometry outer;   /* P1 */
+    float opacity, opacity_from, opacity_target;  /* P0 / P2 */
+    bool opacity_running;
+    struct woodland_output *driver;        /* 谁在推进 tween */
+};
+```
+
+实际实现时把 float/bool 字段收在一起省 padding，这里按可读性展开。
+
+`woodland_view` 内嵌一个 `struct woodland_anim_state anim;`（按值内嵌，与
+`view->effect` 同风格，避免额外分配与判空）。
+
+**头文件归属（`check-layering.sh` 已核）**：`include/view.h` 会被 `shell/` 与
+`protocol/` 同时包含，而 `LAYER_DIRS` 要求 `src/shell`、`src/protocol` 只能通过
+`server` 钩子拿协议数据。所以 `include/animation.h` 必须是**纯数据结构头**：
+只前向声明 `struct woodland_output`，不 include `woodland.h`、不 include 任何
+项目内头，只允许 `<stdbool.h>`/`<stdint.h>` 与 wlroots 的 `output_layout.h`。
+并且要把 `anim` **加进** `tools/check-layering.sh` 的 `LAYER_DIRS`
+（`util ui trace anim output …`），让"`anim` 不碰协议"这条自动被守住，
+否则新模块天然处于规则空白区。
+
+**语义边界（硬规矩）**：`view->presentation.mode`、`restore_geometry`、
+`workspace->layout` 记录的几何永远是**逻辑值**；`anim.outer.current` 只是渲染中间值，
+任何"读窗口在哪"的代码（IPC `get_tree` 的 `outer`、selfcheck、贴边吸附、X11
+configure 位置）都继续读逻辑值。这条不守，会出现"窗口在动画中途被 selfcheck 判为
+错位"和"拖拽起点算错"两类连带 bug。
+
+### 4.3 几何落点：在 `apply_outer_geometry` 分叉
+
+```c
+void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct wlr_box *box)
+{
+    /* 新增：逻辑值立刻记账，渲染值交给动画 */
+    if (woodland_animation_should_animate(view, box)) {
+        woodland_animation_begin_outer(view, box);  /* 内部从 current 起补间 */
+        return;                                     /* 由 tick 逐帧调 _apply_now */
+    }
+    woodland_view_apply_outer_geometry_now(view, box);   /* 现有函数体，改名 */
+}
+```
+
+`_now` 即当前实现原文（SSD margins 校正 → `set_position` → `request_size` →
+`update_outputs`）。tick 里每帧调 `_now(view, &anim.outer.current)`。
+
+`begin_outer()` **不改任何既有几何记账**：`presentation.restore_geometry` 仍由既有的
+`view_capture_restore_geometry()`（`src/shell/view_state.c`）在进入 MAXIMIZED 前抓取，
+动画只消费它、不改它；`outer.target` 是动画自己的副本。这样"窗口该恢复到哪里"这类
+既有语义在动画前后完全一致。
+
+注意三点：
+
+1. `shell_view_apply_geometry()`（`src/shell/view_state.c:126`，5 个调用点）是拖动期的
+   直接落点，**不参与动画**。拖动/取消拖动/VT 恢复必须瞬时，否则手感变成豆腐。
+   所以 `should_animate()` 要能识别交互上下文（点击抓取进行中、session inactive 等）
+   并直接返回 false。
+2. 平铺布局重排在 `arrange` 里逐个 `apply_outer_geometry`，天然整批补间。但 stacking
+   布局的 `arrange` 是 no-op，不受影响。
+3. `anim.outer.current` 在窗口首次 map 时初始化为 `box`（不补间），否则开场会从
+   (0,0,0,0) 飞出来。这一条也顺带说明：**open 动画只能做 opacity，不能做几何**——
+   窗口还没有"上一位置"，没有可插值的起点。
+
+### 4.4 关闭路径：`unmap` 与 `destroy` 的时序
+
+现状（已核实）：
+
+- `woodland_view_unmap()`（`src/shell/shell.c:522`）：`view_unmapped` 信号 →
+  `view_detach_from_desktop()` → **`woodland_ssd_destroy(view)`** → 焦点回退。
+  xdg 的 `scene_tree` 由 surface 级联释放，此时树还活着；X11 的树也还活着，直到 destroy。
+- `woodland_view_destroy()`（`shell.c:549`）：`destroying=true` → detach → handles →
+  capture → ssd → **X11 才 `wlr_scene_node_destroy()`** → `free(view)`。
+
+一期做法（**不持有 view**）：关闭动画不挂 view，而是一次性把节点从场景里"摘出来"
+交给动画模块托管：
+
+1. `unmap`/`destroy` 时若该 view 可动画，调 `woodland_animation_capture_fade(view)`：
+   记录树指针、当前 opacity 与**它的父树**，然后 `wlr_scene_node_reparent` 到一个
+   挂在 `scene->tree` 下的专用 `anim_layer`。父树要记下来，淡出结束后按原父树还原
+   或直接销毁（X11 路径下 `woodland_view_destroy()` 自己会 destroy 那棵树，动画必须
+   提前把监听摘掉，见下方第 3 条）。
+2. 动画模块只持有 `struct wlr_scene_tree *`，**绝不反查 view**——view 后续照样
+   `free()`，`view_unmapped` 的协议语义（foreign-toplevel closed）也不推迟。
+3. xdg 树的释放由 surface 决定，客户端 destroy surface 会连树一起收走；因此
+   `capture_fade` 要监听树的 `node.events.destroy`，一旦销毁就从动画表里摘除
+   （**这里只持树指针、不碰 view**，所以回调里也不得反查 view）。
+4. `anim_layer` 的位置定在 `scene->tree` 内、工作区树之上、`server->dnd.icons` 之下，
+   用一个固定 index 插入，避免用 `raise_to_top` 抢占顶层。
+
+这条路径同时回答了"能不能做快照"：一期不做，因为不持有节点内容就能淡出；二期若要
+快照，需要在客户端 surface 消失前把 buffer 指针转存（mango 的做法，共享 buffer
+不拷像素），届时再引入。
+
+### 4.5 damage 与 direct scanout
+
+- 动画每帧对涉及的 output 做 `wlr_damage_ring_add_whole()` +
+  `wlr_output_schedule_frame()`（照抄 `src/magnifier/magnifier.c` 的
+  `magnifier_apply()`）。局部化 damage（只 damaging 窗口外框）是二期优化：
+  窗口位移会连带背景模糊重算，局部化收益有限且易漏，先用整屏。
+- **direct scanout 抑制**：全仓目前**没有任何抑制机制**，唯一相近手法在
+  `src/ipc/inspect.c:270`（`wlr_output_lock_attach_render()` 包住
+  `wlr_scene_output_build_state()`）。动画期必须照此在
+  `woodland_output_commit()` 内、build 之前加锁，否则窗口淡出时可能被 scanout
+  直接送上屏幕而看不到中间帧。注意 `magnifier` 的 scale 手法是"build 后摘 SCALE 位"，
+  与 lock_attach_render 是两件事，不要混用。
+- 另外：`woodland_output_commit()` 现在的 `needs_frame` 早退在**放大镜 scale 处理之前**，
+  动画 tick 必须挂在 `handle_frame()` 里、`woodland_output_commit()` **之前**（与
+  `woodland_magnifier_tick_output()` 并列），不能塞进 commit 内部——塞进去会在"这一帧
+  本来不需要重绘"时直接返回，tween 就永远推不动了。
+
+### 4.6 缓动曲线
+
+- 一期只用 **cubic-bezier**，实现为固定 24 次二分的 `x(t)` 反解（mango 同法），
+  预置 `ease-out-cubic`（默认，与放大镜一致）、`ease-in-out-cubic`、
+  `linear`，并从配置接受 `cubic-bezier(a,b,c,d)` 字符串。
+- **不引入 spring**：umbriel 的 `solveSpringPhysics()` 解析解质量最高，但它需要一套
+  `AnimationPhase`（accel/decel/settle）三相位与 `MonotonicEasing` 单调保证；
+  对"轻量、克制"的目标是过度设计，而且 spring 的过冲在几何补间上会撞到
+  §2 列出的平铺不变量。若将来某事件确实需要回弹，先证明它在 `outer` 通道
+  有 1px 级别的 clamp 兜底再加。
+- 进度用单调时钟的消逝时间算（`now_mono_ms()`，与放大镜同款），而不是"每帧 += dt"——
+  掉帧不会把动画拖长。
+
+### 4.7 模块划分
+
+新建 `src/anim/`（`src/meson.build` 里插在 `trace` 之后、`magnifier` 之前，因为
+`magnifier` 将来要复用它的缓动）：
+
+```meson
+anim_lib = static_library('woodland-anim',
+  ['anim.c', 'ease.c'],
+  include_directories: woodland_inc,
+  dependencies: [scene_deps, wayland_server],
+  link_with: [trace_lib])
+```
+
+依赖方向：`anim` 只依赖 `util`/`scene`/`trace`，**不依赖 `shell`**；`shell` 反过来
+调 `woodland_animation_begin_outer()` / `_cancel()`。`anim` 必须同时加进
+`tools/check-layering.sh` 的 `LAYER_DIRS`（否则新目录不在任何规则之内，等于白建
+边界）；`check_link_direction` 已有的 `shell_lib ⇄ protocol_lib` 两条规则不用动。
+
+同时把 `src/magnifier/magnifier.c` 里的私有 `now_mono_ms()` / `clampd()` /
+`ease_out_cubic()` 提取到 `src/anim/`，放大镜改为调用公共版本（行为不变，
+`tests/unit/test_magnifier.c` 继续通过即可视为无回归）。注意 `magnifier` 现在
+只在 `magnifier_lib` 里 `link_with: [trace_lib]`，改为 `link_with: [trace_lib, anim_lib]`
+即可，不能在 `anim` 反向链 `magnifier_lib`。
+
+### 4.8 配置面
+
+新增 `[animation]` 段，照 `[effects]` 的写法（`src/config/config.c` 第 6 段模式：
+每键 `toml_get_*` + 显式范围 clamp；默认值在 `woodland_config_default_init()`）：
+
+```toml
+[animation]
+enabled = true           # 总开关，false 时所有事件瞬间完成
+duration_ms = 160        # 默认时长，[0, 1000]
+curve = "ease-out-cubic"
+
+[animation.open]
+fade = true
+duration_ms = 120
+
+[animation.close]
+duration_ms = 140
+
+[animation.geometry]     # 最大化/还原/平铺重排
+enabled = true
+duration_ms = 180
+curve = "ease-out-cubic"
+
+[animation.workspace]    # P3，默认关
+enabled = false
+duration_ms = 200
+```
+
+结构体 `struct woodland_config_animation` 放进 `include/woodland_config.h`，
+与 `woodland_config_effects` 并列。`enabled=false` 必须在**每一个** `begin_*`
+入口生效（"瞬间完成"而非"不处理"），保证关掉开关时行为与今天逐字节一致——
+这是回归测试的锚点。
+
+**子表取法（已核）**：`config.c` 现有代码已经用 `toml_find_table(doc, "input.touchpad")`
+这种点号路径取嵌套表（`:386`），所以 `[animation.open]` 直接
+`toml_find_table(doc, "animation.open")` 即可，不需要手写 TOML 子树下钻。
+每个时长的 clamp 建议 `[0, 1000]`，`0` 等价于"该事件不做动画"（与
+`enabled=false` 行为一致，避免出现两种"关"的语义）。
+
+---
+
+## 5. 数据流
+
+```
+                   逻辑源（唯一权威）
+ ┌──────────────────────────────────────────────┐
+ │ layout/placement  →  apply_outer_geometry(box)│
+ │  set_mode / maximize / snap / restore         │
+ │  workspace arrange                            │
+ └───────────────┬──────────────────────────────┘
+                 │ should_animate?
+        ┌────────┴────────┐
+        │否               │是
+        ▼                 ▼
+  apply_outer_geometry_now   animation_begin_outer
+  （今日行为）                 │  target=box, from=current
+                              ▼
+                   ┌──────────────────────┐
+                   │  anim_layer（场景顶） │  ← 关闭动画的托管树
+                   └──────────┬───────────┘
+                              │ output frame
+                              ▼
+                   animation_tick(server, output)
+                     ├─ 推进 outer.current → apply_outer_geometry_now
+                     ├─ 推进 opacity → for_each_buffer → set_opacity
+                     ├─ damage_ring_add_whole + schedule_frame
+                     └─ 完成？落 target，摘记，driver=NULL
+```
+
+---
+
+## 6. 测试策略
+
+沿用仓库现有三条腿，与 `test_magnifier.c` / `run_magnifier_smoke.sh` 同构。
+
+### 6.1 单元测试（`tests/unit/test_animation.c`）
+
+- 纯函数层：缓动曲线在 `t=0/0.5/1` 的返回值、`cubic-bezier` 反解单调性、越界 clamp。
+- 状态机层（不建 backend，`struct woodland_server server = {0}`）：`begin_outer` 后
+  `current == from`、`tick` 推进、`elapsed >= duration` 后 `current == target` 且
+  `running == false`；`enabled=false` 时 `begin_outer` 直接落 target。
+- 多条 tween 并存/同一 view 重复 `begin_outer` 时以新 target 为终点、`from` 取当前
+  `current`（不跳变）——这是最容易写错的语义，必须有断言。方向反转（最大化途中立刻
+  还原）也走这条路径，加上"中途反转后 `current` 不跳变"的用例。
+
+### 6.2 冒烟测试（`tests/smoke/run_animation_smoke.sh` + `animation_probe.c`）
+
+headless 下用 `--debug-ctl` 驱动，配合 `wctl`：
+
+- `wctl move`/`wctl resize` 触发补间，中途 `wctl screenshot --region` 采样中心像素，
+  断言"中途存在 alpha 介于两端之间的帧"（用 `--expect` 匹配容差，取色规范照
+  `docs/pitfalls/testing-and-ci.md` 的像素断言章节）。
+- `wctl wait` 等 `outer` 几何收敛到目标（新增一个 `wctl wait geometry` 条件，
+  或直接轮询 `get_tree` 的 `outer`，避免脚本 `sleep`）。
+- 关闭动画：开一个窗口 → `wctl close` → 断言进程不崩、view 从 `get_tree` 立即消失
+  （逻辑语义不因动画推迟），且事后 `self_check` 通过。
+
+### 6.3 分层与回归
+
+- `./tools/check-layering.sh` 必须仍通过（`anim` 不反向依赖 `shell`）。
+- `./tools/verify.sh` 双构建（effects + no-effects）：**`-Deffects=false` 时动画必须
+  仍然可用**（opacity 与几何都不依赖 scenefx），这也是本设计把动画放在
+  `effects` 开关之外的理由。
+
+---
+
+## 7. 已知限制
+
+- **客户端内容在几何补间期被拉伸**：因为只在起点发一次 configure，中途是合成器
+  用 `wlr_scene_buffer_set_dest_size()` 缩放的画面。观感上等价于"窗口在飞的过程中
+  内容被压扁"。把 `geometry` 时长压在 200ms 内可接受（mango 同样如此）；不接受就要
+  每帧 configure，代价更大，不做。
+- **X11 窗口的 configure 位置**：`woodland_view_request_size()`（`src/shell/shell.c:113`）
+  对 X11 走 `wlr_xwayland_surface_configure()`，位置取 `scene_tree->node.x/y`
+  （int16 clamp、`native_resolution` 时换算物理像素）。动画中该值是渲染值，可能让
+  X11 应用看到中间坐标。一期做法：动画期改用逻辑目标值发 configure（在
+  `begin_outer` 里缓存 `outer.target` 的 content 几何，交给
+  `woodland_view_request_size()` 的 X11 分支读），否则 X11 应用会在动画里被"拽"两次。
+- **关闭动画与异步释放**：`capture_fade` 之后 view 仍会被 `free()`，动画只持树指针；
+  若客户端同步 destroy surface（xdg），树会先消失，淡出直接中断（接受，不补帧）。
+- **多输出**：tween 只由一个 output 推进（照放大镜的守卫）；跨输出移动的窗口在动画中
+  可能只在驱动输出上被刷新，另一个输出下一帧才追平。P1 阶段可接受。
+- **首帧无起点**：open 不做几何补间（见 §4.3 第 3 条），所以"窗口从哪飞出来"这种效果
+  本期没有；要做得先有 place 规则的起点语义（对应能力缺口里的"窗口规则"，不在本文范围）。
+
+---
+
+## 8. 与参考项目的对照
+
+| 维度 | mango | umbriel | KYWC | **Woodland（本设计）** |
+| --- | --- | --- | --- | --- |
+| 驱动 | output frame（全局 flush） | 帧驱动 + 三相位 | `output_schedule_frame` + 沿父链 damage 上抛 | output frame，**单 output 守卫**（照 magnifier） |
+| 几何模型 | 逻辑/渲染双几何 | 双几何 + 单调 easing | `animtr` 三通道 mask（position/alpha/angle） | 双几何，仅 `outer` 一个通道 + 独立 opacity |
+| 缓动 | cubic-bezier 二分 24 次 | spring 解析解 + cubic-bezier 字符串 | Newton-Raphson 8 次 + 二分回退 | cubic-bezier 二分 24 次，**不引入 spring** |
+| 关闭动画 | 自研 `wlr_scene_tree_snapshot()`（共享 buffer，rect 分支被注释掉、blur 跳过） | 快照 + 淡出 | 快照 | **一期只淡出**（不持有 view）；快照列二期 |
+| damage | 每帧整屏 | 局部 | 沿父链上抛后合并 | 每帧整屏（局部化二期） |
+| scanout 抑制 | 有 | 有 | 有 | **需新增**（`lock_attach_render`，全仓唯一相近手法在 `inspect.c:270`） |
+| 开关 | 配置 + 事件级 | 配置 + 事件级 | 配置 | `[animation]` 总开关 + 每事件子表，**`enabled=false` 行为逐字节回退** |
+
+结论：Woodland 应当拿 mango 的"帧驱动 + 双几何 + cubic-bezier"这套骨架（它本来就是
+同技术栈同定位的最小实现），拒绝 umbriel 的 spring 与三相位、拒绝 KYWC 的自建
+render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主动落后于三者、但能换来
+"不持有 view"这条关键安全性的取舍。
+
+---
+
+## 9. 分阶段落地
+
+### 9.1 一期（P0 + P1 + P2）
+
+1. `src/anim/` 骨架：`ease.c`（曲线）+ `anim.c`（tick 与状态机），从 magnifier 提取公共函数。
+2. `apply_outer_geometry` 分叉 + `apply_outer_geometry_now` 改名。
+3. open/close/minimize 的 opacity 通道。
+4. `woodland_animation_tick()` 挂到 `handle_frame()`，加 `lock_attach_render` 抑制 scanout。
+5. `[animation]` 配置段 + `enabled=false` 回退测试。
+6. `tests/unit/test_animation.c` + `tests/smoke/run_animation_smoke.sh`。
+
+一期完成后的验收口径：`./tools/verify.sh` 全绿、`--suite quick` 含新用例、
+`-Deffects=false` 下动画照常、`self_check` 在动画结束后无残留。
+
+### 9.2 二期
+
+- damage 局部化（按窗口外框 + 模糊影响域）。
+- 关闭快照（自研 `wlr_scene_tree_snapshot` 等价物，需要先解决 rect/shadow/blur 的克隆语义）。
+- P3 工作区位移过渡转正。
+
+### 9.3 三期（不承诺）
+
+- 事件级曲线微调（每个事件独立 curve）。
+- spring 的可能性（仅在 `outer` 有 clamp 兜底的前提下评估）。
+
+---
+
+## 10. 实现期必须写进 pitfalls 的三条
+
+1. **未激活工作区的窗口不补间**：`woodland_view_set_mode()` 里，平铺窗口回 NORMAL 是
+   "布局已接管格子、直接 `view_project_presentation()` 返回、不落几何"；切工作时
+   `woodland_layout_arrange(&target->layout)` 又会在**目标工作区树刚
+   `set_enabled(true)`** 的同一拍里批量 `apply_outer_geometry`。这两处如果都触发补间，
+   会出现"看不见的窗口在后台跑动画"和"切进来时整屏窗口从旧几何飞入"两种情况。
+   规则定死：**`should_animate()` 要求 `wlr_scene_node_is_enabled(&view->scene_tree->node)`**，
+   不可见的窗口一律瞬时落位。P3 的工作区过渡要动画面，就得自己显式开关这个闸门，
+   而不是靠隐式行为。
+2. **X11 configure 位置语义**：动画期 `scene_tree->node.x/y` 是渲染值，
+   `woodland_view_request_size()` 若照读会把中间坐标发给 X 客户端；
+   必须显式改读逻辑目标值。
+3. **关闭淡出的树生命周期**：`capture_fade` 只持 `wlr_scene_tree *`，xdg 树随 surface
+   级联销毁（`woodland_view_destroy()` 里 xdg 分支根本不调
+   `wlr_scene_node_destroy`），必须监听 `node.events.destroy` 并在回调里摘表；
+   `anim_layer` 也不得 `raise_to_top` 到 DND 图标之上。

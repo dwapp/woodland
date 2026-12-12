@@ -18,6 +18,7 @@
 | [window-switcher.md](window-switcher.md) | Alt+Tab 窗口切换器：候选快照与 z 序、begin/step/finish 状态机、切换期间的键盘归属、Cairo 面板渲染与验证方式 |
 | [show-desktop.md](show-desktop.md) | 显示桌面：复用最小化状态的取舍、候选窗口判据、按记录还原与焦点回归、自动退出条件、协议与 wctl 入口 |
 | [magnifier.md](magnifier.md) | 无障碍放大镜：整屏重建（scene_output 位置 + scale 字段）、frame 驱动 tween、光标跟随、多输出、direct scanout 禁用与配置/键位/入口 |
+| [animation.md](animation.md) | 窗口动画与过渡系统设计：按轻量定位的取舍清单（做什么/明确不做什么）、frame 驱动 + 双几何（逻辑 vs 渲染）、关闭淡出与树生命周期、`[animation]` 配置面与分阶段落地 |
 
 ## 踩坑与陷阱专栏（Pitfalls）
 
