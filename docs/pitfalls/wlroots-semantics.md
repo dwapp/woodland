@@ -80,20 +80,56 @@
   - 若 Wayland socket 上的首帧 commit 早于 X11 socket 上的 associate 处理到达，该 commit 发生时 wlroots 尚未挂接 `surface_commit` 监听器，从而错过了调用 `wlr_surface_map()` 的时机。
   - wlroots 的 `xwayland_surface_associate()` 本身遗漏了对已有 buffer 的检查（未检查 `wlr_surface_has_buffer(surface)`）。
   - X11 客户端在窗口 map/expose 前通常不会渲染新一帧，导致不会产生后续 commit。`surface->mapped` 永久为 false，wlroots 永远不会发射 `surface->events.map`。
+- **解决规则（已进上游，本地不再打补丁）**：
+  wlroots `c2d20149` 起 `xwayland_surface_associate()` 自己就补上了这个检查（`xwm.c` 中
+  `wl_signal_emit_mutable(&xsurface->events.associate, NULL)` 之后紧跟
+  `if (wlr_surface_has_buffer(surface)) { wlr_surface_map(surface); }`），并附了
+  「X11 / Wayland 两条 socket 之间没有同步」的注释。
+  因此原先的 `subprojects/packagefiles/wlroots-xwayland-associate-map.patch` 已随 wlroots
+  升级一并删除；**不要因为 `subprojects/wlroots.wrap` 里没有它，就以为这个竞态没被处理**。
+  由于 `events.associate` 发射时合成器已挂接 `surface->events.map` 监听器，wlroots 调用
+  `wlr_surface_map(surface)` 时发射的 map 信号会正常驱动合成器的 `xwl_map` 流程，合成器端
+  无需手动越权调用 `wlr_surface_map()`。
+
+### `wl_event_source_check()` 的回调 mask 恒为 0，XWM 必须据此抽干 libxcb 队列
+- **现象**：X11 窗口（`smoke-xwayland` 里的 xterm）拿不到 map / 焦点，窗口列表与像素断言
+  超时；合成器日志里看不到错误，X11 客户端本身也不报错。
+- **原因**：
+  1. libwayland 的 `post_dispatch_check()` 用一个 `ep.events` 恒为 0 的 `struct epoll_event`
+     回调所有 check source，fd 适配器 `wl_event_source_fd_dispatch()` 把它翻译成
+     **`mask == 0`**，再交给 `wl_event_loop_fd_func_t`。
+  2. wlroots 在 `xwm_init()` 里调了 `wl_event_source_check(xwm->event_source)`，所以
+     `x11_event_handler()` 被 `mask == 0` 调用是**常态**，不是边角情况。
+  3. 旧代码只在 `mask & WL_EVENT_READABLE` 时读事件，check 轮读到 0 条并返回 0
+     （`needs_recheck = false`，wayland 不再回调）；若同一轮 epoll 还报了可写，`WRITABLE`
+     分支会把 mask 改回 `WL_EVENT_READABLE`，于是 epoll 也不再报这个 fd。
+  4. 结果是 xcb 内部队列里的事件要等下一次无关的 X11 事件把 `wm_fd` 顶成可读才被处理。
+     而 `xwm.c` 里有二十余处同步 `xcb_*_reply()`，正是事件在内部队列堆积的来源。
 - **解决规则**：
-  通过 Meson wrap 的 `diff_files` 机制（补丁位于 `subprojects/packagefiles/wlroots-xwayland-associate-map.patch`，在 `subprojects/wlroots.wrap` 中声明）直接修复 wlroots `xwayland/xwm.c`：
+  通过 Meson wrap 的 `diff_files` 机制（补丁位于
+  `subprojects/packagefiles/wlroots-xwm-check-drain.patch`，在 `subprojects/wlroots.wrap`
+  中声明）让 `x11_event_handler()` 在 check 轮也读事件：
   ```diff
   --- a/xwayland/xwm.c
   +++ b/xwayland/xwm.c
-  @@ -1237,6 +1237,10 @@ static void xwayland_surface_associate(struct wlr_xwm *xwm,
+  @@ -2261,7 +2261,9 @@ static int x11_event_handler(int fd, uint32_t mask, void *data) {
    	}
    
-   	wl_signal_emit_mutable(&xsurface->events.associate, NULL);
-  +
-  +	if (wlr_surface_has_buffer(surface)) {
-  +		wlr_surface_map(surface);
-  +	}
-   }
+   	int count = 0;
+  -	if (mask & WL_EVENT_READABLE) {
+  +	// wl_event_source_check() invokes the callback with mask == 0 to drain
+  +	// events already buffered in libxcb after synchronous xcb_*_reply() calls.
+  +	if (mask == 0 || (mask & WL_EVENT_READABLE)) {
+   		count = read_x11_events(xwm);
+   		if (count) {
+   			xwm_schedule_flush(xwm);
   ```
-  由于 `events.associate` 发射时合成器已挂接 `surface->events.map` 监听器，wlroots 调用 `wlr_surface_map(surface)` 时发射的 map 信号将正常驱动合成器的 `xwl_map` 流程，使整个生命周期在 wlroots 协议层自愈，合成器端无需手动越权调用 `wlr_surface_map()`。
+  - **`mask == 0` 是承重条件，不许当冗余删掉**：删掉它 check 轮就永远读不到事件，
+    上面第 3、4 步的死锁链条会原样回来。
+  - 读到事件后返回 `count > 0` 会让 `needs_recheck` 为真，wayland 可能多回调一轮，
+    下一轮读到 0 才收敛——这是预期代价，不是 bug。
+  - 判据：**只要给 wlroots 的 fd source 挂过 `wl_event_source_check()`，回调里就必须
+    处理 `mask == 0`**。`src/` 里目前没有直接调用 `wl_event_source_check()`，但子项目
+    wlroots 内部有；改这类代码时先 `grep -rn wl_event_source_check subprojects/wlroots/`。
+
 
