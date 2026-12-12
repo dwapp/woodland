@@ -165,7 +165,7 @@ static void view_unsnap_for_drag(struct woodland_view *view, double cur_x, doubl
     if (is_special) {
         shell_view_restore_to_geometry(view, &target);
         layout_took_over_drag(view);
-    } else {
+    } else if (!layout_took_over_drag(view)) {
         shell_view_apply_geometry(view, &target);
         shell_view_schedule_configure(view);
         woodland_view_sync_visuals(view);
