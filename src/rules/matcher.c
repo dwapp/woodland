@@ -129,8 +129,11 @@ bool woodland_rule_glob_match(const char *pattern, const char *value)
  *     "未就绪不可信"，跳过会让规则意外命中不该命中的窗口。
  *   - value 为非 NULL（含空串）→ 正常比较，`is ""` 能命中，`glob "*"` 也能命中。
  *
- * 大小写：只有 class / instance / tag 这类由外部约定大小写的字段才不敏感；
- * app_id 严格相等（区分大小写），因为它是 D-Bus 式反向域名，大小写有语义。
+ * 大小写：只有 x11 class / instance 这类由 X11 约定大小写的字段才不敏感；
+ * app_id 与 tag 严格相等（区分大小写），因为它们是反向域名，大小写有语义，
+ * 而且与 woodland_view_tag_kind_from_string() 的 strcmp 归类一致。
+ * 注意 glob 一律不区分大小写（glob_match_ci），所以 tag 的 glob 与 is 行为不同；
+ * 给 glob 加大小写参数是单独的问题。
  */
 static bool match_string_ci(const struct woodland_rule_match_string *cond,
                             const char *value, bool ignore_case)
@@ -208,7 +211,7 @@ bool woodland_rule_match_one(const struct woodland_window_rule *rule,
     if (!match_string_ci(&m->title, info->title, false)) {
         return false;
     }
-    if (!match_string_ci(&m->tag, info->tag, true)) {
+    if (!match_string_ci(&m->tag, info->tag, false)) {
         return false;
     }
     /* X11 专属条件在 Wayland 窗口上判不匹配；下面的 match_string_ci 会因为

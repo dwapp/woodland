@@ -25,6 +25,25 @@
 `skip_taskbar` 的实际生效路径（xdg-shell 无此请求，正确接缝是
 `wants_foreign_toplevel()`，属 P1）、`geometry` 一次性动作的应用。
 
+待办（评审遗留，按优先级）：
+
+- [ ] **TOML 加载路径必须调用 `woodland_rule_set_validate()`**：`server->rule_set` 目前没有任何
+  来源，校验函数现在没有调用点；规则来源接入时在加载处调用一次，有问题就 `wlr_log(WLR_ERROR, ...)`。
+- [ ] **晚到重求值 vs `apply = INITIAL`**：用户手动改过的状态（如取消最大化）不应被晚到的 tag /
+  WM_CLASS 变化重新应用。方案：view 上加 `uint32_t rule_overridden` 位掩码（按
+  `WOODLAND_POLICY_PROP_*` 编号），在 action 层置位（规则自己的 apply 直接调 setter，不经过
+  action 层，不会误标），重求值时 policy 照常更新、apply 跳过已覆盖的属性，explain 标出
+  `overridden by user`。DYNAMIC / FORCE 模式可复用（FORCE 忽略掩码，DYNAMIC 在条件不再满足时清位）。
+- [ ] **同时要求 maximized 与 fullscreen**：退出全屏后应回到最大化。需要 presentation 支持可单独
+  设置的还原模式；目前只有 `restore_geometry`，所以现在退出后回到普通态（见 `rule_apply.c` 注释）。
+- [ ] **glob 的大小写**：`glob_match_ci` 一律不区分大小写，所以 `match.tag` 的 `glob` 与 `is`
+  行为不同（`is` 区分大小写，与 app_id 一致）。应给 glob 加大小写参数，单独开 PR；在此之前以
+  本条为准：**glob 不区分大小写**。
+- [ ] 一次性效果（geometry / center / workspace / output）未参与 priority 合并。
+- [ ] privileged-overlay 在非锁屏状态下也被设为不可聚焦，比 DoD 要求的更严。
+- [ ] snap-mask 跨工作区常驻的行为需要对照 treeland 确认。
+- [ ] 同优先级时"前者赢"的语义尚未写进用户文档。
+
 单测：`tests/unit/test_window_rules.c`（17 组用例）。它抓出过两个真 bug：
 glob 的 `[seq]` 漏掉区间首字符、`match_one` 漏检查 `enabled`。
 

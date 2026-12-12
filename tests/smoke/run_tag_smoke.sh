@@ -16,12 +16,14 @@ smoke_init tag
 
 BIN="${1:-./build/src/woodland}"
 WCTL="${2:-./build/src/wctl/wctl}"
-PROBE="${3:-./build/tests/tag_probe}"
-DDE="${4:-./build/tests/dde_shell_probe}"
+PROBE="${3-./build/tests/tag_probe}" # 空串 = 探针缺失（SKIP），所以用 ${N-} 而不是 ${N:-}
+DDE="${4-./build/tests/dde_shell_probe}"
 [ -x "$BIN" ] || { echo "binary not found: $BIN" >&2; exit 125; }
 [ -x "$WCTL" ] || { echo "wctl not found: $WCTL" >&2; exit 125; }
-[ -x "$PROBE" ] || { echo "tag_probe not found: $PROBE" >&2; exit 125; }
-[ -x "$DDE" ] || { echo "dde_shell_probe not found: $DDE" >&2; exit 125; }
+# 探针由 meson 按依赖是否齐全决定能不能编出来；缺了就传空串，这里按 SKIP 处理，
+# 而不是当失败（也不是悄悄不注册）。
+[ -n "$PROBE" ] && [ -x "$PROBE" ] || { echo "tag_probe unavailable, skip tag smoke" >&2; exit 77; }
+[ -n "$DDE" ] && [ -x "$DDE" ] || { echo "dde_shell_probe unavailable, skip tag smoke" >&2; exit 77; }
 
 command -v jq >/dev/null 2>&1 || {
     echo "jq not found, skip tag smoke" >&2

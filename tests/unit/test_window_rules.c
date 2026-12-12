@@ -140,7 +140,7 @@ static void test_match_case_folding(void)
     info.x11_instance = "steam";
 
     struct woodland_window_rule r = WOODLAND_RULE_DEFAULT;
-    r.match.tag = is("ORG.DEEPIN.TREELAND.SNAP-MASK");
+    r.match.tag = is("org.deepin.treeland.snap-mask");
     assert(woodland_rule_match_one(&r, &info));
 
     struct woodland_window_rule x = WOODLAND_RULE_DEFAULT;

@@ -268,10 +268,10 @@ void woodland_rule_apply_view(struct woodland_view *view, const struct woodland_
      * （不是叠加），所以两条规则分别要求两者时，谁后调谁赢——结果取决于代码
      * 顺序，这不可接受。裁决规则：**fullscreen 覆盖 maximized**。
      *
-     * 依据是全仓的既有语义：最大化窗口再请求全屏时，退出全屏要回到最大化态
-     * （presentation.mode 只有一个字段，无法同时表达两者）；反过来说
-     * "同时要求两者"时保留更严格的那个，退出全屏后窗口仍是最大化，
-     * 与用户"既要又全屏"的意图偏差最小。
+     * 同时要求两者时保留更严格的那个（全屏）。已知局限：presentation.mode 只有
+     * 一个字段，没有"还原模式"，规则这样进入全屏后，退出全屏会回到普通态而不是
+     * 最大化——用户想要"既最大化又全屏"时，退出后的状态与意图有偏差。要修需要
+     * presentation 先支持可单独设置的还原模式（见 docs/window-rules.md 待办）。
      */
     bool want_max = woodland_tri_decode(view->policy.maximized).set &&
                     woodland_tri_decode(view->policy.maximized).value;

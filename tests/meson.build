@@ -597,40 +597,46 @@ if get_option('test').enabled()
       # xdg-toplevel-tag：tag 特判的整条链（专用场景树归属、z 序、焦点回落）。
       # 探针在 map **之后**设/清 tag——这正是"tag 晚于 first_map 到达"的路径，
       # 也是规则重求值与 set_tag 收敛逻辑唯一能被真实客户端走到的入口。
-      tag_probe_srcs = [
-        'smoke/tag_probe.c',
-        custom_target('tag-probe-xdg-shell-header',
-          input: wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml',
-          output: 'tag-probe-xdg-shell-client-protocol.h',
-          command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
-        custom_target('tag-probe-xdg-shell-code',
-          input: wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml',
-          output: 'tag-probe-xdg-shell-protocol.c',
-          command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
-      ]
+      # 缺依赖（协议 XML、dde_shell_probe）时 tag_probe 编不出来：测试仍然注册，
+      # 路径传空串，脚本识别后 exit 77，meson 显示为 SKIP。直接不注册的话，
+      # 结果看起来全绿，覆盖悄悄少了一块。
+      tag_probe_path = ''
       tag_xml = wp_datadir / 'staging' / 'xdg-toplevel-tag' / 'xdg-toplevel-tag-v1.xml'
-      if fs.exists(tag_xml) and not is_disabler(dde_shell_probe_bin)
-        tag_probe_srcs += custom_target('tag-probe-tag-header',
-          input: tag_xml,
-          output: 'xdg-toplevel-tag-v1-client-protocol.h',
-          command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
-        tag_probe_srcs += custom_target('tag-probe-tag-code',
-          input: tag_xml,
-          output: 'xdg-toplevel-tag-v1-protocol.c',
-          command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+      if fs.exists(tag_xml)
+        tag_probe_srcs = [
+          'smoke/tag_probe.c',
+          custom_target('tag-probe-xdg-shell-header',
+            input: wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml',
+            output: 'tag-probe-xdg-shell-client-protocol.h',
+            command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+          custom_target('tag-probe-xdg-shell-code',
+            input: wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml',
+            output: 'tag-probe-xdg-shell-protocol.c',
+            command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+          custom_target('tag-probe-tag-header',
+            input: tag_xml,
+            output: 'xdg-toplevel-tag-v1-client-protocol.h',
+            command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+          custom_target('tag-probe-tag-code',
+            input: tag_xml,
+            output: 'xdg-toplevel-tag-v1-protocol.c',
+            command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+        ]
         tag_probe_bin = executable('tag_probe', tag_probe_srcs,
                                    dependencies: [wayland_client_dep])
-        test('smoke-tag',
-             find_program('sh'),
-             args: [meson.current_source_dir() / 'smoke' / 'run_tag_smoke.sh',
-                    woodland_bin.full_path(),
-                    wctl_bin.full_path(),
-                    tag_probe_bin.full_path(),
-                    dde_shell_probe_bin.full_path()],
-             suite: ['smoke', 'quick'],
-             is_parallel: false,
-             timeout: 90)
+        tag_probe_path = tag_probe_bin.full_path()
       endif
+      tag_dde_path = is_disabler(dde_shell_probe_bin) ? '' : dde_shell_probe_bin.full_path()
+      test('smoke-tag',
+           find_program('sh'),
+           args: [meson.current_source_dir() / 'smoke' / 'run_tag_smoke.sh',
+                  woodland_bin.full_path(),
+                  wctl_bin.full_path(),
+                  tag_probe_path,
+                  tag_dde_path],
+           suite: ['smoke', 'quick'],
+           is_parallel: false,
+           timeout: 90)
 
       # 无障碍放大镜：写命令 + seat 键位路径
       test('smoke-magnifier',
