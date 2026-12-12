@@ -302,6 +302,25 @@ bool woodland_server_init(struct woodland_server *server)
         wlr_log(WLR_ERROR, "failed to create workspace root");
         return false;
     }
+    /*
+     * tag 特判窗口的专用容器（docs/layer-scope-and-tag-special-cases.md §4.5）。
+     *
+     * 建的顺序 snap_mask → privileged_overlay 就是 z 序自低到高，两者都在
+     * popup_tree 之上。但"晚建"只决定此刻的兄弟顺序：output.c 建 layer tree
+     * 时会 raise overlay，session_lock.c 建锁屏树时会 raise 自己，都会打乱
+     * 这两棵树的相对位置，所以这里建完显式抬一次，session_lock 那边再抬一次。
+     */
+    server->snap_mask_tree = wlr_scene_tree_create(&server->scene->tree);
+    if (!server->snap_mask_tree) {
+        wlr_log(WLR_ERROR, "failed to create snap mask tree");
+        return false;
+    }
+    server->privileged_overlay_tree = wlr_scene_tree_create(&server->scene->tree);
+    if (!server->privileged_overlay_tree) {
+        wlr_log(WLR_ERROR, "failed to create privileged overlay tree");
+        return false;
+    }
+    woodland_server_raise_special_trees(server);
     if (!woodland_output_init(server)) {
         wlr_log(WLR_ERROR, "failed to init output");
         return false;
@@ -817,6 +836,18 @@ void woodland_server_finish(struct woodland_server *server)
     woodland_ssd_finish();
     woodland_layer_finish(server);
     woodland_workspace_finish(server);
+    /*
+     * 专用容器在 scene 根被整棵销毁之前显式收尾（与初始化严格逆序：
+     * privileged_overlay 先建的后销毁）。判空 + 置 NULL，幂等。
+     */
+    if (server->privileged_overlay_tree) {
+        wlr_scene_node_destroy(&server->privileged_overlay_tree->node);
+        server->privileged_overlay_tree = NULL;
+    }
+    if (server->snap_mask_tree) {
+        wlr_scene_node_destroy(&server->snap_mask_tree->node);
+        server->snap_mask_tree = NULL;
+    }
     woodland_ime_finish(server);
     woodland_session_lock_finish(server);
     woodland_seat_finish(server);

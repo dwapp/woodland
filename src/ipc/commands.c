@@ -28,6 +28,7 @@
 #include "ipc.h"
 #include "ipc_internal.h"
 #include "layout.h"
+#include "layer.h"
 #include "magnifier.h"
 #include "output.h"
 #include "placement.h"
@@ -171,10 +172,17 @@ static const struct ipc_field_doc get_tree_fields[] = {
      "hidden_count (int: windows this feature hid), "
      "restore_focus (int: view id that had focus before hiding, 0 = none)"},
     {"views", "obj[]",
-     "per view: id, kind, z, title, app_id, tag, workspace, workspace_id, "
+     "per view: id, kind, z, title, app_id, tag, "
+     "tag_kind (str|null: privileged_overlay|snap_mask|im_candidate_panel), "
+     "special_layer (str|null: privileged_overlay_tree|snap_mask_tree|popup_tree), "
+     "workspace, workspace_id, "
      "output, lifecycle, mapped, placed, mode, minimized, maximized, "
      "fullscreen, override_redirect, csd, focused, "
      "activated, focusable, restorable, scene_visible, tearing, parent, "
+     "policy_floating/policy_maximized/policy_fullscreen/policy_minimized/"
+     "policy_always_on_top/policy_skip_taskbar (str: true|false|unset), "
+     "policy_decoration (str|null: server|client), "
+     "rules_matched (bool), rules_matched_count (int), "
      "foreign_toplevel{tracked,identifier,handles,icon_geometry}, "
      "outer[x,y,w,h], content[x,y,w,h], "
      "ssd{present,active,margins,"
@@ -186,6 +194,10 @@ static const struct ipc_field_doc get_tree_fields[] = {
      "bg_effect{blur,region[x,y,w,h]}, limits, snapped[], scale_filter, "
      "security_context{sandboxed,sandbox_engine,app_id,instance_id}"},
     {"count", "int", "number of views"},
+    {"layer_surfaces", "obj[]",
+     "per layer-shell surface: namespace, output, layer (0=background..3=overlay), "
+     "scope (str|null: desktop|launchpad|quick-launchpad — in-layer z special case), "
+     "mapped"},
 };
 
 static const struct ipc_field_doc get_focus_fields_doc[] = {
@@ -399,6 +411,93 @@ static const char *view_kind(const struct woodland_view *view)
     return view->type == WOODLAND_VIEW_XWAYLAND ? "x11" : "xdg";
 }
 
+/*
+ * tag 的分类名。与 treeland 协议里的 tag 字面量一一对应，方便在 wctl 输出里
+ * 直接和客户端代码里的字符串对上；未归类返回 null（JSON null，不是空串）。
+ */
+static const char *view_tag_kind_name(enum woodland_view_tag_kind kind)
+{
+    switch (kind) {
+    case WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY:
+        return "privileged_overlay";
+    case WOODLAND_VIEW_TAG_SNAP_MASK:
+        return "snap_mask";
+    case WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL:
+        return "im_candidate_panel";
+    case WOODLAND_VIEW_TAG_NONE:
+        break;
+    }
+    return NULL;
+}
+
+/* 窗口实际被 reparent 进的专用场景树；未归类返回 null（仍留在工作区树里） */
+static const char *view_special_layer_name(enum woodland_view_tag_kind kind)
+{
+    switch (kind) {
+    case WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY:
+        return "privileged_overlay_tree";
+    case WOODLAND_VIEW_TAG_SNAP_MASK:
+        return "snap_mask_tree";
+    case WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL:
+        return "popup_tree";
+    case WOODLAND_VIEW_TAG_NONE:
+        break;
+    }
+    return NULL;
+}
+
+/* layer scope 分类名；未参与特判返回 null */
+static const char *layer_scope_name(enum woodland_layer_scope scope)
+{
+    switch (scope) {
+    case WOODLAND_LAYER_SCOPE_DESKTOP:
+        return "desktop";
+    case WOODLAND_LAYER_SCOPE_LAUNCHPAD:
+        return "launchpad";
+    case WOODLAND_LAYER_SCOPE_QUICK_LAUNCHPAD:
+        return "quick-launchpad";
+    case WOODLAND_LAYER_SCOPE_NONE:
+        break;
+    }
+    return NULL;
+}
+
+/*
+ * 规则求值结果：三态值用 "true"/"false"/"unset" 三个字符串导出。
+ *
+ * 为什么不导出成 bool：UNSET（规则没提）与 FALSE（规则明确要求关闭）在
+ * 语义上完全不同，压成 bool 会让"这条规则到底管不管这个属性"不可见。
+ * source 里带规则下标与 priority，是 wctl rules explain 的同一份数据来源。
+ */
+static void obj_rule_policy(struct woodland_json_obj *obj,
+                            const struct woodland_view_policy *p)
+{
+    woodland_json_obj_str(obj, "policy_floating", woodland_tri_name(p->floating));
+    woodland_json_obj_str(obj, "policy_maximized", woodland_tri_name(p->maximized));
+    woodland_json_obj_str(obj, "policy_fullscreen", woodland_tri_name(p->fullscreen));
+    woodland_json_obj_str(obj, "policy_minimized", woodland_tri_name(p->minimized));
+    woodland_json_obj_str(obj, "policy_always_on_top",
+                          woodland_tri_name(p->always_on_top));
+    woodland_json_obj_str(obj, "policy_skip_taskbar",
+                          woodland_tri_name(p->skip_taskbar));
+
+    const char *deco = NULL;
+    switch (p->decoration) {
+    case WOODLAND_RULE_DECO_SERVER:
+        deco = "server";
+        break;
+    case WOODLAND_RULE_DECO_CLIENT:
+        deco = "client";
+        break;
+    case WOODLAND_RULE_DECO_UNSET:
+        break;
+    }
+    woodland_json_obj_str(obj, "policy_decoration", deco);
+
+    woodland_json_obj_bool(obj, "rules_matched", p->any_matched);
+    woodland_json_obj_int(obj, "rules_matched_count", (int)p->matched_count);
+}
+
 /* 贴边位掩码 → 字符串数组（left/right/top/bottom） */
 static void obj_snapped(struct woodland_json_obj *obj, uint32_t edges)
 {
@@ -550,6 +649,14 @@ static void append_view_details(struct woodland_server *server, struct woodland_
     woodland_json_obj_str(&obj, "app_id", view->app_id);
     /* xdg-toplevel-tag：协议层只记录不使用，靠这里才看得见 */
     woodland_json_obj_str(&obj, "tag", view->tag);
+    /*
+     * tag_kind 是 tag 的分类结果（决定层级、场景树、是否参与焦点/平铺），
+     * 与原始字符串分开导出：tag 是客户端给的字面量，tag_kind 是合成器
+     * 认出来的语义，排查"为什么这个窗口被塞进 privileged_overlay 树"时
+     * 必须看后者。special_layer 是它实际落到的场景树，未归类时为 null。
+     */
+    woodland_json_obj_str(&obj, "tag_kind", view_tag_kind_name(view->tag_kind));
+    woodland_json_obj_str(&obj, "special_layer", view_special_layer_name(view->tag_kind));
     woodland_json_obj_str(&obj, "workspace", view->workspace ? view->workspace->name : NULL);
     woodland_json_obj_str(&obj, "workspace_id",
                           view->workspace ? view->workspace->id : NULL);
@@ -594,6 +701,13 @@ static void append_view_details(struct woodland_server *server, struct woodland_
                            view->scene_tree && view->scene_tree->node.enabled);
     woodland_json_obj_bool(&obj, "tearing", view->tearing_hint == WOODLAND_TEARING_ASYNC);
     obj_view_id(&obj, "parent", view->parent);
+    /*
+     * 规则求值结果是"窗口应该处于什么状态"的权威记录：policy 里的三态值
+     * 直接反映规则文件，而不是当前实际状态（用户手动最大化一个 floating
+     * 窗口后，policy.floating 仍是 true）——两者必须分开导出，否则
+     * "为什么这条规则没生效"根本无从判断。
+     */
+    obj_rule_policy(&obj, &view->policy);
 #if WOODLAND_HAVE_XWAYLAND
     if (view->type == WOODLAND_VIEW_XWAYLAND && view->scene_surface && view->scene_surface->buffer) {
         const char *sf_str = (view->scene_surface->buffer->filter_mode == WLR_SCALE_FILTER_NEAREST)
@@ -901,6 +1015,44 @@ static void ipc_get_tree(struct woodland_server *server, struct woodland_json *o
     }
     woodland_json_arr_close(&arr);
     woodland_json_obj_int(&obj, "count", count);
+
+    /* layer-shell 面板：namespace 与 scope 都导出，scope 决定层内 z 序特判 */
+    woodland_json_obj_key(&obj, "layer_surfaces");
+    struct woodland_json_arr larr;
+    woodland_json_arr_open(&larr, out);
+    struct woodland_output *loutput;
+    wl_list_for_each(loutput, &server->outputs, link)
+    {
+        for (int li = 0; li < 4; li++) {
+            struct wlr_scene_tree *tree = loutput->layer_tree[li];
+            if (!tree) {
+                continue;
+            }
+            struct wlr_scene_node *node;
+            wl_list_for_each(node, &tree->children, link)
+            {
+                struct woodland_layer_surface *ls = node->data;
+                if (!ls || !ls->layer_surface) {
+                    continue;
+                }
+                woodland_json_arr_sep(&larr);
+                struct woodland_json_obj lo;
+                woodland_json_obj_open(&lo, out);
+                woodland_json_obj_str(&lo, "namespace", ls->layer_surface->namespace);
+                woodland_json_obj_str(&lo, "output", loutput->wlr_output->name);
+                woodland_json_obj_int(&lo, "layer", li);
+                /*
+                 * scope 是层内 z 序的特判分类（desktop 抬到 Background 最上、
+                 * launchpad 压到 Top 最下）。它由 namespace 在 map 时固定，
+                 * 所以这里输出的是"生效值"而不是重新解析的结果。
+                 */
+                woodland_json_obj_str(&lo, "scope", layer_scope_name(ls->scope));
+                woodland_json_obj_bool(&lo, "mapped", ls->mapped);
+                woodland_json_obj_close(&lo);
+            }
+        }
+    }
+    woodland_json_arr_close(&larr);
     woodland_json_obj_close(&obj);
 }
 

@@ -209,6 +209,26 @@ static bool layout_view_wants_tiling(const struct woodland_view *view,
     if (view->parent != NULL || view->override_redirect) {
         return false;
     }
+    /*
+     * 窗口规则声明"这个窗口应该浮动"：永不进成员表。
+     *
+     * 这里判 TRI_TRUE 而**不是** !UNSET：TRI_FALSE（规则强制平铺）不在这里
+     * 处理——它需要 arrange 后主动 add，属于后续阶段。读 policy 而不是重跑
+     * 匹配，是为了避免"floating 条件 ↔ floating 效果"自指
+     * （见 docs/window-rules.md §4.3.1）。
+     */
+    if (view->policy.floating == WOODLAND_TRI_TRUE) {
+        return false;
+    }
+    /*
+     * tag 特判窗口（贴边遮罩 / 输入法候选面板 / 特权覆盖层）由客户端自己
+     * 决定几何，布局不该跟它们抢。它们在 map 时被搬进专用场景树，本来也
+     * 不属于任何工作区成员表，这里显式写出来是为了让"为什么没进成员表"
+     * 在代码里可读。
+     */
+    if (view->tag_kind != WOODLAND_VIEW_TAG_NONE) {
+        return false;
+    }
     /* stacking 不排几何，成员表恒空——让"要不要平铺"在所有模式下只有一个答案。 */
     const struct woodland_layout *layout = &workspace->layout;
     if (!layout->ops || layout->ops->mode == WOODLAND_LAYOUT_STACKING) {

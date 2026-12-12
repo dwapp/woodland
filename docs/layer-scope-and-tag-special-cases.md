@@ -1,7 +1,7 @@
 # layer-shell scope 与 xdg-toplevel tag 特判设计规格
 
-> 日期：2026-12-06
-> 状态：调研完成，设计待评审（**未实现**）
+> 日期：2026-12-06（2026-12-12 更新）
+> 状态：**z 轴相关特判（P0）已实现**；其余条目仍为设计待评审
 > 参考实现：treeland（`reference/treeland`，Apache-2.0 OR LGPL-3.0-only OR
 > GPL-2.0-only OR GPL-3.0-only）；项目内参考副本来自 `reference/treeland` 软链
 > 相关文档：[layer-shell.md](layer-shell.md)、[show-desktop.md](show-desktop.md)、
@@ -249,15 +249,51 @@ struct woodland_view {
 
 ## 7. 验收标准（DoD）
 
-- [ ] 三个 scope 字符串被正确解析，且 `wctl get_tree` 可见。
-- [ ] desktop 在 background 层内压过其他背景 surface；launchpad/quick-launchpad
+- [x] 三个 scope 字符串被正确解析，且 `wctl get_tree` 可见
+      （`layer_surfaces[].scope`）。
+- [x] desktop 在 background 层内压过其他背景 surface；launchpad/quick-launchpad
       在 top 层内位于其他面板之下；新兄弟 map 后不破坏该顺序。
-- [ ] 三个 tag 字符串被正确分类；撤销后回到普通窗口的父节点、层级与可聚焦性。
+- [x] 三个 tag 字符串被正确分类；撤销后回到普通窗口的父节点、层级与可聚焦性。
+      （`wctl get_tree` 导出 `tag_kind` / `special_layer`。）
 - [ ] privileged-overlay 在锁屏可见时不抢键盘焦点；沙箱客户端的该 tag 被拒绝
-      且有 trace 记录。
+      且有 trace 记录。（前半已做：三者均 `focusable = false`；后半属 §4.6.1，
+      未做。）
 - [ ] snap-mask 窗口不可最大化/平铺、不进入三个列表、不作为吸附目标。
-- [ ] `check-layering.sh`、`verify.sh --quick`、`meson test --suite quick` 全绿，
-      无新增 SKIP。
+      （已做：不参与平铺、`wants_foreign_toplevel() = false`；列表跳过与吸附
+      目标见 §4.5，未做。）
+- [x] `check-layering.sh`、`verify.sh --quick`、`meson test --suite quick` 全绿，
+      无新增 SKIP（54/54，effects 与 no-effects 双向均绿）。
+
+## 7.1 已实现的 z 轴特判（P0，2026-12-12）
+
+本节记录 z 轴相关部分落地到了哪些文件，方便评审时按图索骥。规则/策略的
+完整数据模型见 [window-rules.md](window-rules.md)。
+
+| 关注点 | 落点 |
+| --- | --- |
+| 三态合并的数据模型 | `include/window_rules.h`（`enum woodland_tri` / `struct woodland_view_policy`） |
+| 纯计算引擎（零依赖，可单测） | `src/rules/matcher.c`、`src/rules/rules.c`（`rules_lib`） |
+| 引擎接入 view | `src/shell/rule_apply.c`（`woodland_rule_evaluate_view`） |
+| 求值时机 | `src/shell/shell.c` 的 `woodland_view_map()`，早于 `place_initial` |
+| tag → 分类 | `src/shell/toplevel_state.c` 的 `woodland_view_tag_kind_from_string()` |
+| tag → 层级 | `src/shell/focus.c` 的 `woodland_view_get_layer()` |
+| tag → 场景树 reparent | `src/shell/focus.c` 的 `woodland_view_sync_special_state()` |
+| 两棵专用树的生命周期 | `src/server/server.c`（建）/ `src/layer/layer.c`（`woodland_server_raise_special_trees`）/ `src/server/server.c`（销毁） |
+| 锁屏之上保持覆盖层 | `src/session_lock/session_lock.c` |
+| layer scope 解析 | `src/layer/layer.c` 的 `woodland_layer_scope_from_namespace()` |
+| 层内 z 序重排 | `src/layer/layer.c` 的 `reorder_layer_by_scope()` / `woodland_layer_apply_scope_z()` |
+| 不变量自检 | `src/shell/selfcheck.c` 的 `check_special_trees`（`special_trees_consistent`） |
+| 可观测性 | `src/ipc/commands.c`：views 加 `tag_kind`/`special_layer`/`policy_*`；新增 `layer_surfaces[]` |
+
+scene 根 z 序不变量（本次建立，`test_layer` 与 `special_trees_consistent` 双向守护）：
+
+```
+background < bottom < bottom-layer ... < overlay
+           < popup_tree < snap_mask_tree < privileged_overlay_tree
+```
+
+`im_candidate_panel` 不单独建树，reparent 到 `popup_tree` 即可——它的语义就是
+"跟随当前输入焦点的浮层"，物理上必须在 popup 之上、任何框架层之下。
 
 ## 8. 开放问题与风险
 

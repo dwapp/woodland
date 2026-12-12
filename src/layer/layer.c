@@ -2,6 +2,7 @@
 #include "util/listener.h"
 #include "util/surface.h"
 #include <stdlib.h>
+#include <string.h>
 
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output.h>
@@ -13,11 +14,154 @@
 #include "output.h"
 #include "placement.h"
 #include "session_lock.h"
+#include "trace.h"
 #include "view.h"
 #include "woodland.h"
 #include "workspace.h"
 
 #define WOODLAND_LAYER_SHELL_VERSION 4
+
+/* ==================== scope ==================== */
+
+enum woodland_layer_scope woodland_layer_scope_from_namespace(const char *ns)
+{
+    if (!ns) {
+        return WOODLAND_LAYER_SCOPE_NONE;
+    }
+    /*
+     * 只认三个固定字符串，其余一律 NONE —— 与 treeland 的"不匹配就走默认
+     * 路径"一致。这里不做前缀/通配匹配：namespace 是客户端完全可控的字段，
+     * 放宽匹配等于放宽一个将来可能引入行为的入口。
+     */
+    if (strcmp(ns, "dde-shell/desktop") == 0) {
+        return WOODLAND_LAYER_SCOPE_DESKTOP;
+    }
+    if (strcmp(ns, "dde-shell/launchpad") == 0) {
+        return WOODLAND_LAYER_SCOPE_LAUNCHPAD;
+    }
+    if (strcmp(ns, "dde-shell/quick-launchpad") == 0) {
+        return WOODLAND_LAYER_SCOPE_QUICK_LAUNCHPAD;
+    }
+    return WOODLAND_LAYER_SCOPE_NONE;
+}
+
+enum woodland_layer_scope woodland_layer_scope(const struct wlr_layer_surface_v1 *ls)
+{
+    if (!ls) {
+        return WOODLAND_LAYER_SCOPE_NONE;
+    }
+    return woodland_layer_scope_from_namespace(ls->namespace);
+}
+
+static bool layer_scope_is_launchpad(enum woodland_layer_scope scope)
+{
+    return scope == WOODLAND_LAYER_SCOPE_LAUNCHPAD ||
+           scope == WOODLAND_LAYER_SCOPE_QUICK_LAUNCHPAD;
+}
+
+static bool layer_scope_is_desktop(enum woodland_layer_scope scope)
+{
+    return scope == WOODLAND_LAYER_SCOPE_DESKTOP;
+}
+
+/*
+ * 把某一层内带 scope 的节点移到该层的"一端"，其余节点保持原有相对顺序。
+ *
+ * 为什么要整层重排而不是只动自己：treeland 的语义是"desktop 永远压过第三方
+ * 壁纸、launchpad 永远位于其他 Top 面板之下"。这是层内的**位置不变量**，
+ * 不是一次性的移动——新兄弟 map 进来会插到末尾，把不变量打破，所以每次
+ * 有节点进出这一层都按同一规则收敛。
+ *
+ * 实现用"稳定分区 + 重挂"：先按原顺序收集两类节点（命中 scope 的 / 其余），
+ * 再依次 reinsert 到树尾。相对顺序由收集顺序保证，天然幂等。
+ */
+static void reorder_layer_by_scope(struct wlr_scene_tree *tree)
+{
+    if (!tree) {
+        return;
+    }
+
+    /* 1. 快照：把命中 desktop / launchpad 的节点按原顺序收集起来 */
+    struct wl_array desktop;
+    struct wl_array launchpad;
+    wl_array_init(&desktop);
+    wl_array_init(&launchpad);
+
+    struct wlr_scene_node *node;
+    wl_list_for_each(node, &tree->children, link)
+    {
+        struct woodland_layer_surface *layer = node->data;
+        if (!layer) {
+            continue;
+        }
+        if (layer_scope_is_desktop(layer->scope)) {
+            struct wlr_scene_node **e = wl_array_add(&desktop, sizeof(*e));
+            if (e) {
+                *e = node;
+            }
+        } else if (layer_scope_is_launchpad(layer->scope)) {
+            struct wlr_scene_node **e = wl_array_add(&launchpad, sizeof(*e));
+            if (e) {
+                *e = node;
+            }
+        }
+    }
+
+    /*
+     * 2. 先抬 desktop 到顶层（保持收集顺序），再把 launchpad 压到底层
+     *    （逆序压，才能让收集顺序 1..n 在最终链表里仍是 1..n）。
+     *    两者分属 Background / Top，实际每层只走一条分支。
+     */
+    struct wlr_scene_node **it;
+    wl_array_for_each(it, &desktop) {
+        wlr_scene_node_raise_to_top(*it);
+    }
+    for (size_t i = launchpad.size / sizeof(struct wlr_scene_node *); i > 0; i--) {
+        struct wlr_scene_node **slot = (struct wlr_scene_node **)launchpad.data +
+                                       (i - 1);
+        wlr_scene_node_lower_to_bottom(*slot);
+    }
+
+    wl_array_release(&desktop);
+    wl_array_release(&launchpad);
+}
+
+void woodland_layer_apply_scope_z(struct woodland_server *server,
+                                  struct woodland_output *output)
+{
+    (void)server;
+    if (!output || !output->wlr_output || !output->wlr_output->enabled) {
+        return;
+    }
+    /*
+     * 只动 Background 与 Top 两层：scope 的语义就是"在这两层内部换个位置"，
+     * 其余层的节点顺序由 arrange / 客户端自己决定。
+     *
+     * 幂等性来自 lower_to_bottom / raise_to_top 的相对顺序保持：已经排好的
+     * 树再排一次得到同样的顺序，不会反复触发 scene 重排。
+     */
+    reorder_layer_by_scope(output->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND]);
+    reorder_layer_by_scope(output->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_TOP]);
+}
+
+void woodland_server_raise_special_trees(struct woodland_server *server)
+{
+    if (!server) {
+        return;
+    }
+    /*
+     * 顺序必须是 snap_mask 先、privileged_overlay 后：raise_to_top 总是插到
+     * 兄弟链表末尾，先抬的那个反而在下面。这两棵树与 popup_tree 的不变量是
+     *   ... < popup_tree < snap_mask_tree < privileged_overlay_tree
+     * 与 selfcheck / test_layer 的顺序断言一致。
+     */
+    if (server->snap_mask_tree) {
+        wlr_scene_node_raise_to_top(&server->snap_mask_tree->node);
+    }
+    if (server->privileged_overlay_tree) {
+        wlr_scene_node_raise_to_top(&server->privileged_overlay_tree->node);
+    }
+}
 
 /* ==================== arrange ==================== */
 
@@ -69,6 +213,14 @@ void woodland_layer_arrange(struct woodland_server *server, struct woodland_outp
     for (int i = 0; i < 4; i++) {
         arrange_one_layer(&full_area, &usable_area, output->layer_tree[i], false);
     }
+
+    /*
+     * 层内 z 序在 arrange 之后收敛：arrange 只改几何，不改兄弟顺序，但新
+     * surface 是"最后一个子节点"，它会把 launchpad 之下的约定打破（新 dock
+     * map 之后盖住 launchpad）。放在这里而不是只放 map/unmap，是为了让
+     * "任何一次重排几何"都顺带把顺序收敛回来。
+     */
+    woodland_layer_apply_scope_z(srv, output);
 
     struct wlr_box old_usable = output->usable_area;
     bool was_valid = output->usable_area_valid;
@@ -329,6 +481,13 @@ static void handle_map(struct wl_listener *listener, void *data)
     if (layer_surface->output) {
         struct woodland_output *output = layer_surface->output->data;
         woodland_layer_arrange(layer->server, output);
+        /* 本次 map 的 surface 是最后插入的子节点，需要按 scope 重新归位 */
+        woodland_layer_apply_scope_z(layer->server, output);
+        if (layer->scope != WOODLAND_LAYER_SCOPE_NONE) {
+            /* layer surface 没有稳定 id，obj 传 0；detail 里带上 namespace */
+            woodland_trace_add("scope", 0, "map scope=%d ns=%s", layer->scope,
+                               layer_surface->namespace ? layer_surface->namespace : "(null)");
+        }
         /*
          * 独占交互，或处于 top/overlay 层的 on_demand 交互在 map 时尝试获取焦点。
          * 位于 bottom/background 层的 on_demand（如桌面或面板组件重启）禁止偷取键盘焦点。
@@ -600,6 +759,11 @@ static void handle_new_layer_surface(struct wl_listener *listener, void *data)
     }
     layer->layer_surface = layer_surface;
     layer->server = server;
+    /*
+     * namespace 在 get_layer_surface 时就固定，协议上没有"改 namespace"的
+     * 请求，所以解析一次写进 layer->scope 即可，不需要 commit listener。
+     */
+    layer->scope = woodland_layer_scope_from_namespace(layer_surface->namespace);
     layer_surface->data = layer;
     wl_list_init(&layer->popups);
 

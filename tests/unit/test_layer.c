@@ -45,18 +45,31 @@ int main(void) {
     }
     assert(server.popup_tree != NULL);
 
-    /* z-order：background(layer_tree[0]) 是场景最底，popup_tree 最顶，
-     * 统一高于全部 layer-shell 图层（包括 overlay(layer_tree[3])）。 */
+    /*
+     * 两棵 tag 特判专用树由 woodland_server_init 创建，本测试只手动跑
+     * output/layer init，所以这里自己建一遍，验证它们在 scene 根上的落位与
+     * 抬升语义（session_lock 用输出级锁屏树时同样依赖这两棵树压在 popup 之上）。
+     */
+    server.snap_mask_tree = wlr_scene_tree_create(&server.scene->tree);
+    assert(server.snap_mask_tree != NULL);
+    server.privileged_overlay_tree = wlr_scene_tree_create(&server.scene->tree);
+    assert(server.privileged_overlay_tree != NULL);
+    woodland_server_raise_special_trees(&server);
+
+    /* z-order：background(layer_tree[0]) 是场景最底，privileged_overlay 最顶，
+     * popup_tree 统一高于全部 layer-shell 图层（包括 overlay(layer_tree[3])）。
+     * 末尾两棵树的不变量是 popup_tree < snap_mask_tree < privileged_overlay_tree。 */
     struct wl_list *children = &server.scene->tree.children;
     struct wlr_scene_node *first_node =
         wl_container_of(children->next, first_node, link);
     struct wlr_scene_node *last_node =
         wl_container_of(children->prev, last_node, link);
     assert(first_node == &wo->layer_tree[0]->node);
-    assert(last_node == &server.popup_tree->node);
+    assert(last_node == &server.privileged_overlay_tree->node);
 
-    /* 验证 server.popup_tree 的 Z 序高于 background(0)、bottom(1)、top(2)、overlay(3) */
+    /* 逐节点走一遍，确认 popup → snap_mask → privileged_overlay 的严格先后 */
     bool found_top = false, found_overlay = false, found_popup = false;
+    bool found_snap = false, found_priv = false;
     struct wlr_scene_node *node;
     wl_list_for_each(node, children, link) {
         if (node == &wo->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_TOP]->node) {
@@ -67,9 +80,51 @@ int main(void) {
         } else if (node == &server.popup_tree->node) {
             assert(found_overlay); // popup_tree 必须在 overlay 之后
             found_popup = true;
+        } else if (node == &server.snap_mask_tree->node) {
+            assert(found_popup); // snap_mask 必须在 popup 之后
+            found_snap = true;
+        } else if (node == &server.privileged_overlay_tree->node) {
+            assert(found_snap); // privileged_overlay 必须在 snap_mask 之后
+            found_priv = true;
         }
     }
-    assert(found_top && found_overlay && found_popup);
+    assert(found_top && found_overlay && found_popup && found_snap && found_priv);
+
+    /* 抬升必须幂等：重复调用不改变顺序 */
+    woodland_server_raise_special_trees(&server);
+    woodland_server_raise_special_trees(&server);
+    last_node = wl_container_of(children->prev, last_node, link);
+    assert(last_node == &server.privileged_overlay_tree->node);
+    assert(wl_container_of(children->prev->prev, node, link) ==
+           &server.snap_mask_tree->node);
+
+    /* 判空安全：两棵树被销毁（置 NULL）后不应崩 */
+    wlr_scene_node_destroy(&server.snap_mask_tree->node);
+    server.snap_mask_tree = NULL;
+    wlr_scene_node_destroy(&server.privileged_overlay_tree->node);
+    server.privileged_overlay_tree = NULL;
+    woodland_server_raise_special_trees(&server);
+    woodland_server_raise_special_trees(NULL);
+
+    /* ---- layer scope 解析：精确匹配命名空间，其余一律 NONE ---- */
+    assert(woodland_layer_scope_from_namespace("dde-shell/desktop") ==
+           WOODLAND_LAYER_SCOPE_DESKTOP);
+    assert(woodland_layer_scope_from_namespace("dde-shell/launchpad") ==
+           WOODLAND_LAYER_SCOPE_LAUNCHPAD);
+    assert(woodland_layer_scope_from_namespace("dde-shell/quick-launchpad") ==
+           WOODLAND_LAYER_SCOPE_QUICK_LAUNCHPAD);
+    /* 前缀相同但不是同一个组件：不能被误吞 */
+    assert(woodland_layer_scope_from_namespace("dde-shell/desktop-widget") ==
+           WOODLAND_LAYER_SCOPE_NONE);
+    assert(woodland_layer_scope_from_namespace("dde-shell/launchpadx") ==
+           WOODLAND_LAYER_SCOPE_NONE);
+    /* 大小写敏感：namespace 是协议里的字面量，不做模糊匹配 */
+    assert(woodland_layer_scope_from_namespace("dde-shell/Desktop") ==
+           WOODLAND_LAYER_SCOPE_NONE);
+    assert(woodland_layer_scope_from_namespace("") == WOODLAND_LAYER_SCOPE_NONE);
+    assert(woodland_layer_scope_from_namespace("treeland-wallpaper") ==
+           WOODLAND_LAYER_SCOPE_NONE);
+    assert(woodland_layer_scope_from_namespace(NULL) == WOODLAND_LAYER_SCOPE_NONE);
 
     /* 测试全屏时的 TOP layer 动态可见性（对齐 labwc） */
     uint32_t top = ZWLR_LAYER_SHELL_V1_LAYER_TOP;
@@ -233,6 +288,103 @@ int main(void) {
     /* 清除测试节点 */
     wl_list_remove(&tree_top.node.link);
     wl_list_remove(&tree_overlay.node.link);
+
+    /* ---------- layer scope 的层内 z 序重排 ---------- */
+    /*
+     * 造 Background 层：普通壁纸 + desktop + 后 map 的普通壁纸，
+     * 期望 desktop 被抬到该层最上（treeland setZ(+1)）。
+     * 再造 Top 层：dock + launchpad + quick-launchpad，
+     * 期望后两者被压到该层最下，且彼此相对顺序保持不变（setZ(-1)）。
+     */
+    struct wlr_scene_tree *bg_tree =
+        wo->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND];
+    struct wlr_scene_tree *top_tree = wo->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_TOP];
+
+    /* 清空这两层的既有子节点（前面用例留下的），本节只按自己的顺序验证 */
+    for (int i = 0; i < 2; i++) {
+        struct wlr_scene_tree *t = i == 0 ? bg_tree : top_tree;
+        while (!wl_list_empty(&t->children)) {
+            struct wl_list *l = t->children.next;
+            wl_list_remove(l);
+        }
+    }
+
+#define MAKE_SCOPE_NODE(var, scope_kind)                                       \
+    struct wlr_surface var##_surf = { .mapped = true };                        \
+    struct wlr_layer_surface_v1 var##_ls = { .surface = &var##_surf };         \
+    struct wlr_scene_layer_surface_v1 var##_sls = { .layer_surface = &var##_ls }; \
+    struct woodland_layer_surface var = {                                      \
+        .server = &server,                                                     \
+        .layer_surface = &var##_ls,                                            \
+        .scene_layer_surface = &var##_sls,                                     \
+        .mapped = true,                                                        \
+        .scope = (scope_kind),                                                 \
+    };                                                                         \
+    struct wlr_scene_tree var##_tree = {0};                                    \
+    var##_tree.node.data = &var;                                               \
+    wl_list_init(&var##_tree.children);                                        \
+    var##_tree.node.parent = tree;                                             \
+    /* 尾插，对齐 wlr_scene_tree 的 "新兄弟在末尾" 语义 */                     \
+    wl_list_insert(tree->children.prev, &var##_tree.node.link)
+
+    struct wlr_scene_tree *tree = bg_tree;
+    MAKE_SCOPE_NODE(wall_below, WOODLAND_LAYER_SCOPE_NONE);
+    MAKE_SCOPE_NODE(desk, WOODLAND_LAYER_SCOPE_DESKTOP);
+    MAKE_SCOPE_NODE(wall_above, WOODLAND_LAYER_SCOPE_NONE);
+
+    tree = top_tree;
+    MAKE_SCOPE_NODE(dock, WOODLAND_LAYER_SCOPE_NONE);
+    MAKE_SCOPE_NODE(launchpad, WOODLAND_LAYER_SCOPE_LAUNCHPAD);
+    MAKE_SCOPE_NODE(quick, WOODLAND_LAYER_SCOPE_QUICK_LAUNCHPAD);
+#undef MAKE_SCOPE_NODE
+
+    /* 插入顺序：wall_below, desk, wall_above —— desk 还不是最上 */
+    assert(bg_tree->children.prev == &wall_above_tree.node.link);
+    /* Top 层插入顺序：dock, launchpad, quick —— launchpad 还不是最下 */
+    assert(top_tree->children.next == &dock_tree.node.link);
+
+    woodland_layer_apply_scope_z(&server, wo);
+
+    /* Background：壁纸（非 scope 节点）保持相对顺序，desktop 被抬到最上 */
+    assert(bg_tree->children.prev == &desk_tree.node.link);
+    assert(bg_tree->children.next == &wall_below_tree.node.link);
+    assert(wall_below_tree.node.link.next == &wall_above_tree.node.link);
+
+    /* Top：launchpad / quick 被压到最下，且相对顺序仍是 launchpad < quick */
+    assert(top_tree->children.next == &launchpad_tree.node.link);
+    assert(launchpad_tree.node.link.next == &quick_tree.node.link);
+    assert(quick_tree.node.link.next == &dock_tree.node.link);
+
+    /* 幂等：再排一次顺序不变（lower_to_bottom 的相对顺序保持） */
+    woodland_layer_apply_scope_z(&server, wo);
+    assert(bg_tree->children.prev == &desk_tree.node.link);
+    assert(top_tree->children.next == &launchpad_tree.node.link);
+    assert(launchpad_tree.node.link.next == &quick_tree.node.link);
+    assert(quick_tree.node.link.next == &dock_tree.node.link);
+
+    /* 新 dock 在重排之后 map：必须自动回到 launchpad 之下，这是"整体重排"
+     * 而不是"只动自己"的原因 */
+    struct wlr_scene_tree dock2_tree = {0};
+    wl_list_init(&dock2_tree.children);
+    dock2_tree.node.parent = top_tree;
+    wl_list_insert(top_tree->children.prev, &dock2_tree.node.link);
+    woodland_layer_apply_scope_z(&server, wo);
+    assert(top_tree->children.next == &launchpad_tree.node.link);
+    assert(quick_tree.node.link.next == &dock_tree.node.link);
+    assert(dock_tree.node.link.next == &dock2_tree.node.link);
+
+    /* 禁用的输出：安全跳过，不触碰节点顺序 */
+    struct woodland_output disabled = { .wlr_output = NULL };
+    woodland_layer_apply_scope_z(&server, &disabled);
+    woodland_layer_apply_scope_z(&server, NULL);
+
+    wl_list_remove(&dock2_tree.node.link);
+    wl_list_remove(&wall_below_tree.node.link);
+    wl_list_remove(&desk_tree.node.link);
+    wl_list_remove(&wall_above_tree.node.link);
+    wl_list_remove(&dock_tree.node.link);
+    wl_list_remove(&launchpad_tree.node.link);
+    wl_list_remove(&quick_tree.node.link);
 
     woodland_layer_finish(&server);
     woodland_output_finish(&server);

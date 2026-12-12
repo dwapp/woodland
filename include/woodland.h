@@ -27,6 +27,7 @@
 #include "dnd.h"
 #include "ssd.h"
 #include "view.h"
+#include "window_rules.h"
 #include "xwayland_scale.h"
 
 struct wlr_xwayland;
@@ -48,6 +49,7 @@ struct wlr_pointer_constraints_v1;
 struct wlr_pointer_constraint_v1;
 struct woodland_window_menu;
 struct woodland_multitask_view;
+
 struct woodland_window_switcher;
 /* 显示桌面：不透明状态，接口见 show_desktop.h */
 struct woodland_show_desktop;
@@ -336,6 +338,26 @@ struct woodland_server {
     /* shell 与视图 */
     struct wlr_xdg_shell *xdg_shell;
     struct wlr_scene_tree *popup_tree; // 统一承载所有 xdg_popup（高于所有 layer-shell 图层）
+    /*
+     * 两类 tag 特判窗口的专用容器（见 docs/layer-scope-and-tag-special-cases.md §4.5）：
+     *
+     *   snap_mask_tree          xdg-toplevel-tag == snap-mask 的窗口
+     *   privileged_overlay_tree xdg-toplevel-tag == privileged-overlay 的窗口
+     *
+     * 都必须位于 popup_tree 之上：这两类窗口要压住 layer-shell overlay 层与
+     * popup 容器；privileged-overlay 还要压住 session-lock 树（session_lock.c
+     * 建树后会显式把本树再抬一次）。晚建只保证初始顺序，output.c 与
+     * session_lock.c 的 raise_to_top 会打乱它，所以 server.c 末尾还会显式再抬。
+     */
+    struct wlr_scene_tree *snap_mask_tree;
+    struct wlr_scene_tree *privileged_overlay_tree;
+    /*
+     * 窗口规则集（引擎输入）。第一版由 config.h 的静态数组填充，将来 TOML
+     * 解析也只替换这个结构体的内容——匹配与合并代码一行不改。
+     * 声明放在 woodland.h 而不是 config 里，是因为 shell 在 init 之前就要
+     * 读它（零规则是合法状态，全零即"无约束"）。
+     */
+    struct woodland_rule_set rule_set;
     struct wl_list views;              // struct woodland_view.link 链表头（z 序，最上在前）
     /*
      * 当前焦点视图。
