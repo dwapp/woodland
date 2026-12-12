@@ -268,8 +268,13 @@ struct woodland_layout {
 ## 12. 会话管理、登录与锁屏
 
 - **无内置登录/greeter**：合成器作为普通 Wayland 合成器，由外部 display manager 或 TTY + `wayland-session` 启动。
+- **session 入口不进核心仓库**：`woodland` 只安装合成器二进制，不提供 `wayland-sessions/*.desktop` 或 systemd user unit。不同桌面环境的启动链差异很大，session 集成按桌面拆分到独立仓库：
+  - **DDE**：在 DDE 上使用 woodland 必须安装两个配套包：
+    - [`woodland-dde-session`](https://github.com/dwapp/woodland-dde-session)：登录管理器入口（`woodland.desktop` 与调试会话 `woodland-debug.desktop`）、`woodland-session` 包装脚本（exec `dde-session`）、挂到 `dde-session-pre.target` 的 `woodland.service` / `woodland.socket` systemd user unit。
+    - [`woodland-dde-lock`](https://github.com/dwapp/woodland-dde-lock)：DDE 锁屏集成。
+  - **Quickshell 系（Noctalia 等）**：Quickshell 壳体不提供 session，woodland 核心也不提供；用户自行编写 session 入口（`wayland-sessions/*.desktop` 或 systemd user service），先启动 `woodland` 再拉起壳体。
 - session 获取：优先 logind，回退 seatd（wlr_backend 自动处理）。
-- **锁屏**：实现 `ext-session-lock-v1`（上游 session-lock 协议），将锁屏 UI 交给外部屏保/锁屏程序（如 swaylock 类）。合成器仅保证锁定态下窗口不可见/不可交互，并正确管理锁定 layer 的 Z 序。
+- **锁屏**：实现 `ext-session-lock-v1`（上游 session-lock 协议），将锁屏 UI 交给外部屏保/锁屏程序（如 swaylock 类）。合成器仅保证锁定态下窗口不可见/不可交互，并正确管理锁定 layer 的 Z 序。DDE 会话使用 `woodland-dde-lock` 提供锁屏集成。
 
 ## 13. 构建与目录约定
 
