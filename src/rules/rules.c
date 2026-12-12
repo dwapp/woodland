@@ -451,16 +451,17 @@ enum woodland_rule_error woodland_rule_validate(const struct woodland_window_rul
     }
 
     /*
-     * tag 匹配只对已归类的三个 tag 有意义：引擎拿 tag 字面量做字符串比较，
-     * 写错一个字母就永远不命中，而它看起来完全合法。这里对齐"归类"判据。
+     * xdg-toplevel-tag 是通用协议，任何应用都能设自己的 tag，按 tag 写规则正是
+     * 它的主要用途，所以第三方 tag 与 glob 一律合法。只抓一种高概率笔误：
+     * 精确匹配（IS）一个 org.deepin.treeland. 前缀的值，却不是合成器认识的
+     * 三个之一——前缀说明作者想匹配 treeland 的特判 tag，写错一个字母就永远
+     * 不命中，而它看起来完全合法。
      */
-    if (rule->match.tag.op != WOODLAND_MATCH_NONE) {
-        const char *tag = rule->match.tag.value;
-        bool known = woodland_tag_is_known(tag);
-        if (!known) {
-            *blame_field = "match.tag";
-            return WOODLAND_RULE_ERROR_TAG_KIND_MISMATCH;
-        }
+    if (rule->match.tag.op == WOODLAND_MATCH_IS && rule->match.tag.value &&
+        strncmp(rule->match.tag.value, "org.deepin.treeland.", 20) == 0 &&
+        !woodland_tag_is_known(rule->match.tag.value)) {
+        *blame_field = "match.tag";
+        return WOODLAND_RULE_ERROR_TAG_KIND_MISMATCH;
     }
 
     const struct woodland_rule_geometry *g = &rule->effects.geometry;

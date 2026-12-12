@@ -178,20 +178,7 @@ void woodland_view_set_tag(struct woodland_view *view, const char *tag)
          * 否则"我 tag 设上了，但规则当初按无 tag 求值的结果一直生效"，
          * 而 first_map 之后 tag 才到达是常态（协议 set_tag 往往晚于 map）。
          */
-        woodland_rule_evaluate_view(view);
-        /*
-         * 求值可能把窗口改成不可聚焦（例如规则给了 floating=true 且它自己被
-         * 分到专用树），也可能让它脱离成员表。两件事都必须当场收敛：
-         *   - 焦点回落：当前键盘焦点若落在本窗口上，留着一个不可聚焦的焦点
-         *     会让键盘输入全部丢失；
-         *   - 重排：它可能已从平铺变浮动，成员表与几何都变了。
-         */
-        if (woodland_focus_current(view->server) == view && !woodland_view_focusable(view)) {
-            woodland_focus_fallback(view->server);
-        }
-        if (view->workspace) {
-            woodland_workspace_layout_arrange(view->workspace);
-        }
+        woodland_view_rules_reeval(view);
         woodland_signal_emit(&view->server->view_changed, view);
     }
 }

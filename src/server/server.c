@@ -320,7 +320,7 @@ bool woodland_server_init(struct woodland_server *server)
         wlr_log(WLR_ERROR, "failed to create privileged overlay tree");
         return false;
     }
-    woodland_server_raise_special_trees(server);
+    woodland_server_raise_special_trees(server, false);
     if (!woodland_output_init(server)) {
         wlr_log(WLR_ERROR, "failed to init output");
         return false;

@@ -17,6 +17,7 @@
 #include <string.h>
 
 #include "config.h"
+#include "focus.h"
 #include "layout.h"
 #include "trace.h"
 #include "view.h"
@@ -81,12 +82,16 @@ void woodland_rule_info_from_view(struct woodland_rule_view_info *info,
 
 /* ==================== 求值 ==================== */
 
-void woodland_rule_evaluate_view(struct woodland_view *view)
+/*
+ * 只求值、写 view->policy，不应用。prev_out 非 NULL 时带回求值前的快照，
+ * 供调用方决定是否 apply。
+ */
+static void rule_evaluate_only(struct woodland_view *view, struct woodland_view_policy *prev_out)
 {
-    if (!view || !view->server) {
-        return;
-    }
     const struct woodland_rule_set *set = &view->server->rule_set;
+    if (prev_out) {
+        *prev_out = view->policy;
+    }
     if (!set->rules || set->count == 0) {
         /* 没有配置任何规则：policy 回到"全部默认"，别留下上一次的残渣 */
         woodland_view_policy_reset(&view->policy);
@@ -95,8 +100,6 @@ void woodland_rule_evaluate_view(struct woodland_view *view)
 
     struct woodland_rule_view_info info;
     woodland_rule_info_from_view(&info, view);
-
-    struct woodland_view_policy prev = view->policy;
     woodland_rule_evaluate(set, &info, &view->policy);
 
     if (woodland_trace_enabled()) {
@@ -104,9 +107,52 @@ void woodland_rule_evaluate_view(struct woodland_view *view)
                            view->policy.matched_count,
                            view->policy.matched_count ? view->policy.matched[0] : -1);
     }
+}
 
+void woodland_rule_evaluate_view(struct woodland_view *view)
+{
+    if (!view || !view->server) {
+        return;
+    }
+    struct woodland_view_policy prev;
+    rule_evaluate_only(view, &prev);
+    if (!view->server->rule_set.rules || view->server->rule_set.count == 0) {
+        return;
+    }
     /* 应用：只写"意图与事实不一致"的那些属性，避免无谓 configure / configure 风暴 */
     woodland_rule_apply_view(view, &prev);
+}
+
+void woodland_view_rules_reeval(struct woodland_view *view)
+{
+    if (!view || !view->server) {
+        return;
+    }
+    if (!view->mapped) {
+        /*
+         * 客户端在 initial commit 之前就设 tag / class 很常见。此时只更新 policy：
+         * apply 会在 map 前提前发 configure，arrange 会作用到还没入成员表的窗口。
+         * first_map 路径本身会再求值并 apply，这里不需要替它做。
+         */
+        rule_evaluate_only(view, NULL);
+        return;
+    }
+
+    woodland_rule_evaluate_view(view);
+
+    /*
+     * 求值可能改了窗口：
+     *   - 变得不可聚焦且持有焦点 → 回落，否则键盘输入全部丢失；
+     *     判据用 server->focused_view，woodland_focus_current() 对不可聚焦窗口
+     *     恒返回 NULL，恰好看不到要处理的对象；
+     *   - 从平铺变浮动（或反之）→ 成员表与几何变了，要重排。
+     */
+    if (view->server->focused_view == view && !woodland_view_focusable(view)) {
+        woodland_focus_fallback(view->server);
+    }
+    if (view->workspace) {
+        woodland_workspace_layout_arrange(view->workspace);
+    }
 }
 
 /* ==================== 应用 ==================== */

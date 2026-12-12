@@ -858,11 +858,10 @@ static void xwl_set_class(struct wl_listener *listener, void *data) {
      * xcb 的 flush 顺序如此），而规则在 map 时已经按"class 还是空"求过值。
      * 不在这里重求值，所有 x11_class / x11_instance 条件就永远不生效。
      *
-     * 重求值本身是幂等的（INITIAL 模型下重复求值只会得到同一个结论，
-     * apply 也只写"意图与事实不一致"的属性），所以晚到的 set_class
-     * 不需要额外的"已求值过"标记。
+     * 走统一入口：未映射只更新 policy；已映射才 apply，并收敛焦点与布局
+     * （与 tag 变化同一条路径，行为一致）。
      */
-    woodland_rule_evaluate_view(view);
+    woodland_view_rules_reeval(view);
     (void)data;
 }
 

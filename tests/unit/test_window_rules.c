@@ -779,17 +779,31 @@ static void test_validate(void)
            WOODLAND_RULE_ERROR_MATCH_VALUE_NO_OP);
     assert(strcmp(field, "match.x11_class") == 0);
 
-    /* tag 条件只接受已归类的三个字面量（打错一个字母就永远不命中） */
-    struct woodland_window_rule bad_tag = WOODLAND_RULE_DEFAULT;
-    bad_tag.match.tag = is("org.deepin.treeland.snap-masl");
-    assert(woodland_rule_validate(&bad_tag, &field) ==
+    /*
+     * xdg-toplevel-tag 是通用协议：第三方 tag 与 glob 都合法。只有"精确匹配
+     * org.deepin.treeland. 前缀却不是已归类三者之一"才报错（疑似拼写错误）。
+     */
+    struct woodland_window_rule tag_rule = WOODLAND_RULE_DEFAULT;
+    tag_rule.match.tag = is("org.deepin.treeland.snap-masl");
+    assert(woodland_rule_validate(&tag_rule, &field) ==
            WOODLAND_RULE_ERROR_TAG_KIND_MISMATCH);
-    bad_tag.match.tag = is("org.deepin.treeland.snap-mask");
-    assert(woodland_rule_validate(&bad_tag, &field) == WOODLAND_RULE_ERROR_NONE);
-    /* glob 形式的 tag 同样要能通过（按字面量归类不适用，这里只放过 IS/GLOB 有值） */
-    bad_tag.match.tag = glob("*snap-mask");
-    assert(woodland_rule_validate(&bad_tag, &field) ==
-           WOODLAND_RULE_ERROR_TAG_KIND_MISMATCH);
+    assert(strcmp(field, "match.tag") == 0);
+    tag_rule.match.tag = is("org.deepin.treeland.snap-mask");
+    assert(woodland_rule_validate(&tag_rule, &field) == WOODLAND_RULE_ERROR_NONE);
+    /* 第三方 tag：任何应用都能设，按它写规则是协议的主要用途 */
+    tag_rule.match.tag = is("com.example.settings");
+    assert(woodland_rule_validate(&tag_rule, &field) == WOODLAND_RULE_ERROR_NONE);
+    /* glob 一律不校验字面量：既包括 treeland 前缀，也包括任意模式 */
+    tag_rule.match.tag = glob("org.deepin.treeland.*");
+    assert(woodland_rule_validate(&tag_rule, &field) == WOODLAND_RULE_ERROR_NONE);
+    tag_rule.match.tag = glob("*snap-mask");
+    assert(woodland_rule_validate(&tag_rule, &field) == WOODLAND_RULE_ERROR_NONE);
+    /* woodland_tag_is_known 本身：三个已归类值为真，其余（含 NULL）为假 */
+    assert(woodland_tag_is_known("org.deepin.treeland.privileged-overlay"));
+    assert(woodland_tag_is_known("org.deepin.treeland.im-candidate-panel"));
+    assert(woodland_tag_is_known("org.deepin.treeland.snap-mask"));
+    assert(!woodland_tag_is_known("com.example.settings"));
+    assert(!woodland_tag_is_known(NULL));
 
     /* 几何：给了尺寸但不是正数 */
     struct woodland_window_rule bad_geo = WOODLAND_RULE_DEFAULT;

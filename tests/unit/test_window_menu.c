@@ -296,6 +296,14 @@ int main(void)
     assert(!woodland_window_menu_is_active(&server));
 
     /* 9. 中英文多语言文本切换测试 */
+    /*
+     * woodland_ui_is_zh_locale() 按 LC_ALL > LC_MESSAGES > LANG 的优先级读环境。
+     * 只改 LANG 的话，运行环境里只要有 LC_ALL（CI、容器、很多发行版的登录 shell
+     * 都会设），这条测试就读不到自己设的值而失败——失败和被测代码无关。
+     * 所以先把更高优先级的两个变量清掉，让 LANG 成为唯一来源。
+     */
+    unsetenv("LC_ALL");
+    unsetenv("LC_MESSAGES");
     setenv("LANG", "zh_CN.UTF-8", 1);
     woodland_window_menu_show(&view, 200, 100);
     assert(woodland_window_menu_is_active(&server));

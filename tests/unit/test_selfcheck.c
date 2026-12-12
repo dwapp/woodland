@@ -489,7 +489,7 @@ int main(void) {
      * 这三棵树是尾插创建的，初始顺序天然是 popup < snap < priv，但"位置已收敛"
      * 的标志由 raise_special_trees() 置位——生产路径上 server.c 建完就调。
      */
-    woodland_server_raise_special_trees(&server);
+    woodland_server_raise_special_trees(&server, false);
     assert_all_ok(&server, "special trees adjacent");
 
     /*
@@ -540,7 +540,7 @@ int main(void) {
      * 再 raise_special_trees。做完必须全绿——证明修复手段与断言是配对的。
      */
     wlr_scene_node_place_above(&server.popup_tree->node, &fake.layer_tree[3]->node);
-    woodland_server_raise_special_trees(&server);
+    woodland_server_raise_special_trees(&server, false);
     assert_all_ok(&server, "special trees re-raised after hotplug");
 
     wl_list_remove(&fake.link);
