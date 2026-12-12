@@ -117,6 +117,6 @@ void woodland_layer_update_top_layer_visibility(struct woodland_server *server);
  * 测试都链 session_lock_lib 却不链 server_lib，链接期会喷一堆 undefined。
  * 本函数只读 server 的 scene 字段，语义上属图层 z 序，归 layer 模块最贴。
  */
-void woodland_server_raise_special_trees(struct woodland_server *server);
+void woodland_server_raise_special_trees(struct woodland_server *server, bool above_all);
 
 #endif

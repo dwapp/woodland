@@ -36,6 +36,14 @@ void woodland_rule_info_from_view(struct woodland_rule_view_info *info,
 void woodland_rule_evaluate_view(struct woodland_view *view);
 
 /**
+ * 晚到事件（tag / WM_CLASS 变化）后的统一重求值入口。
+ *
+ * 未映射：只更新 policy，不 apply、不重排（first_map 会再求值）。
+ * 已映射：求值并 apply，随后收敛焦点（持焦窗口变得不可聚焦时回落）与布局。
+ */
+void woodland_view_rules_reeval(struct woodland_view *view);
+
+/**
  * 把已算好的 policy 应用到窗口。prev 是求值前的快照（用于判断"哪些属性
  * 变了"）；传 NULL 表示全部按当前 policy 应用。
  */

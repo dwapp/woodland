@@ -54,7 +54,7 @@ int main(void) {
     assert(server.snap_mask_tree != NULL);
     server.privileged_overlay_tree = wlr_scene_tree_create(&server.scene->tree);
     assert(server.privileged_overlay_tree != NULL);
-    woodland_server_raise_special_trees(&server);
+    woodland_server_raise_special_trees(&server, false);
 
     /* z-order：background(layer_tree[0]) 是场景最底，privileged_overlay 最顶，
      * popup_tree 统一高于全部 layer-shell 图层（包括 overlay(layer_tree[3])）。
@@ -91,20 +91,48 @@ int main(void) {
     assert(found_top && found_overlay && found_popup && found_snap && found_priv);
 
     /* 抬升必须幂等：重复调用不改变顺序 */
-    woodland_server_raise_special_trees(&server);
-    woodland_server_raise_special_trees(&server);
+    woodland_server_raise_special_trees(&server, false);
+    woodland_server_raise_special_trees(&server, false);
     last_node = wl_container_of(children->prev, last_node, link);
     assert(last_node == &server.privileged_overlay_tree->node);
     assert(wl_container_of(children->prev->prev, node, link) ==
            &server.snap_mask_tree->node);
+
+    /*
+     * 临时树（切换器、多任务视图、窗口菜单、DnD 图标、输入法候选框）合法地压在
+     * 专用树之上。输出热插拔后的重新收敛（above_all=false）只能把专用树接回
+     * popup_tree 之上，不能 raise_to_top 把临时树盖住；锁屏（above_all=true）
+     * 才需要专用树压过一切。
+     */
+    struct wlr_scene_tree *transient = wlr_scene_tree_create(&server.scene->tree);
+    assert(transient != NULL);
+    /* 模拟热插拔：新 layer tree 把 popup/专用树压到了下面，临时树仍在最上 */
+    wlr_scene_node_place_below(&server.snap_mask_tree->node, &server.popup_tree->node);
+    wlr_scene_node_place_below(&server.privileged_overlay_tree->node, &server.popup_tree->node);
+    woodland_server_raise_special_trees(&server, false);
+    last_node = wl_container_of(children->prev, last_node, link);
+    assert(last_node == &transient->node);
+    assert(wl_container_of(children->prev->prev, node, link) ==
+           &server.privileged_overlay_tree->node);
+    assert(wl_container_of(children->prev->prev->prev, node, link) ==
+           &server.snap_mask_tree->node);
+    assert(wl_container_of(children->prev->prev->prev->prev, node, link) ==
+           &server.popup_tree->node);
+    /* 锁屏路径：专用树必须压过包括临时树在内的一切 */
+    woodland_server_raise_special_trees(&server, true);
+    last_node = wl_container_of(children->prev, last_node, link);
+    assert(last_node == &server.privileged_overlay_tree->node);
+    assert(wl_container_of(children->prev->prev, node, link) ==
+           &server.snap_mask_tree->node);
+    wlr_scene_node_destroy(&transient->node);
 
     /* 判空安全：两棵树被销毁（置 NULL）后不应崩 */
     wlr_scene_node_destroy(&server.snap_mask_tree->node);
     server.snap_mask_tree = NULL;
     wlr_scene_node_destroy(&server.privileged_overlay_tree->node);
     server.privileged_overlay_tree = NULL;
-    woodland_server_raise_special_trees(&server);
-    woodland_server_raise_special_trees(NULL);
+    woodland_server_raise_special_trees(&server, false);
+    woodland_server_raise_special_trees(NULL, false);
 
     /* ---- layer scope 解析：精确匹配命名空间，其余一律 NONE ---- */
     assert(woodland_layer_scope_from_namespace("dde-shell/desktop") ==

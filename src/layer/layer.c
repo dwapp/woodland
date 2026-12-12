@@ -198,22 +198,39 @@ void woodland_layer_apply_scope_z(struct woodland_server *server,
     reorder_layer_by_scope(output->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_TOP]);
 }
 
-void woodland_server_raise_special_trees(struct woodland_server *server)
+void woodland_server_raise_special_trees(struct woodland_server *server, bool above_all)
 {
     if (!server) {
         return;
     }
     /*
-     * 顺序必须是 snap_mask 先、privileged_overlay 后：raise_to_top 总是插到
-     * 兄弟链表末尾，先抬的那个反而在下面。这两棵树与 popup_tree 的不变量是
+     * 目标不变量（自下而上）：
      *   ... < popup_tree < snap_mask_tree < privileged_overlay_tree
-     * 与 selfcheck / test_layer 的顺序断言一致。
+     *
+     * above_all = true：raise_to_top，专用树压过根上的一切。只有锁屏需要——
+     * privileged-overlay 的意义就是"锁屏期间仍然可见"。顺序必须是 snap_mask 先、
+     * privileged_overlay 后：raise_to_top 总是插到兄弟链表末尾，先抬的反而在下面。
+     *
+     * above_all = false：只做精确定位，不抬到根末尾。输出热插拔时根上可能有合法的
+     * 临时树（切换器、多任务视图、窗口菜单、DnD 图标、输入法候选框），无脑
+     * raise_to_top 会让专用树盖住它们；这里只把两棵专用树接回 popup_tree 之上。
+     * 没有 popup_tree（单测、早期启动）时没有可依附的锚点，退化为 raise_to_top。
      */
+    struct wlr_scene_node *anchor = (!above_all && server->popup_tree) ? &server->popup_tree->node : NULL;
     if (server->snap_mask_tree) {
-        wlr_scene_node_raise_to_top(&server->snap_mask_tree->node);
+        if (anchor) {
+            wlr_scene_node_place_above(&server->snap_mask_tree->node, anchor);
+        } else {
+            wlr_scene_node_raise_to_top(&server->snap_mask_tree->node);
+        }
+        anchor = anchor ? &server->snap_mask_tree->node : NULL;
     }
     if (server->privileged_overlay_tree) {
-        wlr_scene_node_raise_to_top(&server->privileged_overlay_tree->node);
+        if (anchor) {
+            wlr_scene_node_place_above(&server->privileged_overlay_tree->node, anchor);
+        } else {
+            wlr_scene_node_raise_to_top(&server->privileged_overlay_tree->node);
+        }
     }
 }
 

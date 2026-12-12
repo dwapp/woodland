@@ -66,7 +66,6 @@ static void window_handle_set_tag(struct wl_listener *listener, void *data) {
     if (!view) {
         return;
     }
-    /* 只记录，不参与规则匹配：窗口规则还没做，存下来至少能在 wctl 里看到 */
     /*
      * 协议里 tag 是必填字符串，没有独立的"撤销"请求，空串就是撤销。
      * 转成 NULL 再下发，避免 view->tag 留下空串：空串不是 NULL，会让

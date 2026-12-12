@@ -194,7 +194,7 @@ session_lock_output_create(struct woodland_session_lock *session_lock,
      * §2.2 / §4.5）。这一步是渲染层面的例外，焦点例外不在这里——焦点早退
      * （woodland_focus_view / woodland_seat_focus_surface 的 locked 分支）照常生效。
      */
-    woodland_server_raise_special_trees(session_lock->server);
+    woodland_server_raise_special_trees(session_lock->server, true);
 
     /* 协议规定合成器必须以不透明单色填满屏幕，完全遮挡所有正常内容 */
     float black[4] = {0.f, 0.f, 0.f, 1.f};

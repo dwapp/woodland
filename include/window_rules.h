@@ -346,23 +346,23 @@ enum woodland_rule_error {
     WOODLAND_RULE_ERROR_MATCH_VALUE_NO_OP,/* 给了 value 却没写 op（会被静默忽略） */
     WOODLAND_RULE_ERROR_MATCH_OP_UNKNOWN, /* op 不是已定义的取值 */
     WOODLAND_RULE_ERROR_GEOMETRY_NONPOS,  /* width/height 设了但不是正数 */
-    WOODLAND_RULE_ERROR_TAG_KIND_MISMATCH,/* 用 tag 条件但值不是已归类的 tag */
+    WOODLAND_RULE_ERROR_TAG_KIND_MISMATCH,/* IS 匹配 org.deepin.treeland. 前缀却不是已归类的 tag（疑似拼写错误） */
     WOODLAND_RULE_ERROR_NAME_DUPLICATE,   /* 规则集内重名，explain 输出无法对应 */
     WOODLAND_RULE_ERROR_COUNT,
 };
 
 /**
  * 校验单条规则。ok 时为 NONE。
- * blame_field 非 NULL 时会写入出错字段的路径（如 "match.app_id"），
- * blame_index 写入在规则集里的下标，便于调用方定位。
+ * blame_field 非 NULL 时会写入出错字段的路径（如 "match.app_id"）。
+ * 规则在规则集里的下标由 woodland_rule_set_validate() 的回调给出。
  */
 enum woodland_rule_error woodland_rule_validate(const struct woodland_window_rule *rule,
                                                 const char **blame_field);
 
 /**
- * 校验整个规则集：逐条校验 + 跨条检查（重名、priority 完全相同且条件重叠）。
- *
- * 返回第一个出错的规则下标，并把错误码/字段写进 out_*；全部合法返回 -1。
+ * 校验整个规则集：逐条校验 + 跨条检查（目前只有重名；"priority 相同且条件
+ * 重叠"尚未实现）。每个问题调用一次 cb(index, error, field, data)，返回问题总数，
+ * 0 表示全部合法。cb 可以为 NULL，只要个数。
  * 这是纯函数，不依赖任何解析器，TOML 解析器与 `wctl rules check` 共用同一套判据。
  */
 typedef void (*woodland_rule_problem_fn)(size_t index, enum woodland_rule_error error,

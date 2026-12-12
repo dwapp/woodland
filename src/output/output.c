@@ -464,7 +464,7 @@ static void handle_new_output(struct wl_listener *listener, void *data)
      * selfcheck 的 special_trees_consistent 直接按 scene 根顺序断言这条链，
      * 漏掉这一步就会红（test_selfcheck 里造了同样的现场）。
      */
-    woodland_server_raise_special_trees(server);
+    woodland_server_raise_special_trees(server, false);
 
     /* ---- 4. 入链 + 布局 + 提交 + 广播 ---- */
     wl_list_insert(&server->outputs, &output->link);
