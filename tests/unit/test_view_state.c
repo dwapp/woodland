@@ -161,6 +161,284 @@ static void fini_xdg_view(struct test_xdg_view *tv)
     wlr_addon_set_finish(&tv->surface.addons);
 }
 
+    /*
+     * 25. P1：woodland_view_move_to_output() 统一入口（消除跨输出工作区迁移旁路）
+     *     覆盖：参数/输出守卫、幂等 UNCHANGED、STACKING↔STACKING 居中与越界约束、
+     *           目标工作区 OVERLAY 层级 Z 序保持、贴边迁入 MASTER、平铺迁回 STACKING、
+     *           FULLSCREEN / MAXIMIZED 跨屏迁移与 TOP layer 隐藏切换。
+     */
+static void test_move_to_output(struct woodland_server *server,
+                                struct woodland_output *wo1, struct woodland_output *wo2,
+                                struct wlr_output *out1, struct wlr_output *out2)
+{
+    uint32_t top = ZWLR_LAYER_SHELL_V1_LAYER_TOP;
+    int prev_changes = view_changed_count;
+    struct woodland_workspace_group mg1 = {0};
+    struct woodland_workspace_group mg2 = {0};
+    test_workspace_group_init(server, &mg1);
+    mg1.output = wo1;
+    mg1.wlr_output = out1;
+    wl_list_insert(server->workspace_groups.prev, &mg1.link);
+
+    test_workspace_group_init(server, &mg2);
+    mg2.output = wo2;
+    mg2.wlr_output = out2;
+    wl_list_insert(server->workspace_groups.prev, &mg2.link);
+
+    struct woodland_workspace mws1 = {
+        .server = server,
+        .name = "m1",
+        .tree = wlr_scene_tree_create(mg1.tree),
+    };
+    struct woodland_workspace mws2 = {
+        .server = server,
+        .name = "m2",
+        .tree = wlr_scene_tree_create(mg2.tree),
+    };
+    assert(mws1.tree != NULL && mws2.tree != NULL);
+    woodland_layout_init(&mws1.layout, &mws1);
+    woodland_layout_init(&mws2.layout, &mws2);
+    wl_list_insert(server->workspaces.prev, &mws1.link);
+    wl_list_insert(server->workspaces.prev, &mws2.link);
+    test_workspace_attach(&mg1, &mws1);
+    test_workspace_attach(&mg2, &mws2);
+    woodland_workspace_switch_focus(server, &mws1, false);
+    assert(server->active_group == &mg1 && server->active_workspace == &mws1);
+
+    struct test_xdg_view mv1, mv2, ov;
+    init_xdg_view(&mv1, server, &mws1, 14, 100, 100, 600, 400, false);
+    init_xdg_view(&mv2, server, &mws1, 15, 200, 140, 1400, 900, false);
+    init_xdg_view(&ov, server, &mws2, 16, 1960, 40, 300, 200, false);
+    woodland_ssd_create(&mv1.view);
+    woodland_ssd_create(&mv2.view);
+    woodland_ssd_create(&ov.view);
+    ov.view.dde_shell.active = true;
+    woodland_view_sync_dde_role(&ov.view, WOODLAND_DDE_SHELL_ROLE_OVERLAY);
+
+    woodland_focus_view(&mv1.view, true);
+    assert(server->focused_view == &mv1.view);
+    assert(mv1.view.activated);
+
+    /* 25a. 拒绝与无输出守卫：不得提前改掉 workspace 或焦点 */
+    assert(woodland_view_move_to_output(NULL, wo2) == WOODLAND_VIEW_TRANSITION_REJECTED);
+    mv1.view.mapped = false;
+    assert(woodland_view_move_to_output(&mv1.view, wo2) == WOODLAND_VIEW_TRANSITION_REJECTED);
+    assert(mv1.view.workspace == &mws1);
+    mv1.view.mapped = true;
+    mv1.view.destroying = true;
+    assert(woodland_view_move_to_output(&mv1.view, wo2) == WOODLAND_VIEW_TRANSITION_REJECTED);
+    assert(mv1.view.workspace == &mws1);
+    mv1.view.destroying = false;
+
+    /* target 必填：NULL 是调用方错误，按参数非法处理（输出不可用才是 NO_OUTPUT） */
+    assert(woodland_view_move_to_output(&mv1.view, NULL) == WOODLAND_VIEW_TRANSITION_REJECTED);
+    wo2->destroying = true;
+    assert(woodland_view_move_to_output(&mv1.view, wo2) == WOODLAND_VIEW_TRANSITION_NO_OUTPUT);
+    wo2->destroying = false;
+    out2->enabled = false;
+    assert(woodland_view_move_to_output(&mv1.view, wo2) == WOODLAND_VIEW_TRANSITION_NO_OUTPUT);
+    out2->enabled = true;
+    assert(mv1.view.workspace == &mws1);
+    assert(server->active_workspace == &mws1);
+
+    /* 25b. 已在目标输出与工作区：返回 UNCHANGED 且不扰动位置、view_changed 与焦点
+     *      （焦点刻意先放到另一个窗口上：旧实现结尾无条件 focus，会把它抢回来） */
+    woodland_focus_view(&mv2.view, true);
+    assert(server->focused_view == &mv2.view);
+    prev_changes = view_changed_count;
+    assert(woodland_view_move_to_output(&mv1.view, wo1) == WOODLAND_VIEW_TRANSITION_UNCHANGED);
+    /* 先断焦点：焦点若被抢走会顺带 emit，计数断言会掩盖真正的原因 */
+    assert(server->focused_view == &mv2.view);
+    assert(mv1.view.scene_tree->node.x == 100 && mv1.view.scene_tree->node.y == 100);
+    assert(view_changed_count == prev_changes);
+
+    /* 25c. 浮动窗口跨屏迁移：切组/切工作区/聚焦/反激活旧窗口/居中/发信号/自检 */
+    struct woodland_ssd_margins mv1_m = {0};
+    woodland_ssd_get_margins(&mv1.view, &mv1_m);
+    int mv1_outer_w = 600 + mv1_m.left + mv1_m.right;
+    int mv1_outer_h = 400 + mv1_m.top + mv1_m.bottom;
+    struct wlr_box wo2_area = {0};
+    woodland_output_workarea(wo2, &wo2_area);
+    assert(wo2_area.x == 1920 && wo2_area.y == 0 && wo2_area.width == 1280 &&
+           wo2_area.height == 680);
+
+    prev_changes = view_changed_count;
+    assert(woodland_view_move_to_output(&mv1.view, wo2) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(mv1.view.workspace == &mws2);
+    assert(mv1.view.scene_tree->node.parent == mws2.tree);
+    assert(server->active_group == &mg2 && server->active_workspace == &mws2);
+    assert(server->focused_view == &mv1.view && mv1.view.activated);
+    assert(mv1.view.scene_tree->node.x ==
+           wo2_area.x + (wo2_area.width - mv1_outer_w) / 2 + mv1_m.left);
+    assert(mv1.view.scene_tree->node.y ==
+           wo2_area.y + (wo2_area.height - mv1_outer_h) / 2 + mv1_m.top);
+    assert(view_changed_count >= prev_changes + 1);
+    assert_selfcheck_all_ok(server, "move_to_output floating wo1 -> wo2");
+
+    /* 25d. 大窗口迁到较小副屏：外框约束保证标题栏不跑出屏幕顶边，且不压过 OVERLAY 节点 */
+    assert(woodland_view_move_to_output(&mv2.view, wo2) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(mv2.view.workspace == &mws2);
+    assert(server->focused_view == &mv2.view && mv2.view.activated && !mv1.view.activated);
+    struct wlr_box mv2_outer = {0};
+    woodland_view_outer_box(&mv2.view, &mv2_outer);
+    assert(mv2_outer.x >= wo2_area.x && mv2_outer.y >= wo2_area.y);
+    /* OVERLAY 在 mws2 场景树里必须始终高于刚迁移过来的 NORMAL 窗口 */
+    assert(mws2.tree->children.prev == &ov.view.scene_tree->node.link);
+    assert_selfcheck_all_ok(server, "move_to_output oversized constrained below overlay");
+    ov.view.dde_shell.active = false;
+    fini_xdg_view(&ov);
+
+    /* 25e. 贴边窗口从 STACKING 迁往 MASTER 工作区：清理 snap，纳入布局并撤掉 SSD */
+    assert(woodland_view_move_to_output(&mv1.view, wo1) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(mv1.view.workspace == &mws1);
+    assert(view_snap_ok(&mv1.view, WLR_EDGE_LEFT, wo1));
+    assert(mv1.view.snapped_edges == WLR_EDGE_LEFT);
+    mv1.xdg_surface.geometry = (struct wlr_box){
+        .width = 960 - mv1_m.left - mv1_m.right,
+        .height = 1040 - mv1_m.top - mv1_m.bottom,
+    };
+
+    /* 先迁回 mv2 离开 mws2，让 mws2 只有后续迁入的 mv1 一个主窗口 */
+    assert(woodland_view_move_to_output(&mv2.view, wo1) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    woodland_layout_set_mode(&mws2.layout, WOODLAND_LAYOUT_MASTER);
+
+    assert(woodland_view_move_to_output(&mv1.view, wo2) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(mv1.view.workspace == &mws2);
+    assert(mv1.view.snapped_edges == 0);
+    assert_box_eq(mv1.view.snap_saved_geometry, 0, 0, 0, 0);
+    assert(woodland_layout_view_is_tiled(&mv1.view));
+    assert(woodland_layout_member_count(&mws2.layout) == 1);
+    assert(mv1.view.ssd == NULL);
+    struct wlr_box tiled_outer = {0};
+    woodland_view_outer_box(&mv1.view, &tiled_outer);
+    assert(tiled_outer.x == wo2_area.x && tiled_outer.y == wo2_area.y);
+    assert(mv1.toplevel.scheduled.width == wo2_area.width);
+    assert(mv1.toplevel.scheduled.height == wo2_area.height);
+    mv1.xdg_surface.geometry = (struct wlr_box){
+        .width = mv1.toplevel.scheduled.width,
+        .height = mv1.toplevel.scheduled.height,
+    };
+    assert_selfcheck_all_ok(server, "move_to_output snapped -> master");
+
+    /* 25f. 从 MASTER 迁回 STACKING：脱离成员表、清 tiled、恢复 SSD 并按新边距居中 */
+    assert(woodland_view_move_to_output(&mv1.view, wo1) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(mv1.view.workspace == &mws1);
+    assert(!woodland_layout_view_is_tiled(&mv1.view));
+    assert(woodland_layout_member_count(&mws2.layout) == 0);
+    assert(mv1.view.ssd != NULL);
+    assert(mv1.toplevel.scheduled.tiled == 0);
+    mv1.xdg_surface.geometry = (struct wlr_box){
+        .width = mv1.toplevel.scheduled.width,
+        .height = mv1.toplevel.scheduled.height,
+    };
+    woodland_ssd_update(&mv1.view);
+    assert_selfcheck_all_ok(server, "move_to_output master -> stacking");
+
+    /*
+     * 25f2. 贴边窗口迁往 STACKING 工作区：清 snap 后按「当前半屏尺寸」居中，
+     * 不会恢复 snap_saved_geometry 里的浮动尺寸（旧实现同样如此，这里钉住，
+     * 避免以后悄悄改成"恢复原尺寸"）。25e 只覆盖了 贴边 -> MASTER。
+     */
+    assert(view_snap_ok(&mv1.view, WLR_EDGE_RIGHT, wo1));
+    assert(mv1.view.snapped_edges == WLR_EDGE_RIGHT);
+    mv1.xdg_surface.geometry = (struct wlr_box){
+        .width = 1920 / 2 - mv1_m.left - mv1_m.right,
+        .height = 1040 - mv1_m.top - mv1_m.bottom,
+    };
+    woodland_ssd_update(&mv1.view);
+    int snapped_outer_w = 1920 / 2;
+    struct wlr_box snapped_outer = {0};
+    woodland_view_outer_box(&mv1.view, &snapped_outer);
+    assert(snapped_outer.width == snapped_outer_w);
+    assert_selfcheck_all_ok(server, "snapped on wo1 before stacking move");
+
+    woodland_layout_set_mode(&mws2.layout, WOODLAND_LAYOUT_STACKING);
+    assert(woodland_view_move_to_output(&mv1.view, wo2) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(mv1.view.workspace == &mws2);
+    assert(mv1.view.snapped_edges == 0);
+    assert_box_eq(mv1.view.snap_saved_geometry, 0, 0, 0, 0);
+    assert(!woodland_layout_view_is_tiled(&mv1.view));
+    struct wlr_box stacked_outer = {0};
+    woodland_view_outer_box(&mv1.view, &stacked_outer);
+    assert(stacked_outer.width == snapped_outer_w);
+    assert(stacked_outer.x == wo2_area.x + (wo2_area.width - snapped_outer_w) / 2);
+    mv1.xdg_surface.geometry = (struct wlr_box){
+        .width = mv1.toplevel.scheduled.width,
+        .height = mv1.toplevel.scheduled.height,
+    };
+    woodland_ssd_update(&mv1.view);
+    assert_selfcheck_all_ok(server, "move_to_output snapped -> stacking");
+
+    /* 回到 wo1，让 25g 的 fullscreen 场景保持原假设 */
+    assert(woodland_view_move_to_output(&mv1.view, wo1) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(mv1.view.workspace == &mws1);
+    assert(!woodland_layout_view_is_tiled(&mv1.view));
+    mv1.xdg_surface.geometry = (struct wlr_box){
+        .width = mv1.toplevel.scheduled.width,
+        .height = mv1.toplevel.scheduled.height,
+    };
+    woodland_ssd_update(&mv1.view);
+    assert_selfcheck_all_ok(server, "move_to_output snapped -> stacking -> back");
+
+    /* 25g. FULLSCREEN 与 MAXIMIZED 跨屏迁移：更新几何、restore_geometry 与 TOP layer 可见性 */
+    assert(woodland_view_transition_ok(
+        woodland_view_set_fullscreen(&mv1.view, true, out1)));
+    mv1.xdg_surface.geometry = (struct wlr_box){.width = 1920, .height = 1080};
+    woodland_ssd_update(&mv1.view);
+    assert(woodland_view_is_fullscreen(&mv1.view));
+    assert(wo1->layer_tree[top]->node.enabled == false);
+    assert(wo2->layer_tree[top]->node.enabled == true);
+
+    assert(woodland_view_move_to_output(&mv1.view, wo2) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(mv1.view.workspace == &mws2);
+    assert(server->active_workspace == &mws2);
+    assert(mv1.view.scene_tree->node.x == 1920 && mv1.view.scene_tree->node.y == 0);
+    assert(mv1.toplevel.scheduled.width == 1280 && mv1.toplevel.scheduled.height == 720);
+    assert(mv1.view.presentation.restore_geometry_valid);
+    assert(mv1.view.presentation.restore_geometry.x == wo2_area.x + 50);
+    assert(mv1.view.presentation.restore_geometry.y == wo2_area.y + 50);
+    assert(wo1->layer_tree[top]->node.enabled == true);
+    assert(wo2->layer_tree[top]->node.enabled == false);
+    mv1.xdg_surface.geometry = (struct wlr_box){.width = 1280, .height = 720};
+    woodland_ssd_update(&mv1.view);
+    assert_selfcheck_all_ok(server, "move_to_output fullscreen wo1 -> wo2");
+
+    assert(woodland_view_transition_ok(
+        woodland_view_set_mode(&mv1.view, WOODLAND_VIEW_MODE_MAXIMIZED, out2)));
+    mv1.xdg_surface.geometry =
+        (struct wlr_box){.width = 1280, .height = 680 - WOODLAND_SSD_TITLEBAR_H};
+    woodland_ssd_update(&mv1.view);
+    assert(woodland_view_move_to_output(&mv1.view, wo1) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(mv1.view.workspace == &mws1);
+    assert(server->active_workspace == &mws1);
+    assert(mv1.view.scene_tree->node.x == 0 && mv1.view.scene_tree->node.y == WOODLAND_SSD_TITLEBAR_H);
+    assert(mv1.toplevel.scheduled.width == 1920);
+    assert(mv1.toplevel.scheduled.height == 1040 - WOODLAND_SSD_TITLEBAR_H);
+    assert(mv1.view.presentation.restore_geometry.x == 50);
+    assert(mv1.view.presentation.restore_geometry.y == 50);
+    assert(wo1->layer_tree[top]->node.enabled == true);
+    assert(wo2->layer_tree[top]->node.enabled == true);
+    mv1.xdg_surface.geometry =
+        (struct wlr_box){.width = 1920, .height = 1040 - WOODLAND_SSD_TITLEBAR_H};
+    woodland_ssd_update(&mv1.view);
+    assert_selfcheck_all_ok(server, "move_to_output maximized wo2 -> wo1");
+
+    fini_xdg_view(&mv2);
+    fini_xdg_view(&mv1);
+    woodland_layout_finish(&mws2.layout);
+    woodland_layout_finish(&mws1.layout);
+    wl_list_remove(&mws2.group_link);
+    wl_list_remove(&mws2.link);
+    wl_list_remove(&mws1.group_link);
+    wl_list_remove(&mws1.link);
+    wl_list_remove(&mg2.link);
+    wl_list_remove(&mg1.link);
+    wlr_scene_node_destroy(&mws2.tree->node);
+    wlr_scene_node_destroy(&mws1.tree->node);
+    wlr_scene_node_destroy(&mg2.tree->node);
+    wlr_scene_node_destroy(&mg1.tree->node);
+}
+
 int main(void)
 {
     struct woodland_server server = {0};
@@ -178,6 +456,7 @@ int main(void)
 
     wl_list_init(&server.views);
     wl_list_init(&server.workspaces);
+    wl_list_init(&server.workspace_groups);
     wl_signal_init(&server.view_mapped);
     wl_signal_init(&server.view_unmapped);
     wl_signal_init(&server.view_changed);
@@ -1281,6 +1560,11 @@ int main(void)
     wl_list_remove(&lws.group_link);
     wlr_scene_node_destroy(&lws.tree->node);
     wlr_scene_node_destroy(&lwsg.tree->node);
+
+    test_move_to_output(&server, wo1, wo2, out1, out2);
+    server.active_group = &wsg;
+    server.active_workspace = &ws1;
+    wlr_scene_node_set_enabled(&ws1.tree->node, true);
 
     wl_list_remove(&view_changed_listener.link);
     fini_xdg_view(&v);
