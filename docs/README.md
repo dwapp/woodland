@@ -4,7 +4,7 @@
 
 | 文档 | 领域与内容 |
 | --- | --- |
-| [architecture.md](architecture.md) | 全局架构规格：三大核心目标（DDE运行/朴素特效、Noctalia/Quickshell/LXQt、deepin/arch）、单体结构、技术选型与协议分级 |
+| [architecture.md](architecture.md) | 全局架构规格：三大核心目标（DDE运行/朴素特效、Noctalia/Quickshell/LXQt、deepin/arch）、单体结构、技术选型、协议分级与会话包拆分（DDE 需 `woodland-dde-session` + `woodland-dde-lock`） |
 | [clipboard-dnd.md](clipboard-dnd.md) | 剪贴板与拖拽（selection 与 wl_data_device drag-and-drop）机制：时序图、数据流、图标树位置与指针捕获细节 |
 | [layer-shell.md](layer-shell.md) | layer-shell 子系统设计：四层图层树（background/bottom/top/overlay）、exclusive zone 排版计算、键盘交互与弹层 |
 | [layer-scope-and-tag-special-cases.md](layer-scope-and-tag-special-cases.md) | DDE 特判调研与设计：layer-shell scope（desktop/launchpad/quick-launchpad）与 xdg-toplevel tag（privileged-overlay/snap-mask/im-panel）的识别、层级、焦点与列表行为 |

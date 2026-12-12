@@ -8,6 +8,7 @@
   2. **支持运行 noctalia / quickshell / lxqt**：完整支持现代 layer-shell 壳体组件与轻量桌面会话。
   3. **发行版优先支持 deepin / arch**：优先保障 deepin 与 Arch Linux 环境下的构建、打包与运行体验。
 - 依赖锁定：wlroots 锁定上游 0.21-dev commit（`c2d20149`，经 meson wrap 下载），scenefx 锁定上游 main commit（`40c7188f`，随 `-Deffects=enabled` 默认启用，并通过 `diff_files` 补丁适配 wlroots 0.21）。两者均**不 vendored**。许可证：GPL-2.0-only。
+- **会话集成边界**：核心仓库只产出合成器二进制，不安装任何 session 入口。DDE 上使用需另装 [`woodland-dde-session`](https://github.com/dwapp/woodland-dde-session)（登录管理器入口、`dde-session` 包装脚本、systemd user unit）与 [`woodland-dde-lock`](https://github.com/dwapp/woodland-dde-lock)（DDE 锁屏集成）；Quickshell 系壳体不提供 session，由用户自行编写入口。
 
 ---
 
