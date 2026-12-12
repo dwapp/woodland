@@ -1222,6 +1222,38 @@ int main(void)
     assert(lv1.view.ssd == NULL);
     assert_selfcheck_all_ok(&server, "layout view clear snap rejoins master");
 
+    /*
+     * 23. 布局工作区里把贴边窗口拖出来：clear_snap 会让 arrange 立刻把它收回成员表，
+     * 布局随即接管几何。这时 dragging 路径**不能**再把「光标锚定的恢复框」盖上去——
+     * 否则窗口先被安排到布局格子、又被恢复框覆盖，直到下一次 arrange 才弹回去
+     * （interactive.c 的 view_unsnap_for_drag 里那条 layout_took_over_drag 闸门）。
+     *
+     * 期望几何用另一条路径取：先 clear_snap 让 arrange 算一遍格子，记下来再贴回左边，
+     * 这样断言不依赖被验证的那段代码自己算出的数值。
+     */
+    struct woodland_view *lv = &lv1.view;
+    struct wlr_box layout_cell;
+    woodland_view_outer_box(lv, &layout_cell);
+    assert(view_snap_ok(lv, WLR_EDGE_LEFT, wo1));
+    assert(lv->snapped_edges == WLR_EDGE_LEFT);
+
+    /* snap_distance = 0：抓取开始就触发 unsnap，不必等光标越过防抖阈值 */
+    struct woodland_config drag_cfg = {.general = {.snap_distance = 0}};
+    struct woodland_config *saved_cfg = server.config;
+    server.config = &drag_cfg;
+    woodland_view_begin_interactive(lv, WOODLAND_CURSOR_MOVE, 0);
+    server.config = saved_cfg;
+
+    assert(lv->snapped_edges == 0);
+    assert(woodland_layout_view_is_tiled(lv));
+    /* 布局接管后抓取必须就地结束，不能留下半拖动状态 */
+    assert(server.grabbed_view == NULL);
+    assert(server.cursor_mode == WOODLAND_CURSOR_PASSTHROUGH);
+    struct wlr_box after_drag;
+    woodland_view_outer_box(lv, &after_drag);
+    assert_box_eq(after_drag, layout_cell.x, layout_cell.y, layout_cell.width, layout_cell.height);
+    assert_selfcheck_all_ok(&server, "drag out of snap in layout workspace");
+
     fini_xdg_view(&lv2);
     fini_xdg_view(&lv1);
     woodland_layout_finish(&lws.layout);
