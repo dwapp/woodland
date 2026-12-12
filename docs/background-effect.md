@@ -1,7 +1,7 @@
 # ext-background-effect-v1 与圆角渲染设计规格
 
-> 日期：2026-11-05
-> 状态：已实现（协议 + 渲染；编译期默认开启 scenefx，模糊由 `[effects]` 运行期开关控制）
+> 日期：2026-11-05（2026-12-12 更新至代码现状）
+> 状态：已实现（协议 + 渲染；编译期默认开启 scenefx，模糊/圆角/阴影由 `[effects]` 运行期开关控制）
 > 协议定义：wayland-protocols ≥ 1.41 `staging/ext-background-effect/ext-background-effect-v1.xml`
 > 参考实现：`/home/ut004971@uos/work/doors`（wlroots 0.21 内建同名协议 + 自研 shader）、
 > treeland vendored 的 wlroots MR5304；`/home/ut004971@uos/work/mango`（scenefx 用法对照，
@@ -28,11 +28,14 @@ woodland 的 0.20 两样都没有。所以拆成两半：**协议按上游语义
 ## 2. 非目标（显式砍掉）
 
 - **不做"自动模糊"**：不给所有半透明窗口自动加模糊，也不看 alpha 猜意图。
-  只有客户端显式 `get_background_effect` + `set_blur_region` 才生效。
-- **不做阴影**（理由见 treeland-decoration 规格 §4：要动摆放几何）。
-- **不把 blur 参数开放成配置项**：遍数/半径写死在 `wlr_scene_set_blur_data()`
-  （3 遍 downsample、半径 5），先用起来再说。
-- **不做多输出/多 scene buffer 的模糊一致性调优**，交给 scenefx。
+  只有客户端显式 `get_background_effect` + `set_blur_region` 才生效。popup 是唯一
+  例外：父链已经模糊且自身半透明时继承一块实时模糊（见 §3.2、§8）。
+- **阴影、blur 参数、预模糊缓存都已实现**（2026-12-12 同步）：这几项最初是本文
+  的"非目标"，后来在独立特性里落地——阴影走 `wlr_scene_shadow`（纯视觉层，不改
+  摆放几何）、全局 blur 参数由 `[effects] blur_*` 配置、`blur_optimized` 走每输出
+  预渲染缓存。当前实现见 §4.6、§4.7、`include/woodland_config.h` 的 `[effects]` 段。
+- **不做的是**：多 scene buffer 之间的模糊像素一致性调优（交给 scenefx）；窗口
+  规则系统（协议本身就是逐窗口开关）；`set_blur_region` 的逐矩形多块裁剪（取包围盒）。
 
 ## 3. 协议实现（`src/protocol/background_effect.c`）
 
@@ -52,16 +55,18 @@ surface 销毁时按 `wlr_addon` 摘挂（`struct woodland_bg_surface` 挂在
 
 | surface 角色 | 处理 |
 |---|---|
+| xdg popup（**必须先判**，否则会回溯到父 view 甚至被当 layer） | `woodland_effect_set_popup_blur_region(popup, ...)`，区域存在 surface addon 上；未显式声明时父链有模糊且自身半透明则继承实时模糊 |
 | xdg toplevel / xwayland 窗口 | `woodland_effect_set_blur_region(view, ...)`，状态记在 view 上 |
 | layer surface（面板、Dock、启动器） | `woodland_effect_layer_blur(layer, box)`，blur 节点挂在它自己的场景树上 |
 | 其他（cursor、输入法） | 记一条 `ignored` 轨迹，不假装生效 |
 
 区域统一先过 `woodland_effect_blur_box()` 裁到 surface 尺寸，越界部分丢掉。
-每类都记一条 `bg_effect` 轨迹（`blur=on|off` / `layer blur=on|off`），脚本靠它
-断言"提交真的被处理了"。
+每类都记一条 `bg_effect` 轨迹（`blur=on|off` / `layer blur=on|off` /
+`popup blur=on|off`），脚本靠它断言"提交真的被处理了"。
 
 layer surface 这条路径不是可选项：面板是模糊最常见的用户，而它们没有 view
-对象——只认 view 的话，客户端设了区域什么都不发生，还查不出原因。
+对象——只认 view 的话，客户端设了区域什么都不发生，还查不出原因。popup 同理：
+它是独立 surface，必须按 surface 认领，否则显式声明的区域会被父窗口状态覆盖。
 
 ### 3.3 capability 按运行期配置如实报
 
@@ -114,9 +119,10 @@ blur 节点也吃同一份四角：模糊区域自己也要圆，否则圆角窗
 
 `set_blur_region` 是客户端声明的区域，而客户端声明得比画得大很常见：CSD 窗口的
 surface 里有一圈"阴影预留"的全透明边，把整个 surface 声明成模糊区域时，那一圈
-会在窗口外面糊出一圈毛边。所以 blur 节点带一个透明度遮罩
-（`wlr_scene_blur_set_transparency_mask_source()`，指到内容 buffer），scenefx 用
-它打一张 stencil，完全透明的像素不画模糊。
+会在窗口外面糊出一圈毛边。所以模糊**铺满整个内容**时给 blur 节点带一个透明度
+遮罩（`wlr_scene_blur_set_transparency_mask_source()`，指到内容 buffer），scenefx
+用它打一张 stencil，完全透明的像素不画模糊；局部模糊（region 只覆盖一部分）不设
+遮罩——节点已按 region 矩形物理缩小，再挂 buffer 会把 mask 拉伸形变。
 
 判据是二值的（`discard_transparent` 写 stencil），不是按 alpha 加权，所以半透明
 窗口不会被"压暗"——它只是把"没画东西的地方"排除掉。实测：窗口边缘留 40px
@@ -136,6 +142,35 @@ llvmpipe 的 surfaceless EGL——**启用 effects 时唯一的降级方向**，
 会直接崩。没有 GLES2 可用的环境（如 CI 无 GPU）则用 `-Deffects=disabled` 整体
 退回 wlroots 直出，特效代码不参与链接。
 
+### 4.6 窗口阴影（`wlr_scene_shadow`）
+
+阴影节点建在 `view->scene_tree` 最底层（`update_shadow()`，`src/effect/effect.c`），
+纯视觉层，**不进摆放几何**——这与最初"不做阴影，因为要动几何"的判断并不矛盾：
+当初担心的是把阴影算进 outer box，现在的做法是把阴影画在内容之外、几何完全不碰。
+参数来源优先级：客户端 treeland-decoration 覆盖（`view->ssd_overrides.shadow_*`，
+wire 格式 `0xRRGGBBAA`）> `[effects] shadow*`（`0xAARRGGBB`，与 `ssd.*_color` 同
+格式）；非激活窗口 alpha 乘 0.6。禁用条件：最大化 / 全屏 / 贴边铺满、自带 CSD
+阴影边距（`view_has_csd_margins()`）、`[effects] shadow=false`（默认 false）。
+
+几何要点：阴影框 = 内容框 + SSD 外边距，四边各外扩一个 `radius`；`clipped_region`
+的挖空区正好是窗口外框（含边框），圆角取外框圆角；这样透明窗口底下不会透出一块
+矩形阴影。注意颜色编码两处不同，别按一套解包。
+
+### 4.7 全局模糊参数与预模糊缓存
+
+`[effects] blur_passes / blur_radius / blur_noise / blur_brightness /
+blur_contrast / blur_saturation` 经 `woodland_effect_apply_scene_config()` 一次性
+喂给 `wlr_scene_set_blur_data()`（默认 3 / 5 / 0.0 / 1.0 / 1.0 / 1.0），改配置
+`reload_config` 会重设。这是 scenefx 的全局参数，不是逐窗口的。
+
+`blur_optimized=true` 时，每个输出在 background 层之上、bottom 层之下建一个
+`wlr_scene_optimized_blur`（整屏一块，`woodland_effect_output_update()`）；顶层
+窗口与上层 layer 的 `blur` 节点设 `should_only_blur_bottom_layer(true)`，只采样这块
+缓存，不再每帧重糊底下移动的窗口。bottom 层（贴在壁纸上的 Dock）无论开关都用
+缓存。**壁纸或 background 层变化时必须 `woodland_effect_mark_blur_dirty()`** 置位
+失效，否则缓存的是旧壁纸；popup 悬浮在窗口之上，不能采样这块缓存，`popup_update_recursive()`
+里强制传 `false` 走实时模糊。
+
 ## 5. 一套构建 + 运行期开关
 
 | 能力 | `[effects] enabled=false` | `true`（默认） |
@@ -144,6 +179,8 @@ llvmpipe 的 surfaceless EGL——**启用 effects 时唯一的降级方向**，
 | capability | 0 | blur（`blur=false` 时也是 0） |
 | `view->effect.blur` / region | 记录 | 记录 + 画 |
 | 圆角 | 记录（半径按 0 算） | 记录 + 画 |
+| 阴影（协议覆盖 / `[effects] shadow`） | 记录 | 记录 + 画（默认 `shadow=false`） |
+| popup 继承父链模糊 | 记录 | 记录 + 画（仅半透明 popup） |
 | `dump_scene` 里的 blur 节点 | 无 | 有 |
 | `wctl get_tree` 顶层 `effects` / `effects_blur` | false / false | true / 按配置 |
 
@@ -155,8 +192,10 @@ llvmpipe 的 surfaceless EGL——**启用 effects 时唯一的降级方向**，
 - `tests/unit/test_effect.c`：半径优先级（覆盖 > `[effects] corner_radius`）、
   clamp、四角分配、region 裁剪（空/越界/全外/负坐标）、提交状态、逐 buffer
   圆角的边判定（全窗口 / 中间 / 左上 / 右下 / 整条边 / 越界 / 上角本来就是 0），
-  以及运行期开关的优先级（`enabled=false` 压过客户端覆盖与配置半径、
-  `blur=false` 只停模糊不停圆角、空 server/配置按关处理）。
+  阴影参数优先级（协议覆盖 `0xRRGGBBAA` vs 配置 `0xAARRGGBB` 的拆包、非激活
+  alpha 折半、最大化/贴边/CSD 边距禁用），以及运行期开关的优先级
+  (`enabled=false` 压过客户端覆盖与配置半径、`blur=false` 只停模糊不停圆角、
+  空 server/配置按关处理）。
 - `tests/unit/test_session_lock.c`：必须用 `fx_renderer_create()`，否则 scenefx
   断言；没有 DRM 节点时先按 llvmpipe 重试，仍不行才 skip（77），不伪装成通过。
 - `smoke-bg-effect`：跑两遍。默认配置下断言 capability=1、整窗/局部/越界/
@@ -165,6 +204,10 @@ llvmpipe 的 surfaceless EGL——**启用 effects 时唯一的降级方向**，
   铺满它、四角为 0 的节点，surface 销毁后节点跟着消失。第二遍用
   `[effects] enabled=false` 重启，断言 `get_tree` 的 `effects`/`effects_blur`
   为 false、capability=0、一个 blur 节点都没有，**但客户端设的区域照样记录**。
+- `smoke-bg-effect` 另有 popup 场景：顶层窗口 popup 显式声明模糊不污染父 view
+  状态，且只建实时模糊节点（不采样 optimized 缓存），区域存在 surface addon 上。
+- `smoke-decoration`：阴影经 treeland-decoration 覆盖由 `deco_probe` 断言
+  `deco.rendered` 含 `shadow`，`enabled=false` 时只记录不渲染。
 - `smoke-xwayland`：标题栏底色断言改成 `±1%` 容差——wlroots renderer 与
   fx_renderer 在 sRGB 舍入上差一个最低位（247 vs 246），这不是画错了。
 
@@ -175,15 +218,18 @@ llvmpipe 的 surfaceless EGL——**启用 effects 时唯一的降级方向**，
   （嵌套跑，别占 DRM）。
 - `set_blur_region` 只取区域的**包围盒**（`pixman_region32_extents`），不做
   逐矩形的多块裁剪。多矩形区域的中间空洞会被一起糊——协议允许，先记着。
-- `[effects] shadow` 仍是预留字段；`enabled` / `blur` 已经接线（默认 true）。
-- 运行期开关改 `enabled`/`blur` 后，已有窗口要等下一次 commit 才重画；
-  `reload_config` 会立刻遍历窗口重算并重播 capability。
+- 阴影只取一个圆角半径（`wlr_scene_shadow` 的 `corner_radius` 是标量），不像
+  内容圆角那样四角独立；阴影框按最大外半径外扩，个别角的曲率与内容不完全贴合。
+- popup 继承父链模糊只认**半透明** popup：`surface->opaque_region` 完全覆盖内容
+  时不继承；嵌套 popup 递归最多 32 层，超出静默停止。
+- 运行期开关改 `enabled`/`blur`/`shadow` 后，已有窗口要等下一次 commit 或
+  `reload_config` 遍历才重画；capability 在 `reload_config` 时立即重播。
 
 ## 8. 与 mango 的对照（代码级）
 
 mango 也用 scenefx，但它的模糊是**配置驱动**（`blur`/`blur_layer`/规则里的
 `no_blur`），woodland 是**协议驱动**（客户端 `set_blur_region`）。两者取舍不同，
-下面是逐条对照——抄了什么、为什么不抄剩下的：
+下面是逐条对照——抄了什么、为什么不抄剩下的（本表 2026-12-12 同步到代码现状）：
 
 | mango 的做法 | woodland | 理由 |
 |---|---|---|
@@ -191,14 +237,14 @@ mango 也用 scenefx，但它的模糊是**配置驱动**（`blur`/`blur_layer`/
 | 逐个 buffer 下发圆角（`wlr_scene_node_for_each_buffer`） | 照着做，但按"贴边"判断 | mango 给每个 buffer 同一份四角，中间的小 subsurface 会被圆成一个胶囊；woodland 只圆贴窗口边的角 |
 | `wlr_scene_blur_set_transparency_mask_source()` 给 layer 用 | 所有模糊都用 | 见 §4.4，这是"声明得比画得大"时唯一不露毛边的做法 |
 | layer surface 也模糊（非 BACKGROUND/BOTTOM 层） | 照做，但只在客户端显式请求时 | 面板是模糊的主要用户；区别是 mango 无条件糊，woodland 要协议 |
-| `should_only_blur_bottom_layer`（"xray"，只糊壁纸） | **不做** | 这个开关在 scenefx 里走的是 optimized blur 的离屏缓冲，那个缓冲只由 `wlr_scene_optimized_blur` 节点（整屏一块）填充。woodland 没有这种节点，直接打开开关等于去采样一块没初始化的 buffer。要做就得先引入 mango 那套"整屏背景模糊层"，属于另一个特性 |
-| `blur_params_*`（遍数/半径/噪声/亮度/对比度/饱和度）可配、改配置时 `reset_blur_params()` 重建 | 仍写死（3 遍、半径 5） | 见 §2 非目标；参数化要先想清楚配置面（`[effects]` 已有 4 个字段），不是这一轮的题目 |
+| `should_only_blur_bottom_layer`（"xray"，只糊壁纸） | **已实现**（`blur_optimized`） | 先引入 mango 那套"整屏背景模糊层"（每输出 `wlr_scene_optimized_blur`），开关才有采样的缓存；见 §4.7。popup 不走缓存，固定实时模糊 |
+| `blur_params_*`（遍数/半径/噪声/亮度/对比度/饱和度）可配、改配置时重置 | **已实现**（`[effects] blur_*`） | 全局参数经 `wlr_scene_set_blur_data()` 下发，默认 3 / 5 / 0.0 / 1.0 / 1.0 / 1.0；见 §4.7 |
 | 窗口级 config 开关 `no_blur` + 规则 | 不做 | woodland 没有窗口规则系统，协议本身就是"逐窗口开关" |
-| 阴影（`wlr_scene_shadow_create`，带圆角） | 不做 | 见 treeland-decoration 规格 §4：阴影要算进摆放几何 |
+| 阴影（`wlr_scene_shadow_create`，带圆角） | **已实现** | 纯视觉层不进摆放几何，外框挖空；协议覆盖优先于配置，见 §4.6 / treeland-decoration 规格 §4 |
 
-结论：值得抄且已经抄的三条是**逐 buffer 圆角**、**透明度遮罩**、**layer surface
-支持**；`should_only_blur_bottom_layer` 和模糊参数化看着诱人，但都依赖 woodland
-还没有的东西，硬抄会得到一个"配置生效了、画面更糟"的结果。
+结论：动态特效的静态部分已从 mango 抄齐——**逐 buffer 圆角**、**透明度遮罩**、
+**layer surface 支持**、**optimized blur + 参数化**、**带圆角阴影**。真正的差距在
+动画/过渡：mango 有 focus/overview 动画，woodland 目前没有窗口动画系统。
 
 ## 9. 与 swayfx / mango 的对照（圆角边框）
 

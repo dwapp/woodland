@@ -1,8 +1,8 @@
 # treeland-decoration-unstable-v1 支持设计规格
 
-> 日期：2026-11-05
-> 状态：已实现（协议语义完整；圆角真的画出来——scenefx 默认开启，能不能画由
-> `[effects] enabled` 决定，阴影仍只记录，见 §4）
+> 日期：2026-11-05（2026-12-12 更新至代码现状）
+> 状态：已实现（协议语义完整；圆角与阴影都真的画出来——scenefx 默认开启，
+> 能不能画由 `[effects] enabled` 决定，见 §4）
 > 参考实现：treeland `src/modules/decoration/decorationmanagerinterfacev1.cpp`
 > （Apache-2.0 OR LGPL-3.0-only OR GPL-2.0-only OR GPL-3.0-only）
 > 协议定义：`treeland-protocols/public/treeland-decoration-unstable-v1.xml`（MIT）
@@ -30,7 +30,7 @@ SSD（`src/ssd/`）正好覆盖了其中两项：边框（scene rect 宽度 + �
   不动，边距变了只是外框跟着变（下一次 `woodland_view_outer_box()` 自然读到）。
 - **不新增配置项**。四个属性只来自协议，配置里的 `[decorations]` 仍是无覆盖
   时的默认值。
-- **圆角与阴影不渲染**（见 §4）。
+- 圆角与阴影都渲染（见 §4），但只由 `src/effect/effect.c` 画，仍不改几何。
 - 不实现"每个窗口多套装饰"或动画过渡。
 
 ## 3. 数据模型
