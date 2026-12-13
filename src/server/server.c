@@ -47,6 +47,7 @@
 #include "server.h"
 #include "session_lock.h"
 #include "trace.h"
+#include "view_anim.h"
 #include "util/env.h"
 #include "view.h"
 #include "woodland.h"
@@ -130,6 +131,11 @@ static void handle_new_output_broadcast(struct wl_listener *listener, void *data
      */
     woodland_protocol_output_added(server, wlr_output);
 }
+
+static const struct woodland_animation_ops animation_ops = {
+    .tick = woodland_animation_tick,
+    .active = woodland_animation_active,
+};
 
 static const struct woodland_config_ops config_ops = {
     .appearance_save = woodland_server_appearance_save,
@@ -436,6 +442,7 @@ bool woodland_server_init(struct woodland_server *server)
     /* 协议层 set_* 后要落盘：config 的写入口经钩子暴露，避免 protocol_lib
      * 链接 config_lib 成环（见 woodland.h 的 woodland_config_ops 注释）。 */
     server->hooks.config = &config_ops;
+    server->hooks.animation = &animation_ops;
     return true;
 }
 

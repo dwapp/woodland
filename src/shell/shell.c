@@ -472,6 +472,8 @@ void woodland_view_map(struct woodland_view *view)
     }
     /* 将 map 前请求的全屏/最大化/最小化等呈现状态统一投影到各子系统 */
     woodland_view_sync_presentation(view);
+    /* 投影之后再起淡入:此时才知道窗口是否真的可见(最小化/后台工作区不淡入) */
+    woodland_view_anim_begin_open(view);
     woodland_selfcheck_schedule(server, "map");
     /* 协议层在这里拿"窗口出现了"的第一手通知（foreign-toplevel 类） */
     woodland_signal_emit(&server->view_mapped, view);
@@ -560,6 +562,7 @@ void woodland_view_unmap(struct woodland_view *view)
     woodland_trace_add("unmap", view->id, "mapped=%d", view->mapped ? 1 : 0);
     /* 先告诉协议层窗口要消失了：此时 view 还完整，属性都还读得到 */
     woodland_signal_emit(&server->view_unmapped, view);
+    woodland_view_anim_cancel(view);
     bool was_focused = view_detach_from_desktop(view);
     /* Xwayland 视图在 unmap 时销毁任务栏句柄，避免未映射时残留 */
     if (view->type == WOODLAND_VIEW_XWAYLAND) {
@@ -584,6 +587,7 @@ void woodland_view_destroy(struct woodland_view *view)
     struct woodland_server *server = view->server;
     /* 先标 destroying，阻止 view_unmapped 回调或焦点流转期间任意重入 */
     view->destroying = true;
+    woodland_view_anim_cancel(view);
     bool was_focused = false;
     if (server) {
         woodland_trace_add("destroy", view->id, "type=%s mapped=%d",

@@ -19,7 +19,10 @@ unset WAYLAND_DISPLAY
 export XDG_RUNTIME_DIR="$(mktemp -d)"
 export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
 export HOME="$XDG_RUNTIME_DIR"
-mkdir -p "$XDG_CONFIG_HOME"
+mkdir -p "$XDG_CONFIG_HOME/woodland"
+# 像素断言要读到稳定的客户端画面:关掉窗口动画,避免采样落在淡入过渡帧上。
+# 同时这也是 [animation] enabled=false 逐字节回退的回归锚点。
+printf '[animation]\nenabled = false\n' > "$XDG_CONFIG_HOME/woodland/config.toml"
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 
 SMOKE_LOG="$XDG_RUNTIME_DIR/woodland.log"

@@ -163,7 +163,16 @@ bool woodland_output_commit(struct woodland_output *output)
     if (zoomed) {
         wlr_output_state_set_scale(&state, zoom_scale);
     }
+    /* 动画期：锁 attach_render，避免淡入的窗口被 direct scanout 直接送上屏而看不到中间帧 */
+    const struct woodland_animation_ops *anim = output->server->hooks.animation;
+    bool anim_lock = anim && anim->active && anim->active(output->server);
+    if (anim_lock) {
+        wlr_output_lock_attach_render(output->wlr_output, true);
+    }
     bool built = wlr_scene_output_build_state(output->scene_output, &state, NULL);
+    if (anim_lock) {
+        wlr_output_lock_attach_render(output->wlr_output, false);
+    }
     if (zoomed) {
         state.committed &= ~WLR_OUTPUT_STATE_SCALE;
     }
@@ -217,6 +226,11 @@ static void handle_frame(struct wl_listener *listener, void *data)
         return;
     }
     woodland_magnifier_tick_output(output->server, output);
+    /* 与放大镜并列、必须在 commit 之前：塞进 commit 内部会被 needs_frame 早退拦掉 */
+    const struct woodland_animation_ops *anim = output->server->hooks.animation;
+    if (anim && anim->tick) {
+        anim->tick(output->server, output);
+    }
     if (!woodland_output_commit(output)) {
         return;
     }
