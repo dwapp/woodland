@@ -208,7 +208,11 @@ smoke_config_path() {
     [ -n "$_smoke_cfg_home" ] || _smoke_cfg_home="$SMOKE_HOME_DIR"
     _smoke_cfg="$_smoke_cfg_home/woodland/config.toml"
     mkdir -p "${_smoke_cfg%/*}" 2>/dev/null || :
-    [ -e "$_smoke_cfg" ] || : >"$_smoke_cfg" 2>/dev/null || :
+    # 配置不存在时给默认内容:关掉窗口动画。多数冒烟在窗口 map 后立刻采样像素
+    # (show-desktop、assert、multitask 等),淡入过渡帧会让它们读到中间色。
+    # 真正要测动画的脚本(run_animation_smoke.sh)自己写配置,不受此默认影响;
+    # 需要别的配置的脚本照旧写同一路径即可(文件已存在就不再写默认内容)。
+    [ -e "$_smoke_cfg" ] || printf '[animation]\nenabled = false\n' >"$_smoke_cfg" 2>/dev/null || :
     printf '%s\n' "$_smoke_cfg"
 }
 
