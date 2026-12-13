@@ -34,6 +34,7 @@
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
+#include "view_anim.h"
 #include "window_switcher.h"
 #include "woodland.h"
 #include "workspace.h"
@@ -525,7 +526,13 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
     if (is_outer_box) {
         woodland_view_apply_outer_geometry(view, &target_box);
     } else {
+        /* 还原到浮动几何：不经 apply_outer_geometry，在这里单独接补间。
+         * 不放进 shell_view_apply_geometry——拖动也走它，必须瞬时。 */
+        struct wlr_box from_outer, to_outer;
+        woodland_view_outer_box(view, &from_outer);
         shell_view_apply_geometry(view, &target_box);
+        woodland_view_outer_box(view, &to_outer);
+        woodland_view_anim_begin_geometry(view, &from_outer, &to_outer);
     }
 
     const struct view_projection_opts opts = {

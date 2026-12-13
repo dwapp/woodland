@@ -94,6 +94,7 @@ static const struct ipc_field_doc magnifier_fields[] = {
 };
 
 static const struct ipc_field_doc get_tree_fields[] = {
+    {"views[].anim_offset", "[int,int]", "geometry tween render offset, [0,0] at rest"},
     {"pid", "int", "compositor process id"},
     {"ipc", "str", "debug socket path"},
     {"placement_policy", "str", "cascade | center | cursor | autoplace"},
@@ -754,6 +755,13 @@ static void append_view_details(struct woodland_server *server, struct woodland_
         content.y += view->scene_tree->node.y;
     }
     obj_box(&obj, "content", &content);
+    /* 几何动画的渲染偏移（root_tree 位置），静止时 [0,0]；逻辑几何见 outer/content */
+    {
+        int anim_off[2] = {view->root_tree ? view->root_tree->node.x : 0,
+                           view->root_tree ? view->root_tree->node.y : 0};
+        woodland_json_obj_key(&obj, "anim_offset");
+        woodland_json_int_array(out, anim_off, 2);
+    }
 
     woodland_json_obj_key(&obj, "ssd");
     struct woodland_json_obj ssd;

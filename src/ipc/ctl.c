@@ -38,6 +38,7 @@
 #include "trace.h"
 #include "util/json.h"
 #include "view.h"
+#include "view_anim.h"
 #include "woodland.h"
 #include "workspace.h"
 
@@ -243,6 +244,7 @@ static bool ctl_view_cmd(struct woodland_server *server, const char *cmd, const 
         if (strcmp(cmd, "move") == 0) {
             struct woodland_ssd_margins m = {0};
             woodland_ssd_get_margins(view, &m);
+            woodland_view_anim_settle_geometry(view);
             wlr_scene_node_set_position(&view->scene_tree->node, (int)v[1] + m.left,
                                         (int)v[2] + m.top);
             woodland_view_update_outputs(view);

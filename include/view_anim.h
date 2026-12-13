@@ -45,6 +45,12 @@ struct wlr_box;
 void woodland_view_anim_begin_geometry(struct woodland_view *view, const struct wlr_box *from,
                                        const struct wlr_box *to);
 
+/*
+ * 直接写逻辑位置的路径（IPC move、交互拖动）调用：几何补间立即落到终点（偏移清零）。
+ * 否则残留的渲染偏移会让命中测试与逻辑位置错开。
+ */
+void woodland_view_anim_settle_geometry(struct woodland_view *view);
+
 /* 视图销毁/卸载时清状态（driver 置 NULL，tween 停止）。 */
 void woodland_view_anim_cancel(struct woodland_view *view);
 

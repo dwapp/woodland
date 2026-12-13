@@ -100,7 +100,38 @@ while :; do
     sleep 0.05
 done
 
-echo "== 5. invariants =="
+# 像素到位不代表 tween 结束：先等最大化的偏移归零，否则残留偏移会让还原断言假通过
+_i=0
+while :; do
+    OFF="$("$WCTL" -s "$SOCK" get_tree | jq -c '.views[0].anim_offset')"
+    [ "$OFF" = "[0,0]" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "maximize tween never settled: $OFF"
+    sleep 0.05
+done
+
+echo "== 5. unmaximize: restore also slides =="
+"$WCTL" -s "$SOCK" maximize "$ID" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "unmaximize failed"
+TREE3="$("$WCTL" -s "$SOCK" get_tree)" || smoke_fail "get_tree after restore failed"
+echo "$TREE3" | jq -e '.views[0].maximized == false' >/dev/null || smoke_fail "not restored"
+"$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "self_check failed during restore animation"
+rx="$(echo "$TREE3" | jq -r '.views[0].content[0]')"
+ry="$(echo "$TREE3" | jq -r '.views[0].content[1]')"
+PX_R="$("$WCTL" -s "$SOCK" pixel "$((rx + 125))" "$((ry + 125))")" || smoke_fail "pixel failed: ${PX_R:-}"
+# 还原后目标点被最大化窗口盖着，像素不能区分；直接断言渲染偏移非零后收敛到 0
+echo "$TREE3" | jq -e '.views[0].anim_offset != [0,0]' >/dev/null \
+    || smoke_fail "restore tween not running: $(echo "$TREE3" | jq -c '.views[0].anim_offset')"
+_i=0
+while :; do
+    OFF="$("$WCTL" -s "$SOCK" get_tree | jq -c '.views[0].anim_offset')"
+    [ "$OFF" = "[0,0]" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "restore tween never settled: $OFF"
+    sleep 0.05
+done
+
+echo "== 6. invariants =="
 "$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
     || smoke_fail "self_check failed after fade-in"
 "$WCTL" -s "$SOCK" ping | jq -e '.ok == true' >/dev/null \
