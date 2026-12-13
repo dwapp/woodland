@@ -72,6 +72,12 @@
   避免"全屏画面被逐帧拉伸"这种最刺眼的观感，也避开全屏自己那套 layer/top-layer
   可见性联动。
 
+**修正（P1 实现时）**：一期只补间**位置**，尺寸在第一帧直接到目标值。原因：wlroots
+`types/scene/surface.c` 在每次客户端提交时都会 `wlr_scene_buffer_set_dest_size()`，
+客户端收到 configure 后立即提交新 buffer，合成器设的拉伸值第一帧就被覆盖；且 `dest_size`
+只作用于 surface buffer，SSD 边框/标题栏、阴影、圆角描边不会跟着缩放，中途会错位。
+尺寸拉伸移到二期，与关窗快照共用快照能力（动画期显示旧画面快照并拉伸，结束换回真实内容）。
+
 ### P2：最小化/还原的消失与出现
 
 - 与 P0 同一条路径（`view_sync_scene_visibility` 控制 `set_enabled`），只是在
@@ -448,12 +454,12 @@ render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主�
 3. **开窗淡入**（P0 的一半）：map 后 0→1，叠乘 `[appearance] window_opacity`；
    `woodland_animation_tick()` 经 `server->hooks.animation` 挂到 `handle_frame()`
    （位于 `woodland_output_commit()` 之前），动画期加 `lock_attach_render` 抑制 scanout。
-4. `tests/unit/test_animation.c` + `tests/smoke/run_animation_smoke.sh`（淡入端点断言）。
+4. **P1 位置补间**：`root_tree` 承载渲染偏移，逻辑几何（`scene_tree`）立即到位；尺寸不拉伸（见 §3 P1 修正）。
+5. `tests/unit/test_animation.c` + `tests/smoke/run_animation_smoke.sh`（淡入端点断言）。
 
 **未做**（原计划在一期，已推迟）：
 
 - **关闭淡出**：见 §4.4 实测结论，需要快照，移到二期。
-- **P1 几何补间**：`apply_outer_geometry` 分叉、X11 configure 用逻辑目标值。
 - **P2 最小化/还原**的消失与出现。
 - `[animation.geometry]` / `[animation.workspace]` 配置项已能解析，但目前没有消费方。
 
@@ -462,6 +468,7 @@ render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主�
 
 ### 9.2 二期
 
+- P1 尺寸拉伸：基于快照，与关窗快照一起做（见 §3 P1 修正）。
 - damage 局部化（按窗口外框 + 模糊影响域）。
 - 关闭快照（自研 `wlr_scene_tree_snapshot` 等价物）：按 §4.4 的 mango 做法共享 buffer、
   不克隆 shadow/blur；先验证 unmap 回调内 `surface->buffer` 可读，再实现；
