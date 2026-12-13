@@ -402,11 +402,19 @@ static bool parse_output_object(struct json_cursor *cur, struct woodland_saved_o
 
         bool ok = true;
         if (strcmp(key, "name") == 0) {
-            free(item->name);
-            ok = json_parse_string(cur, &item->name);
+            char *value = NULL;
+            ok = json_parse_string(cur, &value);
+            if (ok) {
+                free(item->name);
+                item->name = value;
+            }
         } else if (strcmp(key, "id") == 0) {
-            free(item->output_id);
-            ok = json_parse_string(cur, &item->output_id);
+            char *value = NULL;
+            ok = json_parse_string(cur, &value);
+            if (ok) {
+                free(item->output_id);
+                item->output_id = value;
+            }
         } else if (strcmp(key, "enabled") == 0) {
             ok = json_parse_bool(cur, &item->enabled);
         } else if (strcmp(key, "x") == 0) {
@@ -503,9 +511,21 @@ bool woodland_saved_outputs_load(struct woodland_saved_outputs *list)
     if (*cur.p != ']') {
         for (;;) {
             struct woodland_saved_output item = {0};
+            struct json_cursor entry_start = cur;
             if (!parse_output_object(&cur, &item)) {
                 free(item.name);
                 free(item.output_id);
+                /* 与 uuid 注册表同理：坏条目只跳过它自己，
+                 * 后面的合法配置不能陪葬 */
+                cur = entry_start;
+                if (!json_skip_value(&cur)) {
+                    break;
+                }
+                json_ws(&cur);
+                if (*cur.p == ',') {
+                    cur.p++;
+                    continue;
+                }
                 break;
             }
 
@@ -545,8 +565,31 @@ bool woodland_saved_outputs_load(struct woodland_saved_outputs *list)
  * 会在接入时被 restore 当作显示配置应用（mode/位置/缩放），身份标识
  * 不该借道配置恢复。uuid 文件只做 id -> uuid 映射，接入时查不到就
  * 生成并立即落盘（合并写，保留离线设备的条目）。
- * 键与 outputs.json 同一套设备标识：model:serial，取不到时退回输出名。
+ *
+ * 键的退回语义（物理身份的下限，写明不含糊）：
+ *   - 有 model+serial：键 = "model:serial"，跨接口不变；
+ *   - 无 serial 但有 make/model：键 = "make:model@输出名"，同接口换
+ *     不同型号不串号，但换接口会变；
+ *   - 什么都没有：键 = 输出名，纯接口身份。
+ * 没有 EDID 指纹可用时，无序列号设备做不到跨接口的物理身份；
+ * 退回键保证的是"不把别人的 uuid 发给这台设备"。
  */
+
+static void uuid_key_for_output(const struct wlr_output *wlr, char *buf, size_t size)
+{
+    if (get_output_identifier(wlr, buf, size)) {
+        return;
+    }
+    const char *make = wlr->make && wlr->make[0] ? wlr->make : NULL;
+    const char *model = wlr->model && wlr->model[0] ? wlr->model : NULL;
+    if (make && model) {
+        snprintf(buf, size, "%s:%s@%s", make, model, wlr->name);
+    } else if (model) {
+        snprintf(buf, size, "%s@%s", model, wlr->name);
+    } else {
+        snprintf(buf, size, "%s", wlr->name);
+    }
+}
 
 struct uuid_entry {
     char *id;
@@ -584,12 +627,16 @@ static bool parse_uuid_object(struct json_cursor *cur, struct uuid_entry *item)
             return false;
         }
         bool ok = json_eat(cur, ':');
-        if (ok && strcmp(key, "id") == 0) {
-            free(item->id);
-            ok = json_parse_string(cur, &item->id);
-        } else if (ok && strcmp(key, "uuid") == 0) {
-            free(item->uuid);
-            ok = json_parse_string(cur, &item->uuid);
+        if (ok && (strcmp(key, "id") == 0 || strcmp(key, "uuid") == 0)) {
+            /* 先解析到临时指针，成功才替换：重复字段的坏值不能让
+             * 已释放的旧字符串留在条目里被二次 free */
+            char **field = strcmp(key, "id") == 0 ? &item->id : &item->uuid;
+            char *value = NULL;
+            ok = json_parse_string(cur, &value);
+            if (ok) {
+                free(*field);
+                *field = value;
+            }
         } else if (ok) {
             ok = json_skip_value(cur);
         }
@@ -660,9 +707,22 @@ static bool uuid_list_load(struct uuid_list *list)
     if (*cur.p != ']') {
         for (;;) {
             struct uuid_entry item = {0};
+            struct json_cursor entry_start = cur;
             if (!parse_uuid_object(&cur, &item)) {
                 free(item.id);
                 free(item.uuid);
+                /* 坏条目只跳过它自己：游标回退后整体 skip，
+                 * 后面的合法条目不能陪葬（否则下一次合并保存
+                 * 会把它们从注册表里抹掉） */
+                cur = entry_start;
+                if (!json_skip_value(&cur)) {
+                    break;
+                }
+                json_ws(&cur);
+                if (*cur.p == ',') {
+                    cur.p++;
+                    continue;
+                }
                 break;
             }
 
@@ -718,18 +778,18 @@ static void uuid_list_save(const struct uuid_list *list)
         snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
         FILE *tf = fopen(tmp_path, "wb");
         if (tf) {
+            /* uuid 是特权面标识，落盘文件只许属主读写 */
+            bool written = fchmod(fileno(tf), 0600) == 0;
             const char *data = woodland_json_data(&json);
             size_t len = woodland_json_len(&json);
-            if (fwrite(data, 1, len, tf) == len) {
-                fflush(tf);
-                fclose(tf);
-                if (rename(tmp_path, path) != 0) {
-                    wlr_log(WLR_ERROR, "failed to rename %s to %s: %s", tmp_path, path,
-                            strerror(errno));
-                    unlink(tmp_path);
-                }
-            } else {
-                fclose(tf);
+            written = written && fwrite(data, 1, len, tf) == len && fflush(tf) == 0;
+            if (fclose(tf) != 0) {
+                written = false;
+            }
+            /* 写完整才 rename：缓冲写失败（磁盘满）时不能拿截断
+             * 文件覆盖有效的 uuid 注册表 */
+            if (!written || rename(tmp_path, path) != 0) {
+                wlr_log(WLR_ERROR, "failed to persist %s: %s", path, strerror(errno));
                 unlink(tmp_path);
             }
         }
@@ -743,10 +803,9 @@ bool woodland_output_uuid_assign(struct woodland_output *output)
         return false;
     }
 
-    char id_buf[128];
-    const char *key = get_output_identifier(output->wlr_output, id_buf, sizeof(id_buf))
-                          ? id_buf
-                          : output->wlr_output->name;
+    char id_buf[256];
+    uuid_key_for_output(output->wlr_output, id_buf, sizeof(id_buf));
+    const char *key = id_buf;
 
     struct uuid_list list = {0};
     uuid_list_load(&list);
@@ -934,19 +993,15 @@ void woodland_output_config_save(struct woodland_server *server)
         if (tf) {
             const char *data = woodland_json_data(&json);
             size_t len = woodland_json_len(&json);
-            if (fwrite(data, 1, len, tf) == len) {
-                fflush(tf);
-                fclose(tf);
-                if (rename(tmp_path, path) == 0) {
-                    wlr_log(WLR_INFO, "output configuration persisted to %s (%zu outputs)",
-                            path, list.count);
-                } else {
-                    wlr_log(WLR_ERROR, "failed to rename %s to %s: %s", tmp_path, path,
-                            strerror(errno));
-                    unlink(tmp_path);
-                }
+            bool written = fwrite(data, 1, len, tf) == len && fflush(tf) == 0;
+            if (fclose(tf) != 0) {
+                written = false;
+            }
+            if (written && rename(tmp_path, path) == 0) {
+                wlr_log(WLR_INFO, "output configuration persisted to %s (%zu outputs)",
+                        path, list.count);
             } else {
-                fclose(tf);
+                wlr_log(WLR_ERROR, "failed to persist %s: %s", path, strerror(errno));
                 unlink(tmp_path);
             }
         }

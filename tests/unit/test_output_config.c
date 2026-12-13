@@ -129,6 +129,49 @@ int main(void)
     assert(rx == 100 && ry == 200);
     wlr_output_state_finish(&restore_state);
 
+    /* 9. uuid 持久化：畸形条目不崩溃、不陪葬；无序列号退回键带 model */
+    assert(strlen(w_out->uuid) == 36);
+
+    char uuids_path[512];
+    snprintf(uuids_path, sizeof(uuids_path), "%s/woodland/output-uuids.json", tmp_dir);
+    FILE *uf = fopen(uuids_path, "w");
+    assert(uf != NULL);
+    /* 第一条：重复 id 且第二个值非法（旧解析会 double-free）；
+     * 第二条：本输出的合法条目，必须在坏条目之后仍被读到 */
+    fprintf(uf, "[{\"id\":\"BAD\",\"id\":null,\"uuid\":\"junk\"},"
+                "{\"id\":\"WOODLAND-PANEL:SN123456\","
+                "\"uuid\":\"11111111-2222-4333-8444-555555555555\"}]\n");
+    fclose(uf);
+
+    assert(!woodland_output_uuid_assign(w_out)); /* 恢复已存值，不新生成 */
+    assert(strcmp(w_out->uuid, "11111111-2222-4333-8444-555555555555") == 0);
+
+    /* 无序列号输出：键带 model，同接口换型号不串号 */
+    struct wlr_output *out2 = wlr_headless_add_output(server.backend, 1024, 768);
+    assert(out2 != NULL);
+    out2->model = strdup("OTHER-PANEL");
+    wl_signal_emit_mutable(&server.backend->events.new_output, out2);
+    struct woodland_output *w_out2 = out2->data;
+    assert(w_out2 != NULL);
+    assert(strlen(w_out2->uuid) == 36);
+    assert(strcmp(w_out2->uuid, w_out->uuid) != 0);
+
+    /* 合并落盘后：两条分配都在，退回键含 model */
+    uf = fopen(uuids_path, "r");
+    assert(uf != NULL);
+    char uuids_text[4096] = {0};
+    size_t uuids_len = fread(uuids_text, 1, sizeof(uuids_text) - 1, uf);
+    fclose(uf);
+    assert(uuids_len > 0);
+    assert(strstr(uuids_text, "11111111-2222-4333-8444-555555555555") != NULL);
+    assert(strstr(uuids_text, "OTHER-PANEL@") != NULL);
+    assert(strstr(uuids_text, w_out2->uuid) != NULL);
+
+    free(out2->model);
+    out2->model = NULL;
+    wlr_output_destroy(out2);
+    unlink(uuids_path);
+
     /* 销毁测试资源 */
     free(out->model);
     free(out->serial);
