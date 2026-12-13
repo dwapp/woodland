@@ -567,15 +567,57 @@ bool woodland_saved_outputs_load(struct woodland_saved_outputs *list)
  * 生成并立即落盘（合并写，保留离线设备的条目）。
  *
  * 键的退回语义（物理身份的下限，写明不含糊）：
- *   - 有 model+serial：键 = "model:serial"，跨接口不变；
- *   - 无 serial 但有 make/model：键 = "make:model@输出名"，同接口换
- *     不同型号不串号，但换接口会变；
- *   - 什么都没有：键 = 输出名，纯接口身份。
+ *   - 有 model+serial：键 = "s:<model>:<serial>"，跨接口不变；
+ *   - 无 serial 但有 make/model：键 = "f:<make>:<model>@<输出名>"，
+ *     同接口换不同型号不串号，但换接口会变；
+ *   - 什么都没有：键 = "n:<输出名>"，纯接口身份。
  * 没有 EDID 指纹可用时，无序列号设备做不到跨接口的物理身份；
  * 退回键保证的是"不把别人的 uuid 发给这台设备"。
+ *
+ * 键编码带种类标签（s/f/n）且分量做百分号转义（% : @）：不带标签的
+ * 拼接会让 serial 里带 "@<接口名>" 文本的设备与无序列号退回键撞车，
+ * 两台同时在线的显示器拿到同一个 uuid，违反协议的唯一性。
+ * 旧编码（无标签）的已存条目在查找时做一次迁移：命中旧键就沿用
+ * uuid 并以新键回写。
  */
 
+static void uuid_key_escape(const char *in, char *out, size_t size)
+{
+    size_t pos = 0;
+    for (const char *p = in; *p && pos + 4 < size; p++) {
+        if (*p == '%' || *p == ':' || *p == '@') {
+            pos += (size_t)snprintf(out + pos, size - pos, "%%%02X", (unsigned char)*p);
+        } else {
+            out[pos++] = *p;
+        }
+    }
+    out[pos] = '\0';
+}
+
 static void uuid_key_for_output(const struct wlr_output *wlr, char *buf, size_t size)
+{
+    char a[160], b[160], c[160];
+    if (wlr->model && wlr->model[0] && wlr->serial && wlr->serial[0]) {
+        uuid_key_escape(wlr->model, a, sizeof(a));
+        uuid_key_escape(wlr->serial, b, sizeof(b));
+        snprintf(buf, size, "s:%s:%s", a, b);
+        return;
+    }
+    const char *make = wlr->make && wlr->make[0] ? wlr->make : NULL;
+    const char *model = wlr->model && wlr->model[0] ? wlr->model : NULL;
+    if (make || model) {
+        uuid_key_escape(make ? make : "", a, sizeof(a));
+        uuid_key_escape(model ? model : "", b, sizeof(b));
+        uuid_key_escape(wlr->name, c, sizeof(c));
+        snprintf(buf, size, "f:%s:%s@%s", a, b, c);
+    } else {
+        uuid_key_escape(wlr->name, a, sizeof(a));
+        snprintf(buf, size, "n:%s", a);
+    }
+}
+
+/* 旧编码（种类标签引入前），仅用于已存条目的一次性迁移查找 */
+static void uuid_key_legacy(const struct wlr_output *wlr, char *buf, size_t size)
 {
     if (get_output_identifier(wlr, buf, size)) {
         return;
@@ -797,39 +839,96 @@ static void uuid_list_save(const struct uuid_list *list)
     woodland_json_finish(&json);
 }
 
+static bool uuid_taken_by_other(struct woodland_output *output)
+{
+    if (!output->server || !output->server->outputs.next) {
+        return false;
+    }
+    struct woodland_output *other;
+    wl_list_for_each(other, &output->server->outputs, link)
+    {
+        if (other != output && other->uuid[0] && strcmp(other->uuid, output->uuid) == 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
 bool woodland_output_uuid_assign(struct woodland_output *output)
 {
     if (!output || !output->wlr_output) {
         return false;
     }
 
-    char id_buf[256];
-    uuid_key_for_output(output->wlr_output, id_buf, sizeof(id_buf));
-    const char *key = id_buf;
+    char key[512];
+    uuid_key_for_output(output->wlr_output, key, sizeof(key));
+    char legacy_key[512];
+    uuid_key_legacy(output->wlr_output, legacy_key, sizeof(legacy_key));
 
     struct uuid_list list = {0};
     uuid_list_load(&list);
 
+    bool found = false;
+    bool migrate = false;
     for (size_t i = 0; i < list.count; i++) {
         if (list.items[i].id && strcmp(list.items[i].id, key) == 0 &&
             uuid_format_valid(list.items[i].uuid)) {
             memcpy(output->uuid, list.items[i].uuid, sizeof(output->uuid));
-            uuid_list_finish(&list);
-            return false;
+            found = true;
+            break;
+        }
+    }
+    if (!found && strcmp(legacy_key, key) != 0) {
+        for (size_t i = 0; i < list.count; i++) {
+            if (list.items[i].id && strcmp(list.items[i].id, legacy_key) == 0 &&
+                uuid_format_valid(list.items[i].uuid)) {
+                memcpy(output->uuid, list.items[i].uuid, sizeof(output->uuid));
+                found = true;
+                migrate = true;
+                break;
+            }
         }
     }
 
-    if (!uuid_generate(output->uuid)) {
-        wlr_log(WLR_ERROR, "output %s: failed to generate uuid", output->wlr_output->name);
-        output->uuid[0] = '\0';
+    bool generated = false;
+    if (!found) {
+        if (!uuid_generate(output->uuid)) {
+            wlr_log(WLR_ERROR, "output %s: failed to generate uuid", output->wlr_output->name);
+            output->uuid[0] = '\0';
+            uuid_list_finish(&list);
+            return false;
+        }
+        generated = true;
+    }
+
+    /*
+     * 唯一性闸门：协议要求 uuid 在已连接输出间唯一。注册表被手改出
+     * 重复值、或旧编码碰撞残留时，后接入者重新生成，不与在线输出重号。
+     */
+    if (uuid_taken_by_other(output)) {
+        if (!uuid_generate(output->uuid)) {
+            wlr_log(WLR_ERROR, "output %s: failed to regenerate colliding uuid",
+                    output->wlr_output->name);
+            output->uuid[0] = '\0';
+            uuid_list_finish(&list);
+            return false;
+        }
+        generated = true;
+    }
+
+    if (!generated && !migrate) {
         uuid_list_finish(&list);
         return false;
     }
 
-    /* 合并落盘：同键旧条目（格式已坏）替换，其余设备条目保留 */
+    /* 合并落盘：同键（及迁移来源的旧键）条目替换，其余设备条目保留 */
     bool replaced = false;
     for (size_t i = 0; i < list.count; i++) {
-        if (list.items[i].id && strcmp(list.items[i].id, key) == 0) {
+        if (list.items[i].id &&
+            (strcmp(list.items[i].id, key) == 0 ||
+             (migrate && strcmp(list.items[i].id, legacy_key) == 0))) {
+            free(list.items[i].id);
+            list.items[i].id = strdup(key);
             free(list.items[i].uuid);
             list.items[i].uuid = strdup(output->uuid);
             replaced = true;
@@ -848,7 +947,7 @@ bool woodland_output_uuid_assign(struct woodland_output *output)
     }
     uuid_list_save(&list);
     uuid_list_finish(&list);
-    return true;
+    return generated;
 }
 
 /* ==================== 持久化写出与合并 ==================== */

@@ -164,12 +164,61 @@ int main(void)
     fclose(uf);
     assert(uuids_len > 0);
     assert(strstr(uuids_text, "11111111-2222-4333-8444-555555555555") != NULL);
+    /* 旧编码条目已被迁移到带种类标签的新键 */
+    assert(strstr(uuids_text, "s:WOODLAND-PANEL:SN123456") != NULL);
     assert(strstr(uuids_text, "OTHER-PANEL@") != NULL);
     assert(strstr(uuids_text, w_out2->uuid) != NULL);
 
     free(out2->model);
     out2->model = NULL;
     wlr_output_destroy(out2);
+    unlink(uuids_path);
+
+    /* 10. 键空间碰撞：serial 带 "@<接口名>" 的设备与无序列号退回键
+     * 不得撞车；注册表被写成同 uuid 时唯一性闸门必须让后接入者重号 */
+    struct woodland_server fake_server = {0};
+    wl_list_init(&fake_server.outputs);
+    struct wlr_output fake_a = {.name = "DP-2", .model = "ABC", .serial = "Panel@DP-1"};
+    struct wlr_output fake_b = {.name = "DP-1", .make = "ABC", .model = "Panel"};
+    struct woodland_output fake_oa = {.server = &fake_server, .wlr_output = &fake_a};
+    struct woodland_output fake_ob = {.server = &fake_server, .wlr_output = &fake_b};
+    wl_list_insert(&fake_server.outputs, &fake_oa.link);
+    wl_list_insert(&fake_server.outputs, &fake_ob.link);
+
+    woodland_output_uuid_assign(&fake_oa);
+    woodland_output_uuid_assign(&fake_ob);
+    assert(strlen(fake_oa.uuid) == 36 && strlen(fake_ob.uuid) == 36);
+    assert(strcmp(fake_oa.uuid, fake_ob.uuid) != 0);
+
+    /* 重载后各自稳定、仍互异 */
+    char uuid_a[37], uuid_b[37];
+    memcpy(uuid_a, fake_oa.uuid, sizeof(uuid_a));
+    memcpy(uuid_b, fake_ob.uuid, sizeof(uuid_b));
+    fake_oa.uuid[0] = '\0';
+    fake_ob.uuid[0] = '\0';
+    woodland_output_uuid_assign(&fake_oa);
+    woodland_output_uuid_assign(&fake_ob);
+    assert(strcmp(fake_oa.uuid, uuid_a) == 0);
+    assert(strcmp(fake_ob.uuid, uuid_b) == 0);
+
+    /* 注册表手改成同 uuid：后接入者必须重新生成 */
+    uf = fopen(uuids_path, "w");
+    assert(uf != NULL);
+    fprintf(uf, "[{\"id\":\"s:ABC:Panel%%40DP-1\","
+                "\"uuid\":\"22222222-3333-4444-8555-666666666666\"},"
+                "{\"id\":\"f:ABC:Panel@DP-1\","
+                "\"uuid\":\"22222222-3333-4444-8555-666666666666\"}]\n");
+    fclose(uf);
+    fake_oa.uuid[0] = '\0';
+    fake_ob.uuid[0] = '\0';
+    woodland_output_uuid_assign(&fake_oa);
+    woodland_output_uuid_assign(&fake_ob);
+    assert(strcmp(fake_oa.uuid, "22222222-3333-4444-8555-666666666666") == 0);
+    assert(strcmp(fake_ob.uuid, fake_oa.uuid) != 0);
+    assert(strlen(fake_ob.uuid) == 36);
+
+    wl_list_remove(&fake_oa.link);
+    wl_list_remove(&fake_ob.link);
     unlink(uuids_path);
 
     /* 销毁测试资源 */
