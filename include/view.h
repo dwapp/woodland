@@ -11,6 +11,7 @@
 
 /* 位置管理与焦点管理的接口都按 struct woodland_view 定义，
  * 统一从这里带出去，调用方只需要 include "view.h"。 */
+#include "view_anim.h" /* struct woodland_view_anim（按值内嵌） */
 #include "effect.h" /* struct woodland_effect_state（按值内嵌） */
 #include "focus.h"
 #include "placement.h"
@@ -186,6 +187,8 @@ struct woodland_view {
      * 之前就会设区域，而 scenefx 节点到 map 之后才有。
      */
     struct woodland_effect_state effect;
+    /* 窗口动画状态（opacity tween）；静止时 running=false，零成本 */
+    struct woodland_view_anim anim;
     struct woodland_dde_shell_state dde_shell;
     bool deco_csd;                               // 客户端请求 CSD（map 后不建 SSD）
     bool deco_registered;                        // 是否已注册 zxdg_decoration listener

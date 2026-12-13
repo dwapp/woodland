@@ -1,0 +1,86 @@
+#!/usr/bin/env sh
+# SPDX-License-Identifier: GPL-2.0-only
+# 窗口动画冒烟：开窗淡入。
+#   1. [animation] 开启、淡入拉长到 600ms：map 之后立刻采样，客户端画面还没出现
+#      （alpha≈0，读到的是背景色）
+#   2. 轮询等待：像素最终收敛为客户端颜色（淡入结束，alpha 回到 1）
+#   3. self_check 通过、合成器仍在应答
+#
+# 不去抓"中途半透明帧"：headless 下 frame 调度时序不稳，会引入偶发失败；
+# 两端确定的端点 + 单元测试里的补间曲线断言已足够锚定行为。
+#
+# 用法: sh run_animation_smoke.sh <woodland> <wctl> <simple_ssd>
+set -eu
+
+. "$(dirname "$0")/lib.sh"
+smoke_init animation
+
+BIN="${1:-./build/src/woodland}"
+WCTL="${2:-./build/src/wctl/wctl}"
+CLIENT="${3:-./build/tests/simple_ssd}"
+[ -x "$BIN" ] || { echo "binary not found: $BIN" >&2; exit 125; }
+[ -x "$WCTL" ] || { echo "wctl not found: $WCTL" >&2; exit 125; }
+[ -x "$CLIENT" ] || { echo "client not found: $CLIENT" >&2; exit 125; }
+command -v jq >/dev/null 2>&1 || { echo "jq not found, skip animation smoke" >&2; exit 77; }
+
+unset WAYLAND_DISPLAY
+export XDG_RUNTIME_DIR="$(mktemp -d)"
+export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
+export HOME="$XDG_RUNTIME_DIR"
+mkdir -p "$XDG_CONFIG_HOME/woodland"
+# 淡入拉到 600ms，给采样留出足够宽的窗口
+printf '[animation]\nenabled = true\n[animation.open]\nenabled = true\nduration_ms = 600\n' \
+    > "$XDG_CONFIG_HOME/woodland/config.toml"
+export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
+
+SMOKE_LOG="$XDG_RUNTIME_DIR/woodland.log"
+client_pid=""
+
+smoke_cleanup() {
+    smoke_stop_pid "$client_pid" 10
+    client_pid=""
+    smoke_stop_compositor
+    rm -rf "$XDG_RUNTIME_DIR"
+}
+
+smoke_start_compositor --debug-ctl --self-check --trace
+
+"$CLIENT" >"$XDG_RUNTIME_DIR/client.log" 2>&1 &
+client_pid=$!
+
+echo "== 1. wait view_mapped =="
+MAP_RES="$("$WCTL" -s "$SOCK" -t 5000 wait view_mapped app_id=org.woodland.simple-ssd)" \
+    || smoke_fail "wait view_mapped failed: ${MAP_RES:-}"
+echo "$MAP_RES" | jq -e '.ok == true and .matched == true' >/dev/null \
+    || smoke_fail "unexpected wait view_mapped result: $MAP_RES"
+
+TREE="$("$WCTL" -s "$SOCK" get_tree)" || smoke_fail "get_tree failed"
+content_x="$(echo "$TREE" | jq -r '.views[0].content[0]')"
+content_y="$(echo "$TREE" | jq -r '.views[0].content[1]')"
+
+echo "== 2. right after map: client content not yet visible (fading in) =="
+PX_EARLY="$("$WCTL" -s "$SOCK" pixel "$((content_x + 125))" "$((content_y + 125))")" \
+    || smoke_fail "early pixel failed: ${PX_EARLY:-}"
+if [ "$(echo "$PX_EARLY" | jq -r '.hex')" = "#333333" ]; then
+    smoke_fail "client already fully opaque right after map; fade-in not running: $PX_EARLY"
+fi
+
+echo "== 3. fade-in converges to the client colour =="
+_i=0
+while :; do
+    PX_LATE="$("$WCTL" -s "$SOCK" pixel "$((content_x + 125))" "$((content_y + 125))" 2>&1 || true)"
+    if [ "$(echo "$PX_LATE" | jq -r '.hex // empty' 2>/dev/null)" = "#333333" ]; then
+        break
+    fi
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "fade-in never converged to #333333: $PX_LATE"
+    sleep 0.05
+done
+
+echo "== 4. invariants =="
+"$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "self_check failed after fade-in"
+"$WCTL" -s "$SOCK" ping | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "compositor stopped answering"
+
+echo "OK"

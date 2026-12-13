@@ -196,25 +196,37 @@ void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct
 - `woodland_view_destroy()`（`shell.c:549`）：`destroying=true` → detach → handles →
   capture → ssd → **X11 才 `wlr_scene_node_destroy()`** → `free(view)`。
 
-一期做法（**不持有 view**）：关闭动画不挂 view，而是一次性把节点从场景里"摘出来"
-交给动画模块托管：
+> **实测结论（2026-12，推翻本节最初设计）**：最初设想"unmap 时把 xdg 的 `scene_tree`
+> 摘给 `anim_layer` 继续淡出"**对 xdg 窗口行不通**，已从一期移除。
+>
+> 原因：`wlr_scene_xdg_surface_create()` 建的树里有一棵 `subsurface_tree`，它在
+> `surface->events.unmap` 上执行 `wlr_scene_node_set_enabled(tree, false)`
+> （`subprojects/wlroots/types/scene/subsurface_tree.c`，`subsurface_tree_handle_surface_unmap`）。
+> Woodland 的 `woodland_view_unmap()` 是在这之后才被调用的，所以此时树"活着"，
+> 但**客户端内容已经不渲染**；托管下来的只是一个空壳（加上马上被销毁的 SSD）。
+> 冒烟实验里 unmap 到 destroy 只隔 1ms，内容读到的是纯背景。
 
-1. `unmap`/`destroy` 时若该 view 可动画，调 `woodland_animation_capture_fade(view)`：
-   记录树指针、当前 opacity 与**它的父树**，然后 `wlr_scene_node_reparent` 到一个
-   挂在 `scene->tree` 下的专用 `anim_layer`。父树要记下来，淡出结束后按原父树还原
-   或直接销毁（X11 路径下 `woodland_view_destroy()` 自己会 destroy 那棵树，动画必须
-   提前把监听摘掉，见下方第 3 条）。
-2. 动画模块只持有 `struct wlr_scene_tree *`，**绝不反查 view**——view 后续照样
-   `free()`，`view_unmapped` 的协议语义（foreign-toplevel closed）也不推迟。
-3. xdg 树的释放由 surface 决定，客户端 destroy surface 会连树一起收走；因此
-   `capture_fade` 要监听树的 `node.events.destroy`，一旦销毁就从动画表里摘除
-   （**这里只持树指针、不碰 view**，所以回调里也不得反查 view）。
-4. `anim_layer` 的位置定在 `scene->tree` 内、工作区树之上、`server->dnd.icons` 之下，
-   用一个固定 index 插入，避免用 `raise_to_top` 抢占顶层。
+要让关闭淡出可见，必须在内容被关掉**之前**或**同时**留一份画面，即快照。参考实现：
 
-这条路径同时回答了"能不能做快照"：一期不做，因为不持有节点内容就能淡出；二期若要
-快照，需要在客户端 surface 消失前把 buffer 指针转存（mango 的做法，共享 buffer
-不拷像素），届时再引入。
+- **mango**（`reference/mango/src/animation/client.c:init_fadeout_client`、
+  `animation/common.c:wlr_scene_tree_snapshot`）：unmap 时先把窗口临时设为可见
+  （`snapshot_temp_visible`），再遍历源树，为每个 buffer 节点新建一个 `wlr_scene_buffer`，
+  **共享同一个 `wlr_buffer`**（`surface->buffer->base`，不拷像素），复制 dst_size、
+  src_box、transform、filter、opacity、corner radii；外包一层带偏移的 wrapper tree，
+  挂在专用 `LyrFadeOut` 图层。**shadow 创建后立即禁用，blur 直接跳过**——mango 的
+  快照本身也不带阴影与模糊。
+- **umbriel**：`Server::animateCloseSnapshot()` / `CloseSnapshot`（`src/server/server.cpp`），
+  同样是快照 + 独立淡出生命周期。
+
+待验证（二期实现前必须先查）：unmap 回调里 `surface->buffer` 是否一定仍可读；
+SSD 的 rect 节点不在快照内时，标题栏会在 unmap 瞬间消失、只有客户端画面淡出。
+
+仍然成立的约束（二期的快照实现照用）：淡出项只持有自己建的树指针，**绝不反查 view**
+（view 在 unmap/destroy 后照样 `free()`，foreign-toplevel 的 closed 语义不能被推迟）；
+快照树挂在工作区树之上、`dnd.icons` 之下的专用图层，命中测试时临时关闭该图层
+（同 `src/dnd/dnd.c:dnd_surface_at` 的做法），避免淡出中的窗口截获输入。
+
+X11 不适用本节：X11 的树由 `woodland_view_destroy()` 主动销毁。
 
 ### 4.5 damage 与 direct scanout
 
@@ -418,22 +430,34 @@ render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主�
 
 ## 9. 分阶段落地
 
-### 9.1 一期（P0 + P1 + P2）
+### 9.1 一期（实际落地范围）
 
-1. `src/anim/` 骨架：`ease.c`（曲线）+ `anim.c`（tick 与状态机），从 magnifier 提取公共函数。
-2. `apply_outer_geometry` 分叉 + `apply_outer_geometry_now` 改名。
-3. open/close/minimize 的 opacity 通道。
-4. `woodland_animation_tick()` 挂到 `handle_frame()`，加 `lock_attach_render` 抑制 scanout。
-5. `[animation]` 配置段 + `enabled=false` 回退测试。
-6. `tests/unit/test_animation.c` + `tests/smoke/run_animation_smoke.sh`。
+已完成：
 
-一期完成后的验收口径：`./tools/verify.sh` 全绿、`--suite quick` 含新用例、
-`-Deffects=false` 下动画照常、`self_check` 在动画结束后无残留。
+1. `src/anim/` 骨架：`ease.c`（曲线）+ `anim.c`（标量补间），从 magnifier 提取公共时钟与缓动。
+2. `[animation]` 配置段 + `enabled=false` / `duration_ms=0` 的瞬间完成语义。
+3. **开窗淡入**（P0 的一半）：map 后 0→1，叠乘 `[appearance] window_opacity`；
+   `woodland_animation_tick()` 经 `server->hooks.animation` 挂到 `handle_frame()`
+   （位于 `woodland_output_commit()` 之前），动画期加 `lock_attach_render` 抑制 scanout。
+4. `tests/unit/test_animation.c` + `tests/smoke/run_animation_smoke.sh`（淡入端点断言）。
+
+**未做**（原计划在一期，已推迟）：
+
+- **关闭淡出**：见 §4.4 实测结论，需要快照，移到二期。
+- **P1 几何补间**：`apply_outer_geometry` 分叉、X11 configure 用逻辑目标值。
+- **P2 最小化/还原**的消失与出现。
+- `[animation.geometry]` / `[animation.workspace]` 配置项已能解析，但目前没有消费方。
+
+验收口径：`--suite quick` 含新用例通过；`-Deffects=false` 下淡入照常；
+`[animation] enabled=false` 下行为与未引入动画系统时一致（`smoke-assert` 即以此配置运行）。
 
 ### 9.2 二期
 
 - damage 局部化（按窗口外框 + 模糊影响域）。
-- 关闭快照（自研 `wlr_scene_tree_snapshot` 等价物，需要先解决 rect/shadow/blur 的克隆语义）。
+- 关闭快照（自研 `wlr_scene_tree_snapshot` 等价物）：按 §4.4 的 mango 做法共享 buffer、
+  不克隆 shadow/blur；先验证 unmap 回调内 `surface->buffer` 可读，再实现；
+  需要补 `smoke-animation-close`（`simple_ssd` 加 `--close-on-request`：收到 close 即
+  attach NULL 并退出，用来触发真实 unmap）。
 - P3 工作区位移过渡转正。
 
 ### 9.3 三期（不承诺）

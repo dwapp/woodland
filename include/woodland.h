@@ -152,12 +152,21 @@ struct woodland_config_ops {
     bool (*appearance_save)(struct woodland_server *server);
 };
 
+/** shell 提供的窗口动画入口（output_lib 不能反链 shell_lib）。 */
+struct woodland_animation_ops {
+    /** output frame 调用：推进该输出认领的 tween，有动画在跑返回 true。 */
+    bool (*tick)(struct woodland_server *server, struct woodland_output *output);
+    /** 是否有动画在跑（commit 期据此抑制 direct scanout）。 */
+    bool (*active)(const struct woodland_server *server);
+};
+
 struct woodland_hooks {
     const struct woodland_shortcut_ops *shortcut;
     const struct woodland_xwayland_ops *xwayland;
     const struct woodland_shell_ops *shell;
     const struct woodland_dde_shell_ops *dde_shell;
     const struct woodland_config_ops *config;
+    const struct woodland_animation_ops *animation;
 };
 
 struct woodland_server {

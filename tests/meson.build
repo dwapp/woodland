@@ -700,6 +700,17 @@ if get_option('test').enabled()
            is_parallel: false,
            timeout: 60)
 
+      # 窗口动画：开窗淡入（端点断言，不抓中途帧）
+      test('smoke-animation',
+           find_program('sh'),
+           args: [meson.current_source_dir() / 'smoke' / 'run_animation_smoke.sh',
+                  woodland_bin.full_path(),
+                  wctl_bin.full_path(),
+                  simple_ssd_bin.full_path()],
+           suite: ['smoke', 'quick'],
+           is_parallel: false,
+           timeout: 60)
+
       if fs.exists(action_xml)
         test('smoke-multitask',
              find_program('sh'),
