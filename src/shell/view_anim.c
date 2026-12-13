@@ -119,7 +119,7 @@ void woodland_view_anim_begin_geometry(struct woodland_view *view, const struct 
     const struct woodland_config_animation *a = &view->server->config->animation;
     bool want = a->enabled && a->geometry.enabled && a->geometry.duration_ms > 0 &&
                 view->mapped && !woodland_view_is_fullscreen(view) &&
-                view->server->grabbed_view != view && from->width > 0 && from->height > 0 &&
+                (view->server->grabbed_view != view || view->anim.grab_commit) && from->width > 0 && from->height > 0 &&
                 view->scene_tree && woodland_view_root_node(view)->enabled;
     /* 起点是“当前看到的位置”：旧逻辑位置 + 正在进行的偏移，中途再触发不跳变 */
     int dx0 = from->x + view->anim.geo_dx - to->x;
@@ -163,6 +163,27 @@ void woodland_view_anim_cancel(struct woodland_view *view)
         view_set_geo_offset(view, 0, 0);
     }
     view->anim.driver = NULL;
+}
+
+void woodland_animation_output_destroyed(struct woodland_server *server,
+                                         struct woodland_output *output)
+{
+    if (!server || !output || !server->views.next) {
+        return;
+    }
+    bool orphaned = false;
+    struct woodland_view *view;
+    wl_list_for_each(view, &server->views, link)
+    {
+        if (view->anim.driver == output) {
+            view->anim.driver = NULL;
+            orphaned = orphaned || view->anim.opacity.running || view->anim.geometry.running;
+        }
+    }
+    /* output 已从 server->outputs 摘链，这里只会排到存活的输出 */
+    if (orphaned) {
+        schedule_all_outputs(server);
+    }
 }
 
 bool woodland_animation_active(const struct woodland_server *server)

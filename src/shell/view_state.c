@@ -532,7 +532,12 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
         woodland_view_outer_box(view, &from_outer);
         shell_view_apply_geometry(view, &target_box);
         woodland_view_outer_box(view, &to_outer);
-        woodland_view_anim_begin_geometry(view, &from_outer, &to_outer);
+        /* 退出全屏不补间（§P1：全屏切入/切出直接跳变） */
+        if (old_mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
+            woodland_view_anim_settle_geometry(view);
+        } else {
+            woodland_view_anim_begin_geometry(view, &from_outer, &to_outer);
+        }
     }
 
     const struct view_projection_opts opts = {

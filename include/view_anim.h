@@ -27,6 +27,8 @@ struct woodland_view_anim {
     struct woodland_anim_tween geometry;
     int geo_dx0, geo_dy0;
     int geo_dx, geo_dy; /* 当前已写入 root_tree 的偏移 */
+    /* 松手贴边是“提交”而非拖动中的实时更新：此时 grabbed_view 仍是它，但要补间 */
+    bool grab_commit;
     struct woodland_output *driver;
 };
 
@@ -56,6 +58,10 @@ void woodland_view_anim_cancel(struct woodland_view *view);
 
 /* output frame 入口（经 server->hooks.animation 调用）：推进该输出认领的 tween。 */
 bool woodland_animation_tick(struct woodland_server *server, struct woodland_output *output);
+
+/* output 释放前调用：清掉指向它的 driver，有残留 tween 时给存活输出排一帧。 */
+void woodland_animation_output_destroyed(struct woodland_server *server,
+                                         struct woodland_output *output);
 
 /* 当前是否有动画在跑（commit 期据此抑制 direct scanout）。 */
 bool woodland_animation_active(const struct woodland_server *server);
