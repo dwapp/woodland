@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/random.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <unistd.h>
@@ -43,6 +44,15 @@ static bool config_path(char *buf, size_t size)
     return snprintf(buf, size, "%s/outputs.json", dir) < (int)size;
 }
 
+static bool uuids_path(char *buf, size_t size)
+{
+    char dir[512];
+    if (!config_dir(dir, sizeof(dir))) {
+        return false;
+    }
+    return snprintf(buf, size, "%s/output-uuids.json", dir) < (int)size;
+}
+
 static bool mkdir_parents(const char *path)
 {
     char buf[512];
@@ -63,6 +73,59 @@ static bool mkdir_parents(const char *path)
 }
 
 /* ==================== 设备标识工具 ==================== */
+
+/*
+ * treeland-output-uuid 要求 36 字节小写 8-4-4-4-12 十六进制格式。
+ * 已存值不合格式（旧文件手改、截断）一律当作不存在，重新生成，
+ * 免得把非法字符串广播给客户端。
+ */
+static bool uuid_format_valid(const char *uuid)
+{
+    if (!uuid || strlen(uuid) != 36) {
+        return false;
+    }
+    for (size_t i = 0; i < 36; i++) {
+        char c = uuid[i];
+        if (i == 8 || i == 13 || i == 18 || i == 23) {
+            if (c != '-') {
+                return false;
+            }
+        } else if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool uuid_generate(char out[37])
+{
+    unsigned char bytes[16];
+    size_t filled = 0;
+    while (filled < sizeof(bytes)) {
+        ssize_t n = getrandom(bytes + filled, sizeof(bytes) - filled, 0);
+        if (n < 0) {
+            if (errno == EINTR) {
+                continue;
+            }
+            return false;
+        }
+        filled += (size_t)n;
+    }
+    /* RFC 4122 version 4 / variant 10xx */
+    bytes[6] = (bytes[6] & 0x0f) | 0x40;
+    bytes[8] = (bytes[8] & 0x3f) | 0x80;
+    static const char hex[] = "0123456789abcdef";
+    size_t pos = 0;
+    for (size_t i = 0; i < sizeof(bytes); i++) {
+        if (i == 4 || i == 6 || i == 8 || i == 10) {
+            out[pos++] = '-';
+        }
+        out[pos++] = hex[bytes[i] >> 4];
+        out[pos++] = hex[bytes[i] & 0x0f];
+    }
+    out[pos] = '\0';
+    return pos == 36;
+}
 
 static bool get_output_identifier(const struct wlr_output *wlr, char *buf, size_t size)
 {
@@ -453,7 +516,7 @@ bool woodland_saved_outputs_load(struct woodland_saved_outputs *list)
                 if (!grown) {
                     free(item.name);
                     free(item.output_id);
-                    break;
+                        break;
                 }
                 list->items = grown;
             }
@@ -472,6 +535,260 @@ bool woodland_saved_outputs_load(struct woodland_saved_outputs *list)
     }
 
     free(buf);
+    return true;
+}
+
+/* ==================== 输出 uuid 持久化 ==================== */
+
+/*
+ * uuid 单独存 output-uuids.json，不进 outputs.json：outputs.json 的条目
+ * 会在接入时被 restore 当作显示配置应用（mode/位置/缩放），身份标识
+ * 不该借道配置恢复。uuid 文件只做 id -> uuid 映射，接入时查不到就
+ * 生成并立即落盘（合并写，保留离线设备的条目）。
+ * 键与 outputs.json 同一套设备标识：model:serial，取不到时退回输出名。
+ */
+
+struct uuid_entry {
+    char *id;
+    char *uuid;
+};
+
+struct uuid_list {
+    struct uuid_entry *items;
+    size_t count;
+};
+
+static void uuid_list_finish(struct uuid_list *list)
+{
+    for (size_t i = 0; i < list->count; i++) {
+        free(list->items[i].id);
+        free(list->items[i].uuid);
+    }
+    free(list->items);
+    memset(list, 0, sizeof(*list));
+}
+
+static bool parse_uuid_object(struct json_cursor *cur, struct uuid_entry *item)
+{
+    if (!json_eat(cur, '{')) {
+        return false;
+    }
+    json_ws(cur);
+    if (*cur->p == '}') {
+        cur->p++;
+        return true;
+    }
+    for (;;) {
+        char *key = NULL;
+        if (!json_parse_string(cur, &key)) {
+            return false;
+        }
+        bool ok = json_eat(cur, ':');
+        if (ok && strcmp(key, "id") == 0) {
+            free(item->id);
+            ok = json_parse_string(cur, &item->id);
+        } else if (ok && strcmp(key, "uuid") == 0) {
+            free(item->uuid);
+            ok = json_parse_string(cur, &item->uuid);
+        } else if (ok) {
+            ok = json_skip_value(cur);
+        }
+        free(key);
+        if (!ok) {
+            return false;
+        }
+        json_ws(cur);
+        if (*cur->p == ',') {
+            cur->p++;
+            continue;
+        }
+        if (*cur->p == '}') {
+            cur->p++;
+            return true;
+        }
+        return false;
+    }
+}
+
+static bool uuid_list_load(struct uuid_list *list)
+{
+    memset(list, 0, sizeof(*list));
+
+    char path[512];
+    if (!uuids_path(path, sizeof(path))) {
+        return false;
+    }
+
+    FILE *f = fopen(path, "rb");
+    if (!f) {
+        return false;
+    }
+
+    fseek(f, 0, SEEK_END);
+    long sz = ftell(f);
+    fseek(f, 0, SEEK_SET);
+
+    if (sz <= 0 || (unsigned long)sz > OUTPUTS_CONFIG_MAX) {
+        fclose(f);
+        return false;
+    }
+
+    char *buf = malloc(sz + 1);
+    if (!buf) {
+        fclose(f);
+        return false;
+    }
+
+    size_t rd = fread(buf, 1, sz, f);
+    fclose(f);
+    buf[rd] = '\0';
+
+    struct json_cursor cur = {.p = buf};
+    if (!json_eat(&cur, '[')) {
+        free(buf);
+        return false;
+    }
+
+    size_t cap = 4;
+    list->items = calloc(cap, sizeof(struct uuid_entry));
+    if (!list->items) {
+        free(buf);
+        return false;
+    }
+
+    json_ws(&cur);
+    if (*cur.p != ']') {
+        for (;;) {
+            struct uuid_entry item = {0};
+            if (!parse_uuid_object(&cur, &item)) {
+                free(item.id);
+                free(item.uuid);
+                break;
+            }
+
+            if (list->count >= cap) {
+                cap *= 2;
+                struct uuid_entry *grown = realloc(list->items, cap * sizeof(struct uuid_entry));
+                if (!grown) {
+                    free(item.id);
+                    free(item.uuid);
+                    break;
+                }
+                list->items = grown;
+            }
+            list->items[list->count++] = item;
+
+            json_ws(&cur);
+            if (*cur.p == ',') {
+                cur.p++;
+                continue;
+            }
+            break;
+        }
+    }
+
+    free(buf);
+    return true;
+}
+
+static void uuid_list_save(const struct uuid_list *list)
+{
+    struct woodland_json json;
+    woodland_json_init(&json);
+    struct woodland_json_arr arr;
+    woodland_json_arr_open(&arr, &json);
+
+    for (size_t i = 0; i < list->count; i++) {
+        if (!list->items[i].id || !uuid_format_valid(list->items[i].uuid)) {
+            continue;
+        }
+        woodland_json_arr_sep(&arr);
+        struct woodland_json_obj obj;
+        woodland_json_obj_open(&obj, &json);
+        woodland_json_obj_str(&obj, "id", list->items[i].id);
+        woodland_json_obj_str(&obj, "uuid", list->items[i].uuid);
+        woodland_json_obj_close(&obj);
+    }
+    woodland_json_arr_close(&arr);
+    woodland_json_raw(&json, "\n");
+
+    char path[512];
+    if (uuids_path(path, sizeof(path)) && mkdir_parents(path)) {
+        char tmp_path[540];
+        snprintf(tmp_path, sizeof(tmp_path), "%s.tmp", path);
+        FILE *tf = fopen(tmp_path, "wb");
+        if (tf) {
+            const char *data = woodland_json_data(&json);
+            size_t len = woodland_json_len(&json);
+            if (fwrite(data, 1, len, tf) == len) {
+                fflush(tf);
+                fclose(tf);
+                if (rename(tmp_path, path) != 0) {
+                    wlr_log(WLR_ERROR, "failed to rename %s to %s: %s", tmp_path, path,
+                            strerror(errno));
+                    unlink(tmp_path);
+                }
+            } else {
+                fclose(tf);
+                unlink(tmp_path);
+            }
+        }
+    }
+    woodland_json_finish(&json);
+}
+
+bool woodland_output_uuid_assign(struct woodland_output *output)
+{
+    if (!output || !output->wlr_output) {
+        return false;
+    }
+
+    char id_buf[128];
+    const char *key = get_output_identifier(output->wlr_output, id_buf, sizeof(id_buf))
+                          ? id_buf
+                          : output->wlr_output->name;
+
+    struct uuid_list list = {0};
+    uuid_list_load(&list);
+
+    for (size_t i = 0; i < list.count; i++) {
+        if (list.items[i].id && strcmp(list.items[i].id, key) == 0 &&
+            uuid_format_valid(list.items[i].uuid)) {
+            memcpy(output->uuid, list.items[i].uuid, sizeof(output->uuid));
+            uuid_list_finish(&list);
+            return false;
+        }
+    }
+
+    if (!uuid_generate(output->uuid)) {
+        wlr_log(WLR_ERROR, "output %s: failed to generate uuid", output->wlr_output->name);
+        output->uuid[0] = '\0';
+        uuid_list_finish(&list);
+        return false;
+    }
+
+    /* 合并落盘：同键旧条目（格式已坏）替换，其余设备条目保留 */
+    bool replaced = false;
+    for (size_t i = 0; i < list.count; i++) {
+        if (list.items[i].id && strcmp(list.items[i].id, key) == 0) {
+            free(list.items[i].uuid);
+            list.items[i].uuid = strdup(output->uuid);
+            replaced = true;
+            break;
+        }
+    }
+    if (!replaced) {
+        struct uuid_entry *grown =
+            realloc(list.items, (list.count + 1) * sizeof(struct uuid_entry));
+        if (grown) {
+            list.items = grown;
+            list.items[list.count].id = strdup(key);
+            list.items[list.count].uuid = strdup(output->uuid);
+            list.count++;
+        }
+    }
+    uuid_list_save(&list);
+    uuid_list_finish(&list);
     return true;
 }
 

@@ -25,6 +25,7 @@ struct woodland_proto_remote_subsurface;
 struct woodland_proto_dde_shell;
 struct woodland_proto_wine_wm;
 struct woodland_proto_wine_state;
+struct woodland_proto_output_uuid;
 struct wl_client;
 struct woodland_tearing_controller;
 
@@ -91,6 +92,7 @@ struct woodland_proto {
     struct woodland_proto_dde_shell *dde_shell;               /* dde_shell.c */
     struct woodland_proto_wine_wm *wine_wm;                   /* wine_window_management.c */
     struct woodland_proto_wine_state *wine_state;             /* wine_window_state.c */
+    struct woodland_proto_output_uuid *output_uuid;           /* output_uuid.c */
 };
 
 /* 空闲与抑制族（idle.c）：idle-notify / idle-inhibit / keyboard-shortcuts-inhibit */
@@ -104,6 +106,10 @@ bool woodland_proto_output_init(struct woodland_proto *proto);
 void woodland_proto_output_finish(struct woodland_proto *proto);
 /** 把当前输出集合打包成 configuration 广播给客户端。 */
 void woodland_proto_output_broadcast(struct woodland_proto *proto);
+
+/* 输出 uuid 族（output_uuid.c）：treeland-output-uuid(+head) */
+bool woodland_proto_output_uuid_init(struct woodland_proto *proto);
+void woodland_proto_output_uuid_finish(struct woodland_proto *proto);
 
 /* 输入与选区族（input.c）：relative-pointer / pointer-gestures / primary-selection */
 bool woodland_proto_input_init(struct woodland_proto *proto);

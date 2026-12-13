@@ -188,6 +188,22 @@ bool woodland_output_commit(struct woodland_output *output)
     return ok;
 }
 
+struct woodland_output *woodland_output_by_uuid(struct woodland_server *server,
+                                                const char *uuid)
+{
+    if (!server || !uuid || !uuid[0]) {
+        return NULL;
+    }
+    struct woodland_output *output;
+    wl_list_for_each(output, &server->outputs, link)
+    {
+        if (strcmp(output->uuid, uuid) == 0) {
+            return output;
+        }
+    }
+    return NULL;
+}
+
 static void handle_frame(struct wl_listener *listener, void *data)
 {
     struct woodland_output *output = wl_container_of(listener, output, frame);
@@ -468,6 +484,9 @@ static void handle_new_output(struct wl_listener *listener, void *data)
 
     /* ---- 4. 入链 + 布局 + 提交 + 广播 ---- */
     wl_list_insert(&server->outputs, &output->link);
+
+    /* uuid 在入链后、广播前赋：协议层查 uuid 时输出必须已在链上 */
+    woodland_output_uuid_assign(output);
 
     struct wlr_output_state state;
     wlr_output_state_init(&state);
