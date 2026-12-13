@@ -180,7 +180,7 @@ test('security_context', test_security_context, suite: ['unit', 'quick'])
 test_config = executable('test_config', 'test_config.c',
   dependencies: [scene_deps, wayland_server, xkbcommon],
   include_directories: woodland_inc,
-  link_with: [config_lib, util_lib, trace_lib, output_lib, cursor_lib, shell_lib, seat_lib, session_lock_lib, ime_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, capture_lib, ipc_lib, protocol_lib, magnifier_lib])
+  link_with: [config_lib, util_lib, trace_lib, output_lib, cursor_lib, shell_lib, seat_lib, session_lock_lib, ime_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, capture_lib, ipc_lib, protocol_lib, magnifier_lib, anim_lib])
 test('config', test_config, suite: ['unit', 'quick'])
 
 # treeland-compositor-action 的动作表 / 工作区映射：纯逻辑，不建 display。
@@ -450,5 +450,13 @@ test('wine_protocols', test_wine_protocols, suite: ['unit', 'quick'])
 test_magnifier = executable('test_magnifier', ['test_magnifier.c', test_harness_src],
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,
-  link_with: [magnifier_lib, output_lib, cursor_lib, session_lock_lib, layer_lib, shell_lib, ssd_lib, effect_lib, workspace_lib, capture_lib, util_lib, trace_lib, dnd_lib])
+  link_with: [magnifier_lib, anim_lib, output_lib, cursor_lib, session_lock_lib, layer_lib, shell_lib, ssd_lib, effect_lib, workspace_lib, capture_lib, util_lib, trace_lib, dnd_lib])
 test('magnifier', test_magnifier, suite: ['unit', 'quick'])
+
+# 动画公共层：缓动曲线、补间状态机（含中途反转不跳变）与 [animation] 默认值。
+# anim 是纯数据叶子层，只需再链 config_lib 读默认值。
+test_animation = executable('test_animation', 'test_animation.c',
+  dependencies: [scene_deps, wayland_server, xkbcommon],
+  include_directories: woodland_inc,
+  link_with: [anim_lib, config_lib, util_lib, trace_lib, output_lib, cursor_lib, shell_lib, seat_lib, session_lock_lib, ime_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, capture_lib, ipc_lib, protocol_lib, magnifier_lib])
+test('animation', test_animation, suite: ['unit', 'quick'])

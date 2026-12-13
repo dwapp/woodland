@@ -9,6 +9,7 @@
 #include <wayland-server-protocol.h>
 #include <wlr/util/box.h>
 
+#include "anim.h"
 #include "magnifier.h"
 #include "placement.h"
 
@@ -150,6 +151,29 @@ struct woodland_config_effects {
 };
 
 /*
+ * [animation]:窗口动画(见 docs/animation.md)。
+ *
+ * enabled=false 或某事件 duration_ms=0 都等价于"该事件瞬间完成",
+ * 行为与未引入动画系统时逐字节一致。时长范围 [0, 1000]。
+ * curve 字符串在配置加载时解析成 woodland_anim_curve。
+ */
+struct woodland_config_animation_event {
+    bool enabled;
+    uint32_t duration_ms;
+};
+
+struct woodland_config_animation {
+    bool enabled;
+    uint32_t duration_ms;
+    struct woodland_anim_curve curve;
+    struct woodland_config_animation_event open;      /* P0:淡入 */
+    struct woodland_config_animation_event close;     /* P0:淡出 */
+    struct woodland_config_animation_event geometry;  /* P1:最大化/还原/重排 */
+    struct woodland_config_animation_event workspace; /* P3:默认关 */
+    struct woodland_anim_curve geometry_curve;
+};
+
+/*
  * [appearance]：treeland-appearance-manager 的运行期写入。
  *
  * 为什么不把这些值留在协议族里：消费方是 ssd / icon / effect 三个模块，而
@@ -215,6 +239,7 @@ struct woodland_config {
     struct woodland_config_touchpad touchpad;
     struct woodland_config_cursor cursor;
     struct woodland_config_effects effects;
+    struct woodland_config_animation animation;
     struct woodland_config_appearance appearance;
     struct wl_list output_rules; /* struct woodland_config_output_rule.link */
     struct woodland_config_xwayland xwayland;

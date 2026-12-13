@@ -6,6 +6,9 @@ subdir('rules')
 subdir('ui')
 # trace 只依赖 util，要排在所有会写轨迹的模块之前
 subdir('trace')
+# anim 是纯数据/纯函数叶子层(缓动 + 时钟 + 补间),magnifier 复用它的缓动,
+# 所以排在 trace 之后、magnifier 之前。
+subdir('anim')
 subdir('magnifier')
 subdir('output')
 subdir('cursor')
