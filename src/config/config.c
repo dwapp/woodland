@@ -13,14 +13,15 @@
 #include <unistd.h>
 #include <wlr/util/log.h>
 
-/* [animation] 时长统一 clamp 到 [0,1000];越界视为无效,保留原值 */
-static uint32_t anim_clamp_ms(int64_t v, uint32_t def)
+/* [animation] 时长范围 [0,1000]；越界视为无效，返回 false 且不改 *out */
+static bool anim_parse_ms(int64_t v, uint32_t *out)
 {
     if (v < 0 || v > 1000) {
         wlr_log(WLR_INFO, "config: [animation] duration_ms out of range [0,1000], ignored");
-        return def;
+        return false;
     }
-    return (uint32_t)v;
+    *out = (uint32_t)v;
+    return true;
 }
 
 /* 曲线串无效时保留原曲线,并记一条日志 */
@@ -34,9 +35,12 @@ static void anim_parse_curve(const char *text, struct woodland_anim_curve *curve
     }
 }
 
-/* 子表 [animation.<event>]:enabled / duration_ms;未给时长则继承全局默认 */
+/*
+ * 子表 [animation.<event>]：只应用子表里显式写出的键。
+ * 全局 duration_ms 的继承由调用方在这之前统一做（不依赖子表是否存在）。
+ */
 static void anim_parse_event(const struct toml_doc *doc, const char *path,
-                             struct woodland_config_animation_event *ev, uint32_t global_ms)
+                             struct woodland_config_animation_event *ev)
 {
     const struct toml_table *tbl = toml_find_table(doc, path);
     if (!tbl) {
@@ -44,11 +48,7 @@ static void anim_parse_event(const struct toml_doc *doc, const char *path,
     }
     ev->enabled = toml_get_bool(tbl, "enabled", ev->enabled);
     if (toml_get(tbl, "duration_ms")) {
-        ev->duration_ms = anim_clamp_ms(toml_get_int(tbl, "duration_ms", ev->duration_ms),
-                                        ev->duration_ms);
-    } else if (global_ms != 160) {
-        /* 全局时长被用户改过且子表没单独写:跟随全局 */
-        ev->duration_ms = global_ms;
+        anim_parse_ms(toml_get_int(tbl, "duration_ms", ev->duration_ms), &ev->duration_ms);
     }
 }
 
@@ -517,15 +517,24 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
     const struct toml_table *anim = toml_find_table(doc, "animation");
     if (anim) {
         cfg->animation.enabled = toml_get_bool(anim, "enabled", cfg->animation.enabled);
-        cfg->animation.duration_ms = anim_clamp_ms(
-            toml_get_int(anim, "duration_ms", cfg->animation.duration_ms), cfg->animation.duration_ms);
+        uint32_t g;
+        if (toml_get(anim, "duration_ms") &&
+            anim_parse_ms(toml_get_int(anim, "duration_ms", cfg->animation.duration_ms), &g)) {
+            /* 有效的显式全局时长是各事件的默认值，无论对应子表是否存在；
+             * 越界则整段跳过，各事件保持各自内置默认 */
+            cfg->animation.duration_ms = g;
+            cfg->animation.open.duration_ms = g;
+            cfg->animation.close.duration_ms = g;
+            cfg->animation.geometry.duration_ms = g;
+            cfg->animation.workspace.duration_ms = g;
+        }
         anim_parse_curve(toml_get_string(anim, "curve", NULL), &cfg->animation.curve);
         cfg->animation.geometry_curve = cfg->animation.curve;
     }
-    anim_parse_event(doc, "animation.open", &cfg->animation.open, cfg->animation.duration_ms);
-    anim_parse_event(doc, "animation.close", &cfg->animation.close, cfg->animation.duration_ms);
-    anim_parse_event(doc, "animation.geometry", &cfg->animation.geometry, cfg->animation.duration_ms);
-    anim_parse_event(doc, "animation.workspace", &cfg->animation.workspace, cfg->animation.duration_ms);
+    anim_parse_event(doc, "animation.open", &cfg->animation.open);
+    anim_parse_event(doc, "animation.close", &cfg->animation.close);
+    anim_parse_event(doc, "animation.geometry", &cfg->animation.geometry);
+    anim_parse_event(doc, "animation.workspace", &cfg->animation.workspace);
     {
         const struct toml_table *geo = toml_find_table(doc, "animation.geometry");
         if (geo) {

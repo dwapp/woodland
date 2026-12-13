@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <wayland-server-core.h>
+#include <wlr/types/wlr_alpha_modifier_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/util/log.h>
 
@@ -21,13 +22,29 @@ static float view_base_alpha(const struct woodland_view *view)
 }
 
 struct opacity_ctx {
-    float alpha;
+    float alpha; /* 窗口基础 alpha × 动画系数，已 clamp 到 [0,1] */
 };
+
+/*
+ * 客户端经 wp_alpha_modifier_v1 给的倍数。wlroots 在 scene surface 重配置时
+ * 会把它写进 buffer opacity（缺省 1），所以动画写入必须在它之上相乘，
+ * 否则会把客户端 alpha 抹掉，动画结束后下一次提交又被改回。
+ */
+static float client_alpha(struct wlr_scene_buffer *buffer)
+{
+    struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buffer);
+    if (!scene_surface || !scene_surface->surface) {
+        return 1.0f;
+    }
+    const struct wlr_alpha_modifier_surface_v1_state *st =
+        wlr_alpha_modifier_v1_get_surface_state(scene_surface->surface);
+    return st ? (float)woodland_anim_clamp(st->multiplier, 0.0, 1.0) : 1.0f;
+}
 
 static void set_buffer_opacity(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
 {
     const struct opacity_ctx *ctx = data;
-    wlr_scene_buffer_set_opacity(buffer, ctx->alpha);
+    wlr_scene_buffer_set_opacity(buffer, ctx->alpha * client_alpha(buffer));
     (void)sx;
     (void)sy;
 }
@@ -37,7 +54,11 @@ static void view_apply_opacity(struct woodland_view *view)
     if (!view->scene_tree) {
         return;
     }
-    struct opacity_ctx ctx = {.alpha = view_base_alpha(view) * (float)view->anim.opacity.current};
+    /* 缓动曲线允许过冲，但 wlr_scene_buffer_set_opacity 断言 [0,1]：在场景边界 clamp */
+    struct opacity_ctx ctx = {
+        .alpha = view_base_alpha(view) *
+                 (float)woodland_anim_clamp(view->anim.opacity.current, 0.0, 1.0),
+    };
     wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_buffer_opacity, &ctx);
 }
 
@@ -108,6 +129,14 @@ bool woodland_animation_tick(struct woodland_server *server, struct woodland_out
             continue;
         }
         /* 一个 tween 只由一个输出的 frame 推进：先到先认领，其余输出跳过 */
+        /*
+         * driver 可能已被拔掉/禁用：此时它不会再来 frame，其余输出若一直跳过，
+         * 淡入就永远停在中间值。失效就让当前输出接管。
+         */
+        if (view->anim.driver && (view->anim.driver->destroying || !view->anim.driver->wlr_output ||
+                                  !view->anim.driver->wlr_output->enabled)) {
+            view->anim.driver = NULL;
+        }
         if (!view->anim.driver) {
             view->anim.driver = output;
         } else if (view->anim.driver != output) {

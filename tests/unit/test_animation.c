@@ -116,6 +116,27 @@ static void test_tween_reverse_no_jump(void)
     assert(tw.current == 0.0);
 }
 
+/* 缓动本身允许过冲（y 控制点可超出 [0,1]），所以写进场景前必须 clamp——
+ * wlr_scene_buffer_set_opacity 断言 [0,1]（review #141）。这里只证明"会过冲"这个前提；
+ * clamp 本身在 src/shell/view_anim.c，依赖场景，由 CI 的 ASan/断言构建间接覆盖。 */
+static void test_overshoot_curve(void)
+{
+    struct woodland_anim_curve c;
+    assert(woodland_anim_curve_parse("cubic-bezier(0.34, 1.56, 0.64, 1)", &c));
+    double peak = 0.0;
+    for (int k = 1; k < 100; k++) {
+        double v = woodland_anim_ease(&c, k / 100.0);
+        if (v > peak) {
+            peak = v;
+        }
+    }
+    assert(peak > 1.0);
+    /* 端点仍精确 */
+    assert(woodland_anim_ease(&c, 0.0) == 0.0 && woodland_anim_ease(&c, 1.0) == 1.0);
+    /* 夹取辅助函数把过冲压回 [0,1] */
+    assert(woodland_anim_clamp(peak, 0.0, 1.0) == 1.0);
+}
+
 static void test_config_defaults(void)
 {
     struct woodland_config cfg;
@@ -137,6 +158,7 @@ int main(void)
     test_tween_basic();
     test_tween_instant();
     test_tween_reverse_no_jump();
+    test_overshoot_curve();
     test_config_defaults();
     printf("animation: ok\n");
     return 0;
