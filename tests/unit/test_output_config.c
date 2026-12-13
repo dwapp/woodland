@@ -280,6 +280,30 @@ int main(void)
     wl_list_remove(&amb_o2.link);
     unlink(uuids_path);
 
+    /* 13. 保存不得把未迁移的旧记录误标 fmt=2：两条旧记录先后接入，
+     * 第二台仍找回自己的 uuid */
+    uf = fopen(uuids_path, "w");
+    assert(uf != NULL);
+    fprintf(uf, "[{\"id\":\"Panel:A\",\"uuid\":\"33333333-4444-4555-8666-777777777777\"},"
+                "{\"id\":\"Panel:B\",\"uuid\":\"44444444-5555-4666-8777-888888888888\"}]\n");
+    fclose(uf);
+
+    struct wlr_output leg_a = {.name = "DP-1", .model = "Panel", .serial = "A"};
+    struct wlr_output leg_b = {.name = "DP-2", .model = "Panel", .serial = "B"};
+    struct woodland_output leg_oa = {.server = &fake_server, .wlr_output = &leg_a};
+    struct woodland_output leg_ob = {.server = &fake_server, .wlr_output = &leg_b};
+    wl_list_insert(&fake_server.outputs, &leg_oa.link);
+    wl_list_insert(&fake_server.outputs, &leg_ob.link);
+
+    woodland_output_uuid_assign(&leg_oa); /* 迁移 A 并触发保存 */
+    assert(strcmp(leg_oa.uuid, "33333333-4444-4555-8666-777777777777") == 0);
+    woodland_output_uuid_assign(&leg_ob); /* B 的旧记录不能被上次保存误标 */
+    assert(strcmp(leg_ob.uuid, "44444444-5555-4666-8777-888888888888") == 0);
+
+    wl_list_remove(&leg_oa.link);
+    wl_list_remove(&leg_ob.link);
+    unlink(uuids_path);
+
     /* 销毁测试资源 */
     free(out->model);
     free(out->serial);

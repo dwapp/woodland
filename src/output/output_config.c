@@ -781,6 +781,10 @@ static bool uuid_list_load(struct uuid_list *list)
                 }
                 list->items = grown;
             }
+            /* 格式归一：2 是现行编码，其余（缺失/手改）一律按旧编码 */
+            if (item.fmt != 2) {
+                item.fmt = 0;
+            }
             list->items[list->count++] = item;
 
             json_ws(&cur);
@@ -812,7 +816,9 @@ static void uuid_list_save(const struct uuid_list *list)
         woodland_json_obj_open(&obj, &json);
         woodland_json_obj_str(&obj, "id", list->items[i].id);
         woodland_json_obj_str(&obj, "uuid", list->items[i].uuid);
-        woodland_json_obj_int(&obj, "fmt", 2);
+        /* 写回条目自身的格式：未迁移的旧记录保持 fmt 0，
+         * 一律标 2 会让它们的旧键文本在两种查找下都落空 */
+        woodland_json_obj_int(&obj, "fmt", list->items[i].fmt);
         woodland_json_obj_close(&obj);
     }
     woodland_json_arr_close(&arr);
