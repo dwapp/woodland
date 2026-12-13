@@ -345,6 +345,62 @@ static void test_invalid_syntax_checks(void)
     woodland_config_destroy(cfg4);
 }
 
+static struct woodland_config *parse_anim(const char *toml)
+{
+    struct woodland_config *c = woodland_config_parse_string(toml, strlen(toml), "t_anim");
+    assert(c);
+    return c;
+}
+
+/* [animation]：全局时长的继承不依赖子表是否存在（review #141） */
+static void test_animation_config(void)
+{
+    struct woodland_config *c;
+
+    /* 没有 [animation]：全部内置默认 */
+    c = parse_anim("");
+    assert(c->animation.enabled && c->animation.duration_ms == 160);
+    assert(c->animation.open.duration_ms == 120 && c->animation.close.duration_ms == 140);
+    assert(c->animation.geometry.duration_ms == 180 && c->animation.workspace.duration_ms == 200);
+    woodland_config_destroy(c);
+
+    /* 只写全局 0、不写任何子表：各事件都应为 0（原先 open 仍是 120） */
+    c = parse_anim("[animation]\nduration_ms = 0\n");
+    assert(c->animation.open.duration_ms == 0 && c->animation.close.duration_ms == 0);
+    assert(c->animation.geometry.duration_ms == 0 && c->animation.workspace.duration_ms == 0);
+    woodland_config_destroy(c);
+
+    /* 显式写成与内置默认相同的 160：也必须生效（原先被当作"没写"） */
+    c = parse_anim("[animation]\nduration_ms = 160\n[animation.open]\nenabled = true\n");
+    assert(c->animation.open.duration_ms == 160);
+    assert(c->animation.close.duration_ms == 160);
+    woodland_config_destroy(c);
+
+    /* 子表显式时长覆盖全局，其余事件仍跟随全局 */
+    c = parse_anim("[animation]\nduration_ms = 300\n[animation.open]\nduration_ms = 50\n");
+    assert(c->animation.open.duration_ms == 50);
+    assert(c->animation.close.duration_ms == 300 && c->animation.geometry.duration_ms == 300);
+    woodland_config_destroy(c);
+
+    /* 只写子表、不写全局：其余事件保持各自内置默认 */
+    c = parse_anim("[animation.open]\nduration_ms = 77\n");
+    assert(c->animation.open.duration_ms == 77 && c->animation.close.duration_ms == 140);
+    woodland_config_destroy(c);
+
+    /* 越界时长被忽略、保留原值 */
+    c = parse_anim("[animation]\nduration_ms = 5000\n[animation.open]\nduration_ms = -1\n");
+    assert(c->animation.duration_ms == 160 && c->animation.open.duration_ms == 120);
+    woodland_config_destroy(c);
+
+    /* 总开关与曲线 */
+    c = parse_anim("[animation]\nenabled = false\ncurve = \"linear\"\n");
+    assert(!c->animation.enabled && c->animation.curve.kind == WOODLAND_ANIM_LINEAR);
+    woodland_config_destroy(c);
+    c = parse_anim("[animation]\ncurve = \"nonsense\"\n");
+    assert(c->animation.curve.kind == WOODLAND_ANIM_EASE_OUT_CUBIC); /* 非法曲线保留默认 */
+    woodland_config_destroy(c);
+}
+
 static void test_json_dump(void)
 {
     struct woodland_config *cfg = woodland_config_create_default();
@@ -682,6 +738,7 @@ int main(void)
     test_json_dump();
     test_hot_reload_file();
     test_xwayland_config();
+    test_animation_config();
     test_appearance_persist_roundtrip();
     test_appearance_persist_unset_roundtrip();
     test_appearance_persist_edge_cases();
