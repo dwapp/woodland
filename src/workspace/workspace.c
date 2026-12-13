@@ -709,7 +709,7 @@ void woodland_workspace_move_view(struct woodland_view *view,
     }
     view->workspace = target;
     if (view->scene_tree && target->tree) {
-        wlr_scene_node_reparent(&view->scene_tree->node, target->tree);
+        wlr_scene_node_reparent(woodland_view_root_node(view), target->tree);
     }
     if (from) {
         woodland_layout_arrange(&from->layout);

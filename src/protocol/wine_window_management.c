@@ -205,7 +205,7 @@ static void control_handle_set_z_order(struct wl_client *client,
             wine_set_always_on_top(view, false);
         }
         if (view->scene_tree) {
-            wlr_scene_node_lower_to_bottom(&view->scene_tree->node);
+            wlr_scene_node_lower_to_bottom(woodland_view_root_node(view));
         }
         wl_list_remove(&view->link);
         wl_list_insert(view->server->views.prev, &view->link);
@@ -251,7 +251,7 @@ static void control_handle_set_z_order(struct wl_client *client,
         }
 
         if (view->scene_tree && sib->view->scene_tree) {
-            wlr_scene_node_place_below(&view->scene_tree->node, &sib->view->scene_tree->node);
+            wlr_scene_node_place_below(woodland_view_root_node(view), woodland_view_root_node(sib->view));
         }
         wl_list_remove(&view->link);
         wl_list_insert(&sib->view->link, &view->link);

@@ -72,7 +72,7 @@ void woodland_view_anim_begin_open(struct woodland_view *view)
         return;
     }
     /* 不可见的窗口（后台工作区预设窗、最小化）不淡入：看不见的动画是纯浪费 */
-    if (!view->scene_tree->node.enabled) {
+    if (!woodland_view_root_node(view)->enabled) {
         return;
     }
     woodland_anim_tween_init(&view->anim.opacity, 0.0);

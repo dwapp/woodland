@@ -204,7 +204,7 @@ static void view_sync_scene_visibility(struct woodland_view *view)
     if (view->server && woodland_window_switcher_preview_view(view->server, NULL) == view) {
         return;
     }
-    wlr_scene_node_set_enabled(&view->scene_tree->node, !woodland_view_is_minimized(view));
+    wlr_scene_node_set_enabled(woodland_view_root_node(view), !woodland_view_is_minimized(view));
 }
 
 static void view_sync_protocol_presentation(struct woodland_view *view,

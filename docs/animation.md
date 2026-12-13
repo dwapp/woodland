@@ -152,6 +152,15 @@ struct woodland_anim_state {
 configure 位置）都继续读逻辑值。这条不守，会出现"窗口在动画中途被 selfcheck 判为
 错位"和"拖拽起点算错"两类连带 bug。
 
+**修正（P1 实现时）**：仓库里没有独立存放的逻辑位置，`woodland_view_outer_box()`
+等 60 余处直接读 `scene_tree->node.x/y`。因此不在 view 上另存逻辑几何，而是给窗口加一层
+**`root_tree` 父节点**：`scene_tree` 挂在它下面，`node.x/y` 永远是逻辑值，读取方一处不改；
+动画只改 `root_tree` 的偏移与各 buffer 的 `dest_size`。代价是“整体节点”操作（reparent、
+raise/lower/place、set_enabled、父节点判断、销毁）必须改用 `woodland_view_root_node()`，
+由 `tools/check-layering.sh` 的 grep 规则守住。输入命中测试与 popup 定位在动画期间跟随
+渲染位置（点到的就是看到的）。X11 configure 读 `scene_tree->node.x/y`，天然是逻辑值，
+§7 那条特殊处理不再需要。
+
 ### 4.3 几何落点：在 `apply_outer_geometry` 分叉
 
 ```c
@@ -167,7 +176,7 @@ void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct
 ```
 
 `_now` 即当前实现原文（SSD margins 校正 → `set_position` → `request_size` →
-`update_outputs`）。tick 里每帧调 `_now(view, &anim.outer.current)`。
+`update_outputs`）。（已按 §4.2 修正）`_now` 只在开始时以目标值调用一次（逻辑位置与 configure 立即到位），tick 每帧只更新 `root_tree` 偏移与 `dest_size`，不再调 `_now`。
 
 `begin_outer()` **不改任何既有几何记账**：`presentation.restore_geometry` 仍由既有的
 `view_capture_restore_geometry()`（`src/shell/view_state.c`）在进入 MAXIMIZED 前抓取，

@@ -48,7 +48,8 @@
 #include "workspace.h"
 
 /* 场景树转储的递归深度与节点上限：防止一次 dump 输出几百 KB */
-#define SCENE_MAX_DEPTH 6
+/* 窗口多了一层 root_tree（几何动画渲染偏移，见 docs/animation.md §4.2），6 层会截掉 SSD 描边 */
+#define SCENE_MAX_DEPTH 8
 #define SCENE_MAX_NODES 2000
 
 /* ==================== 命令文档：help 的唯一事实源 ==================== */
@@ -235,7 +236,7 @@ static const struct ipc_field_doc dump_scene_fields[] = {
     {"tree", "obj",
      "scene graph: type, enabled, x, y, w, h, "
      "rgba|opacity+has_buffer, rect corners+clip, children[], truncated"},
-    {"nodes", "int", "nodes emitted (caps at 2000, depth 6)"},
+    {"nodes", "int", "nodes emitted (caps at 2000, depth 8)"},
     {"error", "str", "set instead of tree when no scene exists"},
 };
 
@@ -699,7 +700,7 @@ static void append_view_details(struct woodland_server *server, struct woodland_
      */
     woodland_json_obj_bool(&obj, "restorable", woodland_view_restorable(view));
     woodland_json_obj_bool(&obj, "scene_visible",
-                           view->scene_tree && view->scene_tree->node.enabled);
+                           view->scene_tree && woodland_view_root_node(view)->enabled);
     woodland_json_obj_bool(&obj, "tearing", view->tearing_hint == WOODLAND_TEARING_ASYNC);
     obj_view_id(&obj, "parent", view->parent);
     /*
@@ -1236,6 +1237,10 @@ static void dump_node(struct scene_dump_ctx *ctx, struct wlr_scene_node *node, i
         if (ctx->nodes >= ctx->max_nodes) {
             woodland_json_obj_bool(&obj, "truncated", true);
         }
+    } else if (node->type == WLR_SCENE_NODE_TREE &&
+               !wl_list_empty(&wlr_scene_tree_from_node(node)->children)) {
+        /* 深度截断也要标出来，否则调用方会把“没导出”误当成“不存在” */
+        woodland_json_obj_bool(&obj, "truncated", true);
     }
     woodland_json_obj_close(&obj);
 }

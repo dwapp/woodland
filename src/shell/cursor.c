@@ -159,7 +159,7 @@ struct woodland_view *woodland_cursor_ssd_at(struct woodland_server *server,
     {
         if (!v->mapped || woodland_view_is_minimized(v) ||
             !woodland_workspace_is_active(v->workspace) ||
-            !v->scene_tree || !v->scene_tree->node.enabled) {
+            !v->scene_tree || !woodland_view_root_node(v)->enabled) {
             continue;
         }
         if (v == surface_view) {

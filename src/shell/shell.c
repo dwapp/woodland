@@ -414,7 +414,7 @@ void woodland_view_map(struct woodland_view *view)
         }
     }
     if (view->scene_tree && view->workspace && view->workspace->tree) {
-        wlr_scene_node_reparent(&view->scene_tree->node, view->workspace->tree);
+        wlr_scene_node_reparent(woodland_view_root_node(view), view->workspace->tree);
     }
     wl_list_insert(&server->views, &view->link);
     if (server->hooks.dde_shell && server->hooks.dde_shell->init_view) {
@@ -613,7 +613,13 @@ void woodland_view_destroy(struct woodland_view *view)
     if (server && was_focused) {
         woodland_focus_fallback(server);
     }
-    if (view->type == WOODLAND_VIEW_XWAYLAND && view->scene_tree) {
+    /* root_tree 级联销毁 scene_tree（X11）；xdg 的 scene_tree 若尚未随 surface
+     * 释放也在这里一并收掉，wlroots 的 scene_xdg_surface 监听节点销毁自行清理 */
+    if (view->root_tree) {
+        wlr_scene_node_destroy(&view->root_tree->node);
+        view->root_tree = NULL;
+        view->scene_tree = NULL;
+    } else if (view->type == WOODLAND_VIEW_XWAYLAND && view->scene_tree) {
         wlr_scene_node_destroy(&view->scene_tree->node);
         view->scene_tree = NULL;
     }
@@ -713,7 +719,9 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data)
      * 避免合成器默认叠加 SSD 导致双标题栏；若客户端通过 zxdg_decoration 请求了
      * SERVER_SIDE，会在 deco_apply_mode 中转为 SSD */
     view->deco_csd = true;
-    view->scene_tree = wlr_scene_xdg_surface_create(&server->scene->tree, xdg_toplevel->base);
+    view->root_tree = wlr_scene_tree_create(&server->scene->tree);
+    view->root_tree->node.data = view;
+    view->scene_tree = wlr_scene_xdg_surface_create(view->root_tree, xdg_toplevel->base);
     view->scene_tree->node.data = view;
     xdg_toplevel->base->data = view->scene_tree;
     /* 生命周期：出现/消失由本文件管 */

@@ -156,6 +156,17 @@ check_link_direction() {
 check_link_direction src/shell/meson.build shell_lib protocol_lib
 check_link_direction src/protocol/meson.build protocol_lib shell_lib
 
+rules=$((rules + 1))
+# 窗口的整体节点是 root_tree（docs/animation.md §4.2）：层级/重挂/启用/父节点判断
+# 必须走 woodland_view_root_node()，直接对 view 的 scene_tree 做会让动画层与窗口脱节。
+hits=$(grep -REn --include='*.c' --include='*.h' \
+    -e 'wlr_scene_node_(reparent|raise_to_top|lower_to_bottom|place_above|place_below|set_enabled)\([^;]*&(view|v|lowest_higher|sib->view)->scene_tree->node' \
+    -e '(^|[^a-z_])(view|v)->scene_tree->node\.(parent|enabled)' src || true)
+if [ -n "$hits" ]; then
+    report_hit "窗口整体节点操作必须用 woodland_view_root_node()" "$hits"
+    fail=1
+fi
+
 if [ "$fail" -ne 0 ]; then
     echo "layering check failed" >&2
     exit 1

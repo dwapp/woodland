@@ -376,7 +376,7 @@ void woodland_view_sync_special_state(struct woodland_view *view)
         target = view->workspace ? view->workspace->tree : NULL;
         restored = true;
     }
-    if (!target || !target->node.enabled || !view->scene_tree->node.enabled) {
+    if (!target || !target->node.enabled || !woodland_view_root_node(view)->enabled) {
         /*
          * 目标树不存在或已被禁用（输出拔除、销毁中）：保守地不动节点。
          * 重排会由下一次 map / arrange 收敛。这里留 trace 是因为"什么都没
@@ -385,11 +385,11 @@ void woodland_view_sync_special_state(struct woodland_view *view)
         woodland_trace_add("tag", view->id, "sync skipped kind=%d target=%s", view->tag_kind,
                            !target                                         ? "none"
                            : !target->node.enabled                         ? "disabled"
-                           : !view->scene_tree->node.enabled               ? "view-disabled"
+                           : !woodland_view_root_node(view)->enabled               ? "view-disabled"
                                                                            : "?");
         return;
     }
-    if (view->scene_tree->node.parent == target) {
+    if (woodland_view_root_node(view)->parent == target) {
         /*
          * 幂等：同一 tag 重复设置不重排。但"挽留 tag"（撤销后仍回到同一棵树）
          * 也要让 z 序按层收敛一次，否则撤销瞬间窗口会停在撤销前被抬到顶层的位置，
@@ -401,7 +401,7 @@ void woodland_view_sync_special_state(struct woodland_view *view)
         return;
     }
 
-    wlr_scene_node_reparent(&view->scene_tree->node, target);
+    wlr_scene_node_reparent(woodland_view_root_node(view), target);
     /*
      * reparent 会把节点插到目标树末尾（= 该树顶层）。这对专用树是对的——
      * 目标树本身就是 z 序的一段，抬到顶层即"该层内最上"。
@@ -413,7 +413,7 @@ void woodland_view_sync_special_state(struct woodland_view *view)
     if (restored) {
         view_place_in_layer(view);
     } else {
-        wlr_scene_node_raise_to_top(&view->scene_tree->node);
+        wlr_scene_node_raise_to_top(woodland_view_root_node(view));
     }
 
     if (woodland_trace_enabled()) {
@@ -459,16 +459,16 @@ static void view_place_in_layer(struct woodland_view *view)
     struct woodland_view *v;
     wl_list_for_each_reverse(v, &view->server->views, link) {
         if (v != view && v->workspace == view->workspace && v->mapped && v->scene_tree &&
-            v->scene_tree->node.parent == view->scene_tree->node.parent &&
+            woodland_view_root_node(v)->parent == woodland_view_root_node(view)->parent &&
             woodland_view_get_layer(v) > target_layer) {
             lowest_higher = v;
             break;
         }
     }
     if (lowest_higher) {
-        wlr_scene_node_place_below(&view->scene_tree->node, &lowest_higher->scene_tree->node);
+        wlr_scene_node_place_below(woodland_view_root_node(view), woodland_view_root_node(lowest_higher));
     } else {
-        wlr_scene_node_raise_to_top(&view->scene_tree->node);
+        wlr_scene_node_raise_to_top(woodland_view_root_node(view));
     }
 }
 
