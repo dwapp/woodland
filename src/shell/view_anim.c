@@ -141,6 +141,17 @@ void woodland_view_anim_begin_geometry(struct woodland_view *view, const struct 
     schedule_all_outputs(view->server);
 }
 
+void woodland_view_anim_settle_geometry(struct woodland_view *view)
+{
+    if (!view) {
+        return;
+    }
+    view->anim.geometry.running = false;
+    if (view->anim.geo_dx || view->anim.geo_dy) {
+        view_set_geo_offset(view, 0, 0);
+    }
+}
+
 void woodland_view_anim_cancel(struct woodland_view *view)
 {
     if (!view) {

@@ -54,6 +54,8 @@ mkdir -p "$XDG_CONFIG_HOME/woodland"
 cat >"$(smoke_config_path)" <<EOF
 [a11y]
 magnifier_animate = false
+[animation]
+enabled = false
 EOF
 # 键位由 woodland-shortcutd 经协议注册（合成器不再内置），所以这个实例要让它拉起；
 # lib.sh 默认关掉它，unset 才走默认拉起。
