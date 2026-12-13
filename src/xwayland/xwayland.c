@@ -981,13 +981,18 @@ static void xwl_new_view(struct woodland_server *server,
     view->id = ++server->next_view_id;
     view->type = WOODLAND_VIEW_XWAYLAND;
     view->xwayland_surface = xsurface;
-    view->scene_tree = wlr_scene_tree_create(&server->scene->tree);
+    view->root_tree = wlr_scene_tree_create(&server->scene->tree);
+    view->scene_tree = view->root_tree ? wlr_scene_tree_create(view->root_tree) : NULL;
     if (!view->scene_tree) {
+        if (view->root_tree) {
+            wlr_scene_node_destroy(&view->root_tree->node);
+        }
         wlr_log(WLR_ERROR, "failed to create scene tree for X11 view");
         free(view);
         return;
     }
     view->scene_tree->node.data = view;
+    view->root_tree->node.data = view;
     xsurface->data = view;
 
     woodland_listener_connect(&view->associate, &xsurface->events.associate,

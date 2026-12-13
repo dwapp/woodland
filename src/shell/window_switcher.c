@@ -796,13 +796,13 @@ static void switcher_restore_preview(struct woodland_window_switcher *sw)
         struct wlr_scene_tree *target_parent =
             (view->workspace && view->workspace->tree) ? view->workspace->tree
                                                        : (dummy ? dummy->parent : NULL);
-        if (target_parent && view->scene_tree->node.parent != target_parent) {
-            wlr_scene_node_reparent(&view->scene_tree->node, target_parent);
+        if (target_parent && woodland_view_root_node(view)->parent != target_parent) {
+            wlr_scene_node_reparent(woodland_view_root_node(view), target_parent);
         }
-        if (dummy && dummy->parent == view->scene_tree->node.parent) {
-            wlr_scene_node_place_above(&view->scene_tree->node, dummy);
+        if (dummy && dummy->parent == woodland_view_root_node(view)->parent) {
+            wlr_scene_node_place_above(woodland_view_root_node(view), dummy);
         }
-        wlr_scene_node_set_enabled(&view->scene_tree->node, was_enabled);
+        wlr_scene_node_set_enabled(woodland_view_root_node(view), was_enabled);
     }
     if (dummy) {
         wlr_scene_node_destroy(dummy);
@@ -811,34 +811,34 @@ static void switcher_restore_preview(struct woodland_window_switcher *sw)
 
 static void switcher_apply_preview(struct woodland_window_switcher *sw, struct woodland_view *view)
 {
-    if (!sw || !sw->preview_tree || !view || !view->scene_tree || !view->scene_tree->node.parent) {
+    if (!sw || !sw->preview_tree || !view || !view->scene_tree || !woodland_view_root_node(view)->parent) {
         return;
     }
     if (sw->preview_view == view) {
-        wlr_scene_node_set_enabled(&view->scene_tree->node, true);
+        wlr_scene_node_set_enabled(woodland_view_root_node(view), true);
         return;
     }
     switcher_restore_preview(sw);
 
-    struct wlr_scene_tree *orig_parent = view->scene_tree->node.parent;
+    struct wlr_scene_tree *orig_parent = woodland_view_root_node(view)->parent;
     struct wlr_scene_rect *dummy =
         wlr_scene_rect_create(orig_parent, 0, 0, (const float[4]){0.0f, 0.0f, 0.0f, 0.0f});
     if (!dummy) {
         return;
     }
-    wlr_scene_node_place_below(&dummy->node, &view->scene_tree->node);
+    wlr_scene_node_place_below(&dummy->node, woodland_view_root_node(view));
     wlr_scene_node_set_enabled(&dummy->node, false);
 
     sw->preview_view = view;
     sw->preview_dummy = &dummy->node;
-    sw->preview_was_enabled = view->scene_tree->node.enabled;
+    sw->preview_was_enabled = woodland_view_root_node(view)->enabled;
     sw->preview_destroy.notify = handle_preview_destroy;
     wl_signal_add(&view->scene_tree->node.events.destroy, &sw->preview_destroy);
 
-    wlr_scene_node_reparent(&view->scene_tree->node, sw->preview_tree);
-    wlr_scene_node_raise_to_top(&view->scene_tree->node);
+    wlr_scene_node_reparent(woodland_view_root_node(view), sw->preview_tree);
+    wlr_scene_node_raise_to_top(woodland_view_root_node(view));
     /* 最小化窗口也临时置可见以展示预览（不改 view->minimized 语义） */
-    wlr_scene_node_set_enabled(&view->scene_tree->node, true);
+    wlr_scene_node_set_enabled(woodland_view_root_node(view), true);
 }
 
 static void switcher_update_preview(struct woodland_window_switcher *sw)
@@ -1036,7 +1036,7 @@ static void handle_view_changed(struct wl_listener *listener, void *data)
     if (view == sw->preview_view && view->scene_tree) {
         /* 高亮项中途被最小化/恢复：同步原始可见状态并维持预览显示 */
         sw->preview_was_enabled = !is_min;
-        wlr_scene_node_set_enabled(&view->scene_tree->node, true);
+        wlr_scene_node_set_enabled(woodland_view_root_node(view), true);
     }
     /* 行数不变，但文本变了（后缀），高度不变宽度可能变 → 走 relayout */
     switcher_relayout(sw);

@@ -220,7 +220,7 @@ void woodland_snap_preview_show(struct woodland_server *server, struct woodland_
     }
 
     /* 挂载到被拖动窗口所在的父场景树（工作区树），并置于被拖动窗口之下 */
-    struct wlr_scene_tree *parent = view->scene_tree ? view->scene_tree->node.parent : NULL;
+    struct wlr_scene_tree *parent = view->scene_tree ? woodland_view_root_node(view)->parent : NULL;
     if (!parent) {
         parent = &server->scene->tree;
     }
@@ -256,13 +256,13 @@ void woodland_snap_preview_show(struct woodland_server *server, struct woodland_
          * 窗口既不换父树也不换 z，每次 update 都 place_below 等于每帧白排一次。
          */
         if (view->scene_tree) {
-            wlr_scene_node_place_below(&sp->tree->node, &view->scene_tree->node);
+            wlr_scene_node_place_below(&sp->tree->node, woodland_view_root_node(view));
         }
     } else if (sp->tree->node.parent != parent) {
         /* 窗口换了父树（切工作区后重挂一类）：跟着搬，并重新压回窗口下面 */
         wlr_scene_node_reparent(&sp->tree->node, parent);
         if (view->scene_tree) {
-            wlr_scene_node_place_below(&sp->tree->node, &view->scene_tree->node);
+            wlr_scene_node_place_below(&sp->tree->node, woodland_view_root_node(view));
         }
     }
 

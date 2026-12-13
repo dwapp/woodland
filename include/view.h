@@ -123,6 +123,12 @@ struct woodland_view {
     struct wlr_scene_surface *scene_surface;
     bool override_redirect; // X11 覆盖重定向窗口：无装饰、不聚焦、不进窗口列表
     bool focused_before_map; // X11 焦点在 map 之前到达时置位，map 时补偿
+    /*
+     * root_tree：窗口在场景里的“整体节点”（层级、重挂、启用、销毁都对它做），
+     * 只承载几何动画的渲染偏移；scene_tree 挂在它下面，node.x/y 永远是逻辑位置
+     * （见 docs/animation.md §4.2）。静止时 root_tree 偏移为 0。
+     */
+    struct wlr_scene_tree *root_tree;
     struct wlr_scene_tree *scene_tree;
     struct woodland_view *parent; // 父视图（transient 对话框）
 
@@ -575,5 +581,15 @@ void woodland_cursor_finish_events(struct woodland_server *server);
  * 几何相关的纯函数（放置/吸附/居中/约束/贴边铺满）与焦点管理接口
  * 分别在 placement.h / focus.h 里声明，本头文件已一并 include。
  */
+
+
+/* 窗口的整体场景节点：reparent/raise/lower/place/set_enabled/destroy 一律用它 */
+/*
+ * 宏而非 inline：view.h 不引入 wlr_scene.h（只前向声明），而调用点本来就在解引用
+ * scene_tree，必然已有完整类型。
+ */
+#define woodland_view_root_node(view)                                                       \
+    ((view)->root_tree ? &(view)->root_tree->node                                           \
+                       : ((view)->scene_tree ? &(view)->scene_tree->node : NULL))
 
 #endif

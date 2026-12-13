@@ -176,12 +176,12 @@ static void check_workspace_membership(struct woodland_server *server,
         if (view->tag_kind != WOODLAND_VIEW_TAG_NONE) {
             continue;
         }
-        if (view->scene_tree->node.parent != view->workspace->tree) {
+        if (woodland_view_root_node(view)->parent != view->workspace->tree) {
             struct wlr_scene_tree *preview_tree = NULL;
             struct woodland_view *preview =
                 woodland_window_switcher_preview_view(server, &preview_tree);
             if (!(preview == view && preview_tree &&
-                  view->scene_tree->node.parent == preview_tree)) {
+                  woodland_view_root_node(view)->parent == preview_tree)) {
                 bad++;
                 bad_id = view->id;
                 snprintf(what, sizeof(what), "scene_tree not under workspace tree");
@@ -601,7 +601,7 @@ static void check_special_trees(struct woodland_server *server,
         default:
             break;
         }
-        if (expect && view->scene_tree->node.parent != expect) {
+        if (expect && woodland_view_root_node(view)->parent != expect) {
             /* 未 mapped 的窗口还没被 reparent，不算违规 */
             if (view->mapped) {
                 char buf[64];
@@ -933,7 +933,7 @@ static void check_presentation_state(struct woodland_server *server,
         }
 
         if (view->scene_tree && view != preview) {
-            bool enabled = view->scene_tree->node.enabled;
+            bool enabled = woodland_view_root_node(view)->enabled;
             if (enabled != !is_min) {
                 if (bad == 0) {
                     bad_id = view->id;
