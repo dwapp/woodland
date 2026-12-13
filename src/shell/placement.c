@@ -29,6 +29,7 @@
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
+#include "view_anim.h"
 #include "woodland.h"
 #include "workspace.h"
 
@@ -924,6 +925,9 @@ void woodland_view_place_initial(struct woodland_view *view)
 
 void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct wlr_box *box)
 {
+    /* P1：逻辑几何立即到位，渲染偏移交给 root_tree 补间（docs/animation.md §4.3） */
+    struct wlr_box from;
+    woodland_view_outer_box(view, &from);
     struct woodland_ssd_margins margins;
     woodland_ssd_get_margins(view, &margins);
     int content_w = box->width - margins.left - margins.right;
@@ -940,6 +944,7 @@ void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct
     }
     woodland_view_request_size(view, content_w, content_h);
     woodland_view_update_outputs(view);
+    woodland_view_anim_begin_geometry(view, &from, box);
 }
 
 void woodland_view_set_tiled(struct woodland_view *view, uint32_t edges)
