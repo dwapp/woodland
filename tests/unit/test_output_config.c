@@ -205,9 +205,9 @@ int main(void)
     uf = fopen(uuids_path, "w");
     assert(uf != NULL);
     fprintf(uf, "[{\"id\":\"s:ABC:Panel%%40DP-1\","
-                "\"uuid\":\"22222222-3333-4444-8555-666666666666\"},"
+                "\"uuid\":\"22222222-3333-4444-8555-666666666666\",\"fmt\":2},"
                 "{\"id\":\"f:ABC:Panel@DP-1\","
-                "\"uuid\":\"22222222-3333-4444-8555-666666666666\"}]\n");
+                "\"uuid\":\"22222222-3333-4444-8555-666666666666\",\"fmt\":2}]\n");
     fclose(uf);
     fake_oa.uuid[0] = '\0';
     fake_ob.uuid[0] = '\0';
@@ -219,6 +219,65 @@ int main(void)
 
     wl_list_remove(&fake_oa.link);
     wl_list_remove(&fake_ob.link);
+    unlink(uuids_path);
+
+    /* 11. 双胞胎显示器（同 model+serial）：后到者用次级记录，
+     * 先到者重连、以及重启后接入顺序互换，都找回各自 uuid */
+    struct wlr_output twin_a = {.name = "DP-1", .model = "TWIN", .serial = "SN1"};
+    struct wlr_output twin_b = {.name = "DP-2", .model = "TWIN", .serial = "SN1"};
+    struct woodland_output twin_oa = {.server = &fake_server, .wlr_output = &twin_a};
+    struct woodland_output twin_ob = {.server = &fake_server, .wlr_output = &twin_b};
+    wl_list_insert(&fake_server.outputs, &twin_oa.link);
+    wl_list_insert(&fake_server.outputs, &twin_ob.link);
+
+    woodland_output_uuid_assign(&twin_oa);
+    woodland_output_uuid_assign(&twin_ob);
+    assert(strlen(twin_oa.uuid) == 36 && strlen(twin_ob.uuid) == 36);
+    assert(strcmp(twin_oa.uuid, twin_ob.uuid) != 0);
+    char twin_uuid_a[37], twin_uuid_b[37];
+    memcpy(twin_uuid_a, twin_oa.uuid, sizeof(twin_uuid_a));
+    memcpy(twin_uuid_b, twin_ob.uuid, sizeof(twin_uuid_b));
+
+    /* A 拔下重连（B 在线）：找回 u1，不是 B 的 u2 也不是新的 */
+    twin_oa.uuid[0] = '\0';
+    woodland_output_uuid_assign(&twin_oa);
+    assert(strcmp(twin_oa.uuid, twin_uuid_a) == 0);
+
+    /* 重启后 B 先接入：B 命中自己的次级记录，A 仍找回 u1 */
+    twin_oa.uuid[0] = '\0';
+    twin_ob.uuid[0] = '\0';
+    woodland_output_uuid_assign(&twin_ob);
+    woodland_output_uuid_assign(&twin_oa);
+    assert(strcmp(twin_ob.uuid, twin_uuid_b) == 0);
+    assert(strcmp(twin_oa.uuid, twin_uuid_a) == 0);
+
+    wl_list_remove(&twin_oa.link);
+    wl_list_remove(&twin_ob.link);
+    unlink(uuids_path);
+
+    /* 12. 旧键文本撞上现行键：model 含 "s:" 的设备不得把别人的
+     * 现行记录当旧记录迁走 */
+    struct wlr_output amb_1 = {.name = "DP-1", .model = "Panel", .serial = "123"};
+    struct wlr_output amb_2 = {.name = "DP-2", .model = "s:Panel", .serial = "123"};
+    struct woodland_output amb_o1 = {.server = &fake_server, .wlr_output = &amb_1};
+    struct woodland_output amb_o2 = {.server = &fake_server, .wlr_output = &amb_2};
+    wl_list_insert(&fake_server.outputs, &amb_o1.link);
+    wl_list_insert(&fake_server.outputs, &amb_o2.link);
+
+    woodland_output_uuid_assign(&amb_o1);
+    woodland_output_uuid_assign(&amb_o2);
+    assert(strlen(amb_o1.uuid) == 36 && strlen(amb_o2.uuid) == 36);
+    assert(strcmp(amb_o1.uuid, amb_o2.uuid) != 0);
+    char amb_uuid_1[37];
+    memcpy(amb_uuid_1, amb_o1.uuid, sizeof(amb_uuid_1));
+
+    /* amb_1 重连：记录没被 amb_2 迁走，找回原 uuid */
+    amb_o1.uuid[0] = '\0';
+    woodland_output_uuid_assign(&amb_o1);
+    assert(strcmp(amb_o1.uuid, amb_uuid_1) == 0);
+
+    wl_list_remove(&amb_o1.link);
+    wl_list_remove(&amb_o2.link);
     unlink(uuids_path);
 
     /* 销毁测试资源 */

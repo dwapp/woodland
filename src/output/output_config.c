@@ -585,7 +585,7 @@ static void uuid_key_escape(const char *in, char *out, size_t size)
 {
     size_t pos = 0;
     for (const char *p = in; *p && pos + 4 < size; p++) {
-        if (*p == '%' || *p == ':' || *p == '@') {
+        if (*p == '%' || *p == ':' || *p == '@' || *p == '#') {
             pos += (size_t)snprintf(out + pos, size - pos, "%%%02X", (unsigned char)*p);
         } else {
             out[pos++] = *p;
@@ -636,6 +636,7 @@ static void uuid_key_legacy(const struct wlr_output *wlr, char *buf, size_t size
 struct uuid_entry {
     char *id;
     char *uuid;
+    int fmt; /* 键编码版本：2 = 带种类标签的现行编码；缺失/其他 = 旧编码 */
 };
 
 struct uuid_list {
@@ -669,7 +670,9 @@ static bool parse_uuid_object(struct json_cursor *cur, struct uuid_entry *item)
             return false;
         }
         bool ok = json_eat(cur, ':');
-        if (ok && (strcmp(key, "id") == 0 || strcmp(key, "uuid") == 0)) {
+        if (ok && strcmp(key, "fmt") == 0) {
+            ok = json_parse_int(cur, &item->fmt);
+        } else if (ok && (strcmp(key, "id") == 0 || strcmp(key, "uuid") == 0)) {
             /* 先解析到临时指针，成功才替换：重复字段的坏值不能让
              * 已释放的旧字符串留在条目里被二次 free */
             char **field = strcmp(key, "id") == 0 ? &item->id : &item->uuid;
@@ -809,6 +812,7 @@ static void uuid_list_save(const struct uuid_list *list)
         woodland_json_obj_open(&obj, &json);
         woodland_json_obj_str(&obj, "id", list->items[i].id);
         woodland_json_obj_str(&obj, "uuid", list->items[i].uuid);
+        woodland_json_obj_int(&obj, "fmt", 2);
         woodland_json_obj_close(&obj);
     }
     woodland_json_arr_close(&arr);
@@ -854,6 +858,18 @@ static bool uuid_taken_by_other(struct woodland_output *output)
     return false;
 }
 
+static const struct uuid_entry *uuid_list_find(const struct uuid_list *list, const char *id,
+                                               int fmt)
+{
+    for (size_t i = 0; i < list->count; i++) {
+        if (list->items[i].id && strcmp(list->items[i].id, id) == 0 &&
+            list->items[i].fmt == fmt && uuid_format_valid(list->items[i].uuid)) {
+            return &list->items[i];
+        }
+    }
+    return NULL;
+}
+
 bool woodland_output_uuid_assign(struct woodland_output *output)
 {
     if (!output || !output->wlr_output) {
@@ -864,51 +880,50 @@ bool woodland_output_uuid_assign(struct woodland_output *output)
     uuid_key_for_output(output->wlr_output, key, sizeof(key));
     char legacy_key[512];
     uuid_key_legacy(output->wlr_output, legacy_key, sizeof(legacy_key));
+    /*
+     * 双胞胎消歧键：同 model+serial 的两台设备共享主身份键，在线唯一性
+     * 靠 "<主身份键>#<接口名>" 的次级记录区分。无歧义的设备永远只用
+     * 主身份键，跨接口稳定；次级记录只在主身份已被另一台在线输出
+     * 占用时产生和命中。
+     */
+    char twin_key[768];
+    char name_esc[160];
+    uuid_key_escape(output->wlr_output->name, name_esc, sizeof(name_esc));
+    snprintf(twin_key, sizeof(twin_key), "%s#%s", key, name_esc);
 
     struct uuid_list list = {0};
     uuid_list_load(&list);
 
-    bool found = false;
-    bool migrate = false;
-    for (size_t i = 0; i < list.count; i++) {
-        if (list.items[i].id && strcmp(list.items[i].id, key) == 0 &&
-            uuid_format_valid(list.items[i].uuid)) {
-            memcpy(output->uuid, list.items[i].uuid, sizeof(output->uuid));
-            found = true;
-            break;
-        }
+    /*
+     * 查找顺序：本接口的次级记录 > 主身份记录 > 旧编码记录。
+     * 现行编码与旧编码靠条目的 fmt 字段区分——旧键文本可能恰好等于
+     * 另一台设备的现行键（model 含 "s:" 之类），只按文本匹配会把
+     * 别人的现行记录当旧记录迁走。
+     */
+    const struct uuid_entry *hit = uuid_list_find(&list, twin_key, 2);
+    bool from_twin = hit != NULL;
+    if (!hit) {
+        hit = uuid_list_find(&list, key, 2);
     }
-    if (!found && strcmp(legacy_key, key) != 0) {
-        for (size_t i = 0; i < list.count; i++) {
-            if (list.items[i].id && strcmp(list.items[i].id, legacy_key) == 0 &&
-                uuid_format_valid(list.items[i].uuid)) {
-                memcpy(output->uuid, list.items[i].uuid, sizeof(output->uuid));
-                found = true;
-                migrate = true;
-                break;
-            }
-        }
+    bool migrate = false;
+    if (!hit && strcmp(legacy_key, key) != 0) {
+        hit = uuid_list_find(&list, legacy_key, 0);
+        migrate = hit != NULL;
     }
 
     bool generated = false;
-    if (!found) {
+    if (hit) {
+        memcpy(output->uuid, hit->uuid, sizeof(output->uuid));
+    }
+    /*
+     * 唯一性闸门：命中的 uuid 若已被另一台在线输出占用（双胞胎共享
+     * 主身份、或注册表被手改出重复值），本输出改用新 uuid 并落到
+     * 次级记录，绝不覆盖主身份记录——否则先到者重连时就找不回
+     * 自己的 uuid。
+     */
+    if (!hit || uuid_taken_by_other(output)) {
         if (!uuid_generate(output->uuid)) {
             wlr_log(WLR_ERROR, "output %s: failed to generate uuid", output->wlr_output->name);
-            output->uuid[0] = '\0';
-            uuid_list_finish(&list);
-            return false;
-        }
-        generated = true;
-    }
-
-    /*
-     * 唯一性闸门：协议要求 uuid 在已连接输出间唯一。注册表被手改出
-     * 重复值、或旧编码碰撞残留时，后接入者重新生成，不与在线输出重号。
-     */
-    if (uuid_taken_by_other(output)) {
-        if (!uuid_generate(output->uuid)) {
-            wlr_log(WLR_ERROR, "output %s: failed to regenerate colliding uuid",
-                    output->wlr_output->name);
             output->uuid[0] = '\0';
             uuid_list_finish(&list);
             return false;
@@ -921,16 +936,29 @@ bool woodland_output_uuid_assign(struct woodland_output *output)
         return false;
     }
 
-    /* 合并落盘：同键（及迁移来源的旧键）条目替换，其余设备条目保留 */
+    /*
+     * 落盘目标：命中次级记录、或主身份记录已被他人（在线占用或存有
+     * 不同 uuid）占有时写次级记录；否则写主身份记录。迁移时旧条目
+     * 原地改写为目标键 + fmt=2。
+     */
+    const struct uuid_entry *primary = uuid_list_find(&list, key, 2);
+    bool primary_owned = primary && strcmp(primary->uuid, output->uuid) != 0;
+    const char *save_key = (from_twin || primary_owned) ? twin_key : key;
+
     bool replaced = false;
     for (size_t i = 0; i < list.count; i++) {
-        if (list.items[i].id &&
-            (strcmp(list.items[i].id, key) == 0 ||
-             (migrate && strcmp(list.items[i].id, legacy_key) == 0))) {
+        if (!list.items[i].id) {
+            continue;
+        }
+        bool same_target = list.items[i].fmt == 2 && strcmp(list.items[i].id, save_key) == 0;
+        bool migration_source = migrate && list.items[i].fmt != 2 &&
+                                strcmp(list.items[i].id, legacy_key) == 0;
+        if (same_target || migration_source) {
             free(list.items[i].id);
-            list.items[i].id = strdup(key);
+            list.items[i].id = strdup(save_key);
             free(list.items[i].uuid);
             list.items[i].uuid = strdup(output->uuid);
+            list.items[i].fmt = 2;
             replaced = true;
             break;
         }
@@ -940,8 +968,9 @@ bool woodland_output_uuid_assign(struct woodland_output *output)
             realloc(list.items, (list.count + 1) * sizeof(struct uuid_entry));
         if (grown) {
             list.items = grown;
-            list.items[list.count].id = strdup(key);
+            list.items[list.count].id = strdup(save_key);
             list.items[list.count].uuid = strdup(output->uuid);
+            list.items[list.count].fmt = 2;
             list.count++;
         }
     }
