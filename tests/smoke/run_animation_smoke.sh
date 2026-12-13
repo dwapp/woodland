@@ -29,7 +29,7 @@ export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
 export HOME="$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/woodland"
 # 淡入拉到 600ms，给采样留出足够宽的窗口
-printf '[animation]\nenabled = true\n[animation.open]\nenabled = true\nduration_ms = 600\n' \
+printf '[animation]\nenabled = true\n[animation.open]\nenabled = true\nduration_ms = 600\n[animation.geometry]\nenabled = true\nduration_ms = 600\n' \
     > "$XDG_CONFIG_HOME/woodland/config.toml"
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 
@@ -77,7 +77,30 @@ while :; do
     sleep 0.05
 done
 
-echo "== 4. invariants =="
+echo "== 4. maximize: logical geometry jumps, rendering slides =="
+ID="$("$WCTL" -s "$SOCK" get_tree | jq -r '.views[0].id')"
+"$WCTL" -s "$SOCK" maximize "$ID" 1 | jq -e '.ok == true' >/dev/null || smoke_fail "maximize failed"
+TREE2="$("$WCTL" -s "$SOCK" get_tree)" || smoke_fail "get_tree after maximize failed"
+echo "$TREE2" | jq -e '.views[0].maximized == true' >/dev/null || smoke_fail "not maximized"
+# 逻辑几何立刻是目标值（§4.2）；动画期间 self_check 不能报错位
+"$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "self_check failed during geometry animation"
+mx="$(echo "$TREE2" | jq -r '.views[0].content[0]')"
+my="$(echo "$TREE2" | jq -r '.views[0].content[1]')"
+PX_G="$("$WCTL" -s "$SOCK" pixel "$((mx + 5))" "$((my + 5))")" || smoke_fail "pixel failed: ${PX_G:-}"
+if [ "$(echo "$PX_G" | jq -r '.hex')" = "#333333" ]; then
+    smoke_fail "window already at target right after maximize; geometry tween not running: $PX_G"
+fi
+_i=0
+while :; do
+    PX_G="$("$WCTL" -s "$SOCK" pixel "$((mx + 5))" "$((my + 5))" 2>&1 || true)"
+    [ "$(echo "$PX_G" | jq -r '.hex // empty' 2>/dev/null)" = "#333333" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "geometry tween never reached target: $PX_G"
+    sleep 0.05
+done
+
+echo "== 5. invariants =="
 "$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
     || smoke_fail "self_check failed after fade-in"
 "$WCTL" -s "$SOCK" ping | jq -e '.ok == true' >/dev/null \

@@ -20,6 +20,13 @@ struct woodland_view;
  */
 struct woodland_view_anim {
     struct woodland_anim_tween opacity;
+    /*
+     * P1 几何补间：逻辑位置（scene_tree）立即到位，root_tree 带一个渲染偏移，
+     * 从 (geo_dx0, geo_dy0) 按曲线收敛到 0。geometry.current 是进度 [0,1]。
+     */
+    struct woodland_anim_tween geometry;
+    int geo_dx0, geo_dy0;
+    int geo_dx, geo_dy; /* 当前已写入 root_tree 的偏移 */
     struct woodland_output *driver;
 };
 
@@ -29,6 +36,14 @@ struct woodland_view_anim {
  * 什么都不改（行为与今天逐字节一致）。
  */
 void woodland_view_anim_begin_open(struct woodland_view *view);
+
+struct wlr_box;
+/*
+ * 外框从 from 落到 to 之后调用（逻辑几何已应用）：开始位置补间。
+ * 动画关闭、全屏、交互拖动中、窗口未 map 或位置没变时什么都不做。
+ */
+void woodland_view_anim_begin_geometry(struct woodland_view *view, const struct wlr_box *from,
+                                       const struct wlr_box *to);
 
 /* 视图销毁/卸载时清状态（driver 置 NULL，tween 停止）。 */
 void woodland_view_anim_cancel(struct woodland_view *view);

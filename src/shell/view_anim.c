@@ -90,12 +90,67 @@ void woodland_view_anim_begin_open(struct woodland_view *view)
     }
 }
 
+static void view_set_geo_offset(struct woodland_view *view, int dx, int dy)
+{
+    view->anim.geo_dx = dx;
+    view->anim.geo_dy = dy;
+    if (view->root_tree) {
+        wlr_scene_node_set_position(&view->root_tree->node, dx, dy);
+    }
+}
+
+static void schedule_all_outputs(struct woodland_server *server)
+{
+    struct woodland_output *out;
+    wl_list_for_each(out, &server->outputs, link)
+    {
+        if (out->wlr_output && out->wlr_output->enabled && !out->destroying) {
+            wlr_output_schedule_frame(out->wlr_output);
+        }
+    }
+}
+
+void woodland_view_anim_begin_geometry(struct woodland_view *view, const struct wlr_box *from,
+                                       const struct wlr_box *to)
+{
+    if (!view || !from || !to || !view->server || !view->server->config || !view->root_tree) {
+        return;
+    }
+    const struct woodland_config_animation *a = &view->server->config->animation;
+    bool want = a->enabled && a->geometry.enabled && a->geometry.duration_ms > 0 &&
+                view->mapped && !woodland_view_is_fullscreen(view) &&
+                view->server->grabbed_view != view && from->width > 0 && from->height > 0 &&
+                view->scene_tree && woodland_view_root_node(view)->enabled;
+    /* 起点是“当前看到的位置”：旧逻辑位置 + 正在进行的偏移，中途再触发不跳变 */
+    int dx0 = from->x + view->anim.geo_dx - to->x;
+    int dy0 = from->y + view->anim.geo_dy - to->y;
+    if (!want || (dx0 == 0 && dy0 == 0)) {
+        if (view->anim.geometry.running || view->anim.geo_dx || view->anim.geo_dy) {
+            view->anim.geometry.running = false;
+            view_set_geo_offset(view, 0, 0);
+        }
+        return;
+    }
+    view->anim.geo_dx0 = dx0;
+    view->anim.geo_dy0 = dy0;
+    woodland_anim_tween_init(&view->anim.geometry, 0.0);
+    woodland_anim_tween_begin(&view->anim.geometry, 1.0, a->geometry.duration_ms,
+                              woodland_anim_now_ms());
+    view->anim.driver = NULL;
+    view_set_geo_offset(view, dx0, dy0);
+    schedule_all_outputs(view->server);
+}
+
 void woodland_view_anim_cancel(struct woodland_view *view)
 {
     if (!view) {
         return;
     }
     view->anim.opacity.running = false;
+    view->anim.geometry.running = false;
+    if (view->anim.geo_dx || view->anim.geo_dy) {
+        view_set_geo_offset(view, 0, 0);
+    }
     view->anim.driver = NULL;
 }
 
@@ -107,7 +162,7 @@ bool woodland_animation_active(const struct woodland_server *server)
     const struct woodland_view *view;
     wl_list_for_each(view, &server->views, link)
     {
-        if (view->anim.opacity.running) {
+        if (view->anim.opacity.running || view->anim.geometry.running) {
             return true;
         }
     }
@@ -125,7 +180,7 @@ bool woodland_animation_tick(struct woodland_server *server, struct woodland_out
     struct woodland_view *view;
     wl_list_for_each(view, &server->views, link)
     {
-        if (!view->anim.opacity.running) {
+        if (!view->anim.opacity.running && !view->anim.geometry.running) {
             continue;
         }
         /* 一个 tween 只由一个输出的 frame 推进：先到先认领，其余输出跳过 */
@@ -143,9 +198,18 @@ bool woodland_animation_tick(struct woodland_server *server, struct woodland_out
             any = true;
             continue;
         }
-        woodland_anim_tween_tick(&view->anim.opacity, &a->curve, now);
-        view_apply_opacity(view);
-        if (!view->anim.opacity.running) {
+        if (view->anim.opacity.running) {
+            woodland_anim_tween_tick(&view->anim.opacity, &a->curve, now);
+            view_apply_opacity(view);
+        }
+        if (view->anim.geometry.running) {
+            woodland_anim_tween_tick(&view->anim.geometry, &a->geometry_curve, now);
+            /* 进度可能过冲：偏移允许越过目标一点（弹性曲线），这是期望的观感 */
+            double rest = view->anim.geometry.running ? 1.0 - view->anim.geometry.current : 0.0;
+            view_set_geo_offset(view, (int)(view->anim.geo_dx0 * rest),
+                                (int)(view->anim.geo_dy0 * rest));
+        }
+        if (!view->anim.opacity.running && !view->anim.geometry.running) {
             view->anim.driver = NULL;
         }
         any = true;
