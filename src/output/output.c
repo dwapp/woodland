@@ -373,6 +373,11 @@ static void handle_destroy(struct wl_listener *listener, void *data)
                        wl_list_length(&server->outputs));
 
     woodland_magnifier_output_destroyed(server, output);
+    /* 动画 driver 是借用指针：释放前必须摘掉，否则下一帧 tick 会读已释放的 output */
+    const struct woodland_animation_ops *anim = server->hooks.animation;
+    if (anim && anim->output_destroyed) {
+        anim->output_destroyed(server, output);
+    }
 
     free(output);
     (void)data;

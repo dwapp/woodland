@@ -135,6 +135,7 @@ static void handle_new_output_broadcast(struct wl_listener *listener, void *data
 static const struct woodland_animation_ops animation_ops = {
     .tick = woodland_animation_tick,
     .active = woodland_animation_active,
+    .output_destroyed = woodland_animation_output_destroyed,
 };
 
 static const struct woodland_config_ops config_ops = {

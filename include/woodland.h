@@ -158,6 +158,8 @@ struct woodland_animation_ops {
     bool (*tick)(struct woodland_server *server, struct woodland_output *output);
     /** 是否有动画在跑（commit 期据此抑制 direct scanout）。 */
     bool (*active)(const struct woodland_server *server);
+    /** output 释放前调用：清掉以它为 driver 的 tween，并让存活输出接着推进。 */
+    void (*output_destroyed)(struct woodland_server *server, struct woodland_output *output);
 };
 
 struct woodland_hooks {

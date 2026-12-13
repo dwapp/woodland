@@ -219,7 +219,9 @@ void shell_view_apply_snap(struct woodland_view *view)
         woodland_snap_preview_destroy(server);
     }
     view->pending_snap_edges = 0;
+    view->anim.grab_commit = true;
     enum woodland_view_transition_result res = woodland_view_set_snap(view, edges, target_wo);
+    view->anim.grab_commit = false;
     if (!woodland_view_transition_ok(res)) {
         /* 松手贴边失败不会反映在别处：几何没变、也没有 view_changed，
          * 排查时只能靠这条轨迹区分"没走到这"与"走到了但被拒"。 */
