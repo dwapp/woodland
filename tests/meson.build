@@ -489,6 +489,47 @@ if get_option('test').enabled()
          timeout: 60)
   endif
 
+  # treeland-output-uuid(+head)：双入口 uuid 一致性与重启持久化。
+  # wlr-output-management 的 xml 同上只认系统 wlr-protocols；uuid 两份
+  # xml 是仓库内副本。缺任一就不注册。
+  uuid_xml = meson.project_source_root() / 'protocols' / 'treeland' / 'treeland-output-uuid-unstable-v1.xml'
+  uuid_head_xml = meson.project_source_root() / 'protocols' / 'treeland' / 'treeland-output-uuid-head-unstable-v1.xml'
+  if fs.exists(om_xml) and fs.exists(uuid_xml) and fs.exists(uuid_head_xml) and wayland_client_dep.found() and wayland_scanner.found()
+    uuid_probe_srcs = ['smoke/output_uuid_probe.c',
+      custom_target('output-uuid-client-header',
+        input: uuid_xml, output: 'treeland-output-uuid-unstable-v1-client-protocol.h',
+        command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+      custom_target('output-uuid-client-code',
+        input: uuid_xml, output: 'treeland-output-uuid-unstable-v1-protocol.c',
+        command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+      custom_target('output-uuid-head-client-header',
+        input: uuid_head_xml, output: 'treeland-output-uuid-head-unstable-v1-client-protocol.h',
+        command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+      custom_target('output-uuid-head-client-code',
+        input: uuid_head_xml, output: 'treeland-output-uuid-head-unstable-v1-protocol.c',
+        command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+      # 前缀与 output_mgmt_probe 的 wlr-output-management 目标错开：
+      # 同一个 build 目录里 custom_target 的输出名不能重复。
+      custom_target('uuid-wlr-output-management-client-header',
+        input: om_xml, output: 'uuid-wlr-output-management-client-protocol.h',
+        command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+      custom_target('uuid-wlr-output-management-client-code',
+        input: om_xml, output: 'uuid-wlr-output-management-unstable-v1-protocol.c',
+        command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+    ]
+    uuid_probe = executable('output_uuid_probe', uuid_probe_srcs,
+                            dependencies: [wayland_client_dep])
+    test('smoke-output-uuid',
+         find_program('sh'),
+         args: [meson.current_source_dir() / 'smoke' / 'run_output_uuid_smoke.sh',
+                woodland_bin.full_path(),
+                uuid_probe.full_path(),
+                wctl_bin.full_path()],
+         suite: ['smoke'],
+         is_parallel: false,
+         timeout: 90)
+  endif
+
   if not is_disabler(xoverride_bin) and get_option('xwayland').allowed()
     test('smoke-xwayland',
          find_program('sh'),

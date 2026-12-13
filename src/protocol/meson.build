@@ -26,7 +26,9 @@ foreach p : [['treeland-decoration-unstable-v1', 'treeland-decoration'],
              ['treeland-remote-subsurface-unstable-v1', 'treeland-remote-subsurface'],
              ['treeland-dde-shell-unstable-v2', 'treeland-dde-shell'],
              ['treeland-wine-window-management-unstable-v1', 'treeland-wine-window-management'],
-             ['treeland-wine-window-state-unstable-v1', 'treeland-wine-window-state']]
+             ['treeland-wine-window-state-unstable-v1', 'treeland-wine-window-state'],
+             ['treeland-output-uuid-unstable-v1', 'treeland-output-uuid'],
+             ['treeland-output-uuid-head-unstable-v1', 'treeland-output-uuid-head']]
   proto_xml = treeland_xml_dir / (p[0] + '.xml')
   # 服务端只需要 header + 接口表：server-header 给实现用的函数声明，
   # private-code 给 wl_interface 定义（客户端桩代码一概不生成）
@@ -51,6 +53,15 @@ proto_srcs += custom_target('xdg-shell-server-code',
   input: xdg_shell_xml, output: 'xdg-shell-protocol.c',
   command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
 
+# treeland-output-uuid-head 的 get_uuid 以 zwlr_output_head_v1 为参数，
+# 生成的接口表引用 zwlr_output_head_v1_interface；wlroots 不导出该符号，
+# 必须自己生成一份 private-code 才能链接。XML 用仓库内副本（理由与同步
+# 办法见 protocols/wlr/README.md），只需要接口表，不生成服务端头文件。
+wlr_output_mgmt_xml = meson.project_source_root() / 'protocols' / 'wlr' / 'wlr-output-management-unstable-v1.xml'
+proto_srcs += custom_target('wlr-output-management-server-code',
+  input: wlr_output_mgmt_xml, output: 'wlr-output-management-unstable-v1-protocol.c',
+  command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+
 protocol_lib = static_library('woodland-protocol',
   'protocol.c',
   'idle.c',
@@ -73,6 +84,7 @@ protocol_lib = static_library('woodland-protocol',
   'dde_shell.c',
   'wine_window_management.c',
   'wine_window_state.c',
+  'output_uuid.c',
   proto_srcs,
   # '.'：生成的头文件落在 build/src/protocol/，就近取
   include_directories: [woodland_inc, include_directories('.')],

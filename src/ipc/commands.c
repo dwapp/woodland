@@ -100,7 +100,7 @@ static const struct ipc_field_doc get_tree_fields[] = {
     {"effects", "bool", "[effects] enabled: runtime effects master switch"},
     {"effects_blur", "bool", "[effects] enabled && blur: runtime blur capability"},
     {"outputs", "obj[]",
-     "name, enabled, box[x,y,w,h], workarea, width, "
+     "name, uuid (str|null), enabled, box[x,y,w,h], workarea, width, "
      "height, scale (per-mille), tearing_allowed"},
     {"workspace", "obj", "current: str, current_id: str, all: str[], all_ids: str[]"},
     {"compositor_action", "obj",
@@ -558,6 +558,7 @@ static void append_outputs(struct woodland_server *server, struct woodland_json 
         struct woodland_json_obj obj;
         woodland_json_obj_open(&obj, out);
         woodland_json_obj_str(&obj, "name", wo->wlr_output->name);
+        woodland_json_obj_str(&obj, "uuid", wo->uuid[0] ? wo->uuid : NULL);
         woodland_json_obj_bool(&obj, "enabled", wo->wlr_output->enabled);
 
         if (server->output_layout) {

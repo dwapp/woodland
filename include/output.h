@@ -39,6 +39,12 @@ struct woodland_output {
     struct wl_listener request_state;
     struct wl_listener commit;
     struct wl_listener destroy;
+    /*
+     * treeland-output-uuid 的稳定标识（36 字节小写连字符格式 + NUL）。
+     * 接入时由 output-uuids.json 恢复或现生成并立即落盘，物理设备
+     * 生命周期内不变。协议层只读这个字段，不持有输出指针。
+     */
+    char uuid[37];
 };
 
 bool woodland_output_init(struct woodland_server *server);
@@ -60,5 +66,16 @@ bool woodland_output_get_tearing_allowance(struct woodland_output *output);
 
 /** 渲染并提交输出（包含撕裂判定与回退） */
 bool woodland_output_commit(struct woodland_output *output);
+
+/** 按 treeland-output-uuid 的 uuid 查已连接输出；未找到返回 NULL。 */
+struct woodland_output *woodland_output_by_uuid(struct woodland_server *server,
+                                                const char *uuid);
+
+/**
+ * 为新接入输出赋 uuid：优先恢复 output-uuids.json 中已存值（格式合法
+ * 才用），否则生成随机 v4 uuid 并合并落盘。返回 true 表示本次新生成。
+ * 调用方应在输出入链后、广播 wl_output 前调用。
+ */
+bool woodland_output_uuid_assign(struct woodland_output *output);
 
 #endif

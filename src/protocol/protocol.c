@@ -102,6 +102,10 @@ bool woodland_protocol_init(struct woodland_server *server) {
     if (!woodland_proto_output_init(proto)) {
         return false;
     }
+    /* 输出 uuid 只依赖 server->outputs，紧跟输出族建好 */
+    if (!woodland_proto_output_uuid_init(proto)) {
+        return false;
+    }
     if (!woodland_proto_input_init(proto)) {
         return false;
     }
@@ -215,6 +219,7 @@ void woodland_protocol_finish(struct woodland_server *server)
     woodland_proto_tearing_finish(proto);
     woodland_proto_window_finish(proto);
     woodland_proto_input_finish(proto);
+    woodland_proto_output_uuid_finish(proto);
     woodland_proto_output_finish(proto);
     woodland_proto_idle_finish(proto);
 
