@@ -47,8 +47,11 @@ static void anim_parse_event(const struct toml_doc *doc, const char *path,
         return;
     }
     ev->enabled = toml_get_bool(tbl, "enabled", ev->enabled);
-    if (toml_get(tbl, "duration_ms")) {
-        anim_parse_ms(toml_get_int(tbl, "duration_ms", ev->duration_ms), &ev->duration_ms);
+    const struct toml_value *dur = toml_get(tbl, "duration_ms");
+    if (dur && dur->type == TOML_INT) {
+        anim_parse_ms(dur->i, &ev->duration_ms);
+    } else if (dur) {
+        wlr_log(WLR_INFO, "config: [animation] duration_ms must be an integer, ignored");
     }
 }
 
@@ -518,8 +521,11 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
     if (anim) {
         cfg->animation.enabled = toml_get_bool(anim, "enabled", cfg->animation.enabled);
         uint32_t g;
-        if (toml_get(anim, "duration_ms") &&
-            anim_parse_ms(toml_get_int(anim, "duration_ms", cfg->animation.duration_ms), &g)) {
+        const struct toml_value *gdur = toml_get(anim, "duration_ms");
+        if (gdur && gdur->type != TOML_INT) {
+            wlr_log(WLR_INFO, "config: [animation] duration_ms must be an integer, ignored");
+        }
+        if (gdur && gdur->type == TOML_INT && anim_parse_ms(gdur->i, &g)) {
             /* 有效的显式全局时长是各事件的默认值，无论对应子表是否存在；
              * 越界则整段跳过，各事件保持各自内置默认 */
             cfg->animation.duration_ms = g;

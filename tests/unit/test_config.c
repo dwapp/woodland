@@ -392,6 +392,15 @@ static void test_animation_config(void)
     assert(c->animation.duration_ms == 160 && c->animation.open.duration_ms == 120);
     woodland_config_destroy(c);
 
+    /* 类型不对（字符串/浮点）的时长不算显式给出：各事件保持内置默认（review #141） */
+    c = parse_anim("[animation]\nduration_ms = \"300\"\n");
+    assert(c->animation.duration_ms == 160 && c->animation.open.duration_ms == 120);
+    assert(c->animation.close.duration_ms == 140);
+    woodland_config_destroy(c);
+    c = parse_anim("[animation.open]\nduration_ms = 12.5\n");
+    assert(c->animation.open.duration_ms == 120);
+    woodland_config_destroy(c);
+
     /* 总开关与曲线 */
     c = parse_anim("[animation]\nenabled = false\ncurve = \"linear\"\n");
     assert(!c->animation.enabled && c->animation.curve.kind == WOODLAND_ANIM_LINEAR);
