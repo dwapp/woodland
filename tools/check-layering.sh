@@ -87,7 +87,7 @@ check_public_headers() {
 # 下层模块只能通过公开 API / server 钩子工作，不能把协议头拖进来。
 # 例外：src/seat 是键盘输入到全局快捷键的转发链，src/ipc 是调试查询层，
 # 两者按设计直接调用 protocol.h。
-LAYER_DIRS="util ui trace output cursor dnd capture ssd effect workspace ime
+LAYER_DIRS="util ui trace anim output cursor dnd capture ssd effect workspace ime
 session_lock layer shell"
 
 for dir in $LAYER_DIRS; do

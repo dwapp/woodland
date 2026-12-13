@@ -13,6 +13,45 @@
 #include <unistd.h>
 #include <wlr/util/log.h>
 
+/* [animation] 时长统一 clamp 到 [0,1000];越界视为无效,保留原值 */
+static uint32_t anim_clamp_ms(int64_t v, uint32_t def)
+{
+    if (v < 0 || v > 1000) {
+        wlr_log(WLR_INFO, "config: [animation] duration_ms out of range [0,1000], ignored");
+        return def;
+    }
+    return (uint32_t)v;
+}
+
+/* 曲线串无效时保留原曲线,并记一条日志 */
+static void anim_parse_curve(const char *text, struct woodland_anim_curve *curve)
+{
+    if (!text) {
+        return;
+    }
+    if (!woodland_anim_curve_parse(text, curve)) {
+        wlr_log(WLR_INFO, "config: [animation] unknown curve '%s', keeping default", text);
+    }
+}
+
+/* 子表 [animation.<event>]:enabled / duration_ms;未给时长则继承全局默认 */
+static void anim_parse_event(const struct toml_doc *doc, const char *path,
+                             struct woodland_config_animation_event *ev, uint32_t global_ms)
+{
+    const struct toml_table *tbl = toml_find_table(doc, path);
+    if (!tbl) {
+        return;
+    }
+    ev->enabled = toml_get_bool(tbl, "enabled", ev->enabled);
+    if (toml_get(tbl, "duration_ms")) {
+        ev->duration_ms = anim_clamp_ms(toml_get_int(tbl, "duration_ms", ev->duration_ms),
+                                        ev->duration_ms);
+    } else if (global_ms != 160) {
+        /* 全局时长被用户改过且子表没单独写:跟随全局 */
+        ev->duration_ms = global_ms;
+    }
+}
+
 static uint32_t parse_color(const char *hex, uint32_t def)
 {
     if (!hex || *hex != '#') {
@@ -130,6 +169,16 @@ void woodland_config_default_init(struct woodland_config *config)
     config->effects.shadow_offset_x = 0;
     config->effects.shadow_offset_y = 4;
     config->effects.shadow_color = 0x4D000000; /* #0000004d */
+
+    /* [animation]:默认开,时长克制;workspace 过渡(P3)默认关 */
+    config->animation.enabled = true;
+    config->animation.duration_ms = 160;
+    config->animation.curve = (struct woodland_anim_curve){.kind = WOODLAND_ANIM_EASE_OUT_CUBIC};
+    config->animation.open = (struct woodland_config_animation_event){true, 120};
+    config->animation.close = (struct woodland_config_animation_event){true, 140};
+    config->animation.geometry = (struct woodland_config_animation_event){true, 180};
+    config->animation.workspace = (struct woodland_config_animation_event){false, 200};
+    config->animation.geometry_curve = config->animation.curve;
 
     /* [xwayland] */
     config->xwayland.scale_filter = WOODLAND_SCALE_FILTER_SMART;
@@ -463,6 +512,25 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
         }
         cfg->effects.shadow_color =
             parse_color(toml_get_string(fx, "shadow_color", NULL), cfg->effects.shadow_color);
+    }
+    /* 6b. [animation]:总开关 + 每事件子表,时长统一 clamp [0,1000] */
+    const struct toml_table *anim = toml_find_table(doc, "animation");
+    if (anim) {
+        cfg->animation.enabled = toml_get_bool(anim, "enabled", cfg->animation.enabled);
+        cfg->animation.duration_ms = anim_clamp_ms(
+            toml_get_int(anim, "duration_ms", cfg->animation.duration_ms), cfg->animation.duration_ms);
+        anim_parse_curve(toml_get_string(anim, "curve", NULL), &cfg->animation.curve);
+        cfg->animation.geometry_curve = cfg->animation.curve;
+    }
+    anim_parse_event(doc, "animation.open", &cfg->animation.open, cfg->animation.duration_ms);
+    anim_parse_event(doc, "animation.close", &cfg->animation.close, cfg->animation.duration_ms);
+    anim_parse_event(doc, "animation.geometry", &cfg->animation.geometry, cfg->animation.duration_ms);
+    anim_parse_event(doc, "animation.workspace", &cfg->animation.workspace, cfg->animation.duration_ms);
+    {
+        const struct toml_table *geo = toml_find_table(doc, "animation.geometry");
+        if (geo) {
+            anim_parse_curve(toml_get_string(geo, "curve", NULL), &cfg->animation.geometry_curve);
+        }
     }
     /* 7. [xwayland] */
     const struct toml_table *xwl = toml_find_table(doc, "xwayland");

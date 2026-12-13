@@ -6,4 +6,4 @@ config_lib = static_library('woodland-config', [
   ],
   include_directories: woodland_inc,
   dependencies: [scene_deps, wayland_server, xkbcommon],
-  link_with: [magnifier_lib])
+  link_with: [magnifier_lib, anim_lib])

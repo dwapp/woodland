@@ -24,7 +24,7 @@ make_tree() {
     dir="$1"
     rm -rf "$dir"
     mkdir -p "$dir/src/ui" "$dir/src/layer" "$dir/src/util" \
-             "$dir/src/trace" "$dir/src/output" "$dir/src/cursor" "$dir/src/dnd" \
+             "$dir/src/trace" "$dir/src/anim" "$dir/src/output" "$dir/src/cursor" "$dir/src/dnd" \
              "$dir/src/capture" "$dir/src/ssd" "$dir/src/effect" "$dir/src/workspace" \
              "$dir/src/ime" "$dir/src/session_lock" \
              "$dir/include/util" "$dir/src/shell" "$dir/src/protocol"

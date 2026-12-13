@@ -11,6 +11,7 @@
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/util/log.h>
 
+#include "anim.h"
 #include "magnifier.h"
 #include "output.h"
 #include "scene.h"
@@ -54,17 +55,15 @@ static double clampd(double v, double lo, double hi)
     return v < lo ? lo : (v > hi ? hi : v);
 }
 
+/* 时钟与缓动已提取到 src/anim,行为不变 */
 static int64_t now_mono_ms(void)
 {
-    struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
-    return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+    return woodland_anim_now_ms();
 }
 
 static double ease_out_cubic(double t)
 {
-    t = clampd(t, 0.0, 1.0);
-    return 1.0 - (1.0 - t) * (1.0 - t) * (1.0 - t);
+    return woodland_anim_ease_out_cubic(t);
 }
 
 /*
