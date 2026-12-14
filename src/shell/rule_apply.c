@@ -172,19 +172,16 @@ static void apply_always_on_top(struct woodland_view *view, enum woodland_tri wa
 static void apply_skip_taskbar(struct woodland_view *view, enum woodland_tri want_prev,
                                enum woodland_tri want)
 {
-    (void)want_prev;
-    (void)view;
-    (void)want;
     /*
-     * TODO(rules): 本版不实现。
-     *
-     * xdg-shell 没有"客户端可设的 skip_taskbar"请求（那是 X11 的
-     * _NET_WM_STATE_SKIP_TASKBAR，由客户端自己设、合成器读到），所以规则
-     * 驱动的"不进任务栏"没有协议写入口。可行的接缝是把结论写进
-     * woodland_view_wants_foreign_toplevel()（那里已经有 dde_shell 的
-     * skip_flags 判据），但这属于 P1，需要先把 policy 的"意图"和
-     * "协议事实"分清。现在留空，policy 里的值仍然可被 wctl 观察。
+     * 结论由 woodland_view_wants_foreign_toplevel() 读 policy 得出，这里只负责
+     * 让任务栏句柄跟上：map 前 mapped == false，update 是空操作（句柄由
+     * map 流程按同一判据创建）；map 后的晚到重求值会在这里创建/销毁句柄。
      */
+    if (want_prev == want) {
+        return;
+    }
+    woodland_view_update_taskbar_presence(view);
+    woodland_trace_add("rule", view->id, "skip_taskbar %d->%d", want_prev, want);
 }
 
 static void apply_minimized(struct woodland_view *view, enum woodland_tri want)

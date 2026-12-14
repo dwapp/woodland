@@ -293,6 +293,14 @@ bool woodland_view_wants_foreign_toplevel(const struct woodland_view *view)
     if (view->tag_kind != WOODLAND_VIEW_TAG_NONE) {
         return false;
     }
+    /*
+     * 规则 skip_taskbar = true：xdg-shell 没有客户端可设的 skip_taskbar 请求，
+     * 规则的"不进任务栏"只能落在这里。只认 TRUE：FALSE 表示"不干预"而不是
+     * "强制进任务栏"，不能覆盖客户端自己设的 X11 skip_taskbar / window_type。
+     */
+    if (view->policy.skip_taskbar == WOODLAND_TRI_TRUE) {
+        return false;
+    }
     if (view->type == WOODLAND_VIEW_XDG) {
         return true;
     }
