@@ -56,6 +56,8 @@ static const char *decoration_name(enum woodland_rule_decoration d)
         return "server";
     case WOODLAND_RULE_DECO_CLIENT:
         return "client";
+    case WOODLAND_RULE_DECO_NONE:
+        return "none";
     }
     return "?";
 }
@@ -70,8 +72,14 @@ void woodland_rule_set_init(struct woodland_rule_set *set,
     set->count = rules ? count : 0;
 }
 
-/* 取某条规则在这一个属性上给出的三态值；decoration 单独处理 */
-static enum woodland_tri tri_for_prop(const struct woodland_window_rule *rule,
+/*
+ * 取某条规则在这一个属性上给出的值，用 int 作合并载体：0 恒为"未设置"，不参与竞争。
+ * 三态属性直接用 enum woodland_tri 的值（UNSET=0/FALSE=1/TRUE=2）；decoration 直接用
+ * enum woodland_rule_decoration 的值（UNSET=0/SERVER/CLIENT/NONE）。合并循环只关心
+ * "是不是 0"和"谁的 priority 高"，不关心取值含义，所以两种取值域可以共用一条通道，
+ * 不必为第四个值去扭曲三态编码。
+ */
+static int tri_for_prop(const struct woodland_window_rule *rule,
                                       enum woodland_policy_prop prop)
 {
     const struct woodland_rule_effects *e = &rule->effects;
@@ -89,16 +97,7 @@ static enum woodland_tri tri_for_prop(const struct woodland_window_rule *rule,
     case WOODLAND_POLICY_PROP_SKIP_TASKBAR:
         return e->skip_taskbar;
     case WOODLAND_POLICY_PROP_DECORATION:
-        /* decoration 用三态编码同一套合并：UNSET/SERVER/CLIENT 一一对应 */
-        switch (e->decoration) {
-        case WOODLAND_RULE_DECO_UNSET:
-            return WOODLAND_TRI_UNSET;
-        case WOODLAND_RULE_DECO_SERVER:
-            return WOODLAND_TRI_FALSE; /* SERVER == 不要 CSD */
-        case WOODLAND_RULE_DECO_CLIENT:
-            return WOODLAND_TRI_TRUE; /* CLIENT == 要 CSD */
-        }
-        return WOODLAND_TRI_UNSET;
+        return (int)e->decoration;
     case WOODLAND_POLICY_PROP_COUNT:
         break;
     }
@@ -106,32 +105,29 @@ static enum woodland_tri tri_for_prop(const struct woodland_window_rule *rule,
 }
 
 static void store_prop(struct woodland_view_policy *out, enum woodland_policy_prop prop,
-                       enum woodland_tri value, int32_t rule_index, int32_t priority)
+                       int value, int32_t rule_index, int32_t priority)
 {
     switch (prop) {
     case WOODLAND_POLICY_PROP_FLOATING:
-        out->floating = value;
+        out->floating = (enum woodland_tri)value;
         break;
     case WOODLAND_POLICY_PROP_MAXIMIZED:
-        out->maximized = value;
+        out->maximized = (enum woodland_tri)value;
         break;
     case WOODLAND_POLICY_PROP_FULLSCREEN:
-        out->fullscreen = value;
+        out->fullscreen = (enum woodland_tri)value;
         break;
     case WOODLAND_POLICY_PROP_MINIMIZED:
-        out->minimized = value;
+        out->minimized = (enum woodland_tri)value;
         break;
     case WOODLAND_POLICY_PROP_ALWAYS_ON_TOP:
-        out->always_on_top = value;
+        out->always_on_top = (enum woodland_tri)value;
         break;
     case WOODLAND_POLICY_PROP_SKIP_TASKBAR:
-        out->skip_taskbar = value;
+        out->skip_taskbar = (enum woodland_tri)value;
         break;
     case WOODLAND_POLICY_PROP_DECORATION:
-        /* 反向映射回 decoration：TRI_FALSE == SERVER(不要 CSD)，TRI_TRUE == CLIENT */
-        out->decoration = (value == WOODLAND_TRI_TRUE)     ? WOODLAND_RULE_DECO_CLIENT
-                          : (value == WOODLAND_TRI_FALSE)  ? WOODLAND_RULE_DECO_SERVER
-                                                           : WOODLAND_RULE_DECO_UNSET;
+        out->decoration = (enum woodland_rule_decoration)value;
         break;
     case WOODLAND_POLICY_PROP_COUNT:
         return;
@@ -141,7 +137,7 @@ static void store_prop(struct woodland_view_policy *out, enum woodland_policy_pr
 }
 
 /* policy 里某个属性当前的三态编码（explain 用，不重复实现一遍合并） */
-static enum woodland_tri tri_from_policy(const struct woodland_view_policy *policy,
+static int tri_from_policy(const struct woodland_view_policy *policy,
                                          enum woodland_policy_prop prop)
 {
     switch (prop) {
@@ -158,15 +154,7 @@ static enum woodland_tri tri_from_policy(const struct woodland_view_policy *poli
     case WOODLAND_POLICY_PROP_SKIP_TASKBAR:
         return policy->skip_taskbar;
     case WOODLAND_POLICY_PROP_DECORATION:
-        switch (policy->decoration) {
-        case WOODLAND_RULE_DECO_UNSET:
-            return WOODLAND_TRI_UNSET;
-        case WOODLAND_RULE_DECO_SERVER:
-            return WOODLAND_TRI_FALSE;
-        case WOODLAND_RULE_DECO_CLIENT:
-            return WOODLAND_TRI_TRUE;
-        }
-        return WOODLAND_TRI_UNSET;
+        return (int)policy->decoration;
     case WOODLAND_POLICY_PROP_COUNT:
         break;
     }
@@ -227,8 +215,8 @@ void woodland_rule_evaluate(const struct woodland_rule_set *set,
         out->any_matched = true;
 
         for (int p = 0; p < WOODLAND_POLICY_PROP_COUNT; p++) {
-            enum woodland_tri v = tri_for_prop(rule, (enum woodland_policy_prop)p);
-            if (v == WOODLAND_TRI_UNSET) {
+            int v = tri_for_prop(rule, (enum woodland_policy_prop)p);
+            if (v == 0) {
                 continue; /* 未设置根本不参与竞争 */
             }
             /*
@@ -320,13 +308,13 @@ size_t woodland_rule_explain(const struct woodland_rule_set *set,
 
     for (int p = 0; p < WOODLAND_POLICY_PROP_COUNT; p++) {
         const struct woodland_policy_source *src = &policy->source[p];
-        enum woodland_tri v = tri_from_policy(policy, (enum woodland_policy_prop)p);
+        int v = tri_from_policy(policy, (enum woodland_policy_prop)p);
         if (p == WOODLAND_POLICY_PROP_DECORATION) {
             APPEND("%-14s = %-6s (rule #%d, priority %d)\n", woodland_policy_prop_name(p),
                    decoration_name(policy->decoration), src->rule_index, src->priority);
         } else {
             APPEND("%-14s = %-6s (rule #%d, priority %d)\n", woodland_policy_prop_name(p),
-                   woodland_tri_name(v), src->rule_index, src->priority);
+                   woodland_tri_name((enum woodland_tri)v), src->rule_index, src->priority);
         }
     }
 #undef APPEND

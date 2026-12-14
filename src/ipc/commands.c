@@ -183,7 +183,7 @@ static const struct ipc_field_doc get_tree_fields[] = {
      "activated, focusable, restorable, scene_visible, tearing, parent, "
      "policy_floating/policy_maximized/policy_fullscreen/policy_minimized/"
      "policy_always_on_top/policy_skip_taskbar (str: true|false|unset), "
-     "policy_decoration (str|null: server|client), "
+     "policy_decoration (str|null: server|client|none), "
      "rules_matched (bool), rules_matched_count (int), "
      "foreign_toplevel{tracked,identifier,handles,icon_geometry}, "
      "outer[x,y,w,h], content[x,y,w,h], "
@@ -490,6 +490,9 @@ static void obj_rule_policy(struct woodland_json_obj *obj,
         break;
     case WOODLAND_RULE_DECO_CLIENT:
         deco = "client";
+        break;
+    case WOODLAND_RULE_DECO_NONE:
+        deco = "none";
         break;
     case WOODLAND_RULE_DECO_UNSET:
         break;
