@@ -223,6 +223,36 @@ int main(void)
     woodland_ssd_get_margins(&view, &margins);
     assert(margins.left == 0 && margins.top == 0 && margins.right == 0 && margins.bottom == 0);
 
+    /*
+     * 规则 decoration = none：边距全 0、标题栏与边框都不可见，但四周的 resize
+     * 抓取区必须还在（命中测试挂在 SSD 对象上，边框宽度 0 时抓取区取 grab_width）。
+     * 先清掉上面的覆盖，只留规则这一个变量。
+     */
+    view.ssd_overrides.titlebar_set = false;
+    view.ssd_overrides.titlebar_hidden = false;
+    view.ssd_overrides.border_set = false;
+    view.policy.decoration = WOODLAND_RULE_DECO_NONE;
+    woodland_ssd_deco_changed(&view);
+    woodland_ssd_get_margins(&view, &margins);
+    assert(margins.left == 0 && margins.top == 0 && margins.right == 0 && margins.bottom == 0);
+    /* 原标题栏那一带不再可拖 */
+    assert(woodland_ssd_at(&view, 100 + 200, 100 - 12, &edges) == WOODLAND_SSD_NONE);
+    /* 四边抓取区仍在，且不是只有 1px：往外 3px 也能抓到 */
+    assert(woodland_ssd_at(&view, 100 - 3, 100 + 150, &edges) == WOODLAND_SSD_BORDER_LEFT);
+    assert(edges == WLR_EDGE_LEFT);
+    assert(woodland_ssd_at(&view, 100 + 400 + 3, 100 + 150, &edges) == WOODLAND_SSD_BORDER_RIGHT);
+    assert(woodland_ssd_at(&view, 100 + 200, 100 + 300 + 3, &edges) == WOODLAND_SSD_BORDER_BOTTOM);
+    assert(woodland_ssd_at(&view, 100 + 200, 100 - 3, &edges) == WOODLAND_SSD_BORDER_TOP);
+    assert(edges == WLR_EDGE_TOP);
+    /* 标题栏不画（边框节点没有公开查询，由上面的边距与命中断言间接覆盖） */
+    assert(!woodland_ssd_titlebar_visible(&view));
+    /* 取消规则后恢复 */
+    view.policy.decoration = WOODLAND_RULE_DECO_UNSET;
+    woodland_ssd_deco_changed(&view);
+    woodland_ssd_get_margins(&view, &margins);
+    assert(margins.top == WOODLAND_SSD_TITLEBAR_H + WOODLAND_SSD_BORDER_W);
+    assert(woodland_ssd_titlebar_visible(&view));
+
     /* 恢复标题栏 + 不覆盖边框：回到配置默认（32 + 1） */
     view.ssd_overrides.titlebar_hidden = false;
     view.ssd_overrides.border_set = false;

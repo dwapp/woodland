@@ -320,6 +320,11 @@ static bool view_wants_ssd(const struct woodland_view *view)
     if (view->policy.decoration == WOODLAND_RULE_DECO_CLIENT) {
         return false;
     }
+    /*
+     * decoration = none 仍然要 SSD 对象：窗口四周的 resize 抓取区挂在它的命中测试上。
+     * 可见部件（标题栏、边框）由 ssd.c 折成 0 / 关闭，协商仍回 SERVER_SIDE，
+     * 让客户端也不画自己的装饰。
+     */
     if (woodland_layout_view_is_tiled(view)) {
         return false;
     }
