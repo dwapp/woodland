@@ -792,6 +792,149 @@ static void test_toml_line_numbers(void)
     toml_free(doc);
 }
 
+/* ==================== [[window_rule]] 解析 ==================== */
+
+static struct woodland_config *parse_rules(const char *toml)
+{
+    struct woodland_config *c = woodland_config_parse_string(toml, strlen(toml), "t_rules");
+    assert(c);
+    return c;
+}
+
+static void test_window_rules_parse(void)
+{
+    struct woodland_config *c;
+
+    /* 没有规则：空链表、空数组，不是错误 */
+    c = parse_rules("[general]\nworkspace_count = 4\n");
+    assert(wl_list_empty(&c->window_rules));
+    assert(c->nwindow_rules == 0 && c->flat_rules == NULL);
+    woodland_config_destroy(c);
+
+    /* 字段映射：match 的 is/glob/语法糖、三态、枚举、一次性效果、字符串池 */
+    c = parse_rules(
+        "[[window_rule]]\n"
+        "name = \"dde-panel\"\n"
+        "priority = 100\n"
+        "match_tag = \"org.deepin.treeland.snap-mask\"\n"
+        "match_app_id = \"*nautilus*\"\n"
+        "match_app_id_op = \"glob\"\n"
+        "match_title = \"Save*\"\n"
+        "match_title_glob = true\n"
+        "match_type = \"xwayland\"\n"
+        "match_parent = \"forbidden\"\n"
+        "match_floating = false\n"
+        "match_workspace = \"2\"\n"
+        "effect_floating = true\n"
+        "effect_always_on_top = false\n"
+        "effect_decoration = \"none\"\n"
+        "effect_width = 1200\n"
+        "effect_height = 800\n"
+        "effect_center = true\n"
+        "effect_workspace = \"3\"\n"
+        "effect_output = \"DP-1\"\n");
+    assert(c->nwindow_rules == 1 && c->flat_rules);
+    const struct woodland_window_rule *r = &c->flat_rules[0];
+    assert(strcmp(r->name, "dde-panel") == 0);
+    assert(r->priority == 100 && r->enabled);
+    assert(r->events == WOODLAND_RULE_ON_FIRST_MAP);
+    assert(r->apply == WOODLAND_RULE_APPLY_INITIAL);
+    /* 只写 value 不写 op：默认 is */
+    assert(r->match.tag.op == WOODLAND_MATCH_IS);
+    assert(strcmp(r->match.tag.value, "org.deepin.treeland.snap-mask") == 0);
+    assert(r->match.app_id.op == WOODLAND_MATCH_GLOB);
+    assert(r->match.title.op == WOODLAND_MATCH_GLOB); /* _glob = true 语法糖 */
+    assert(r->match.x11_class.op == WOODLAND_MATCH_NONE);
+    assert(r->match.type == WOODLAND_RULE_TYPE_XWAYLAND);
+    assert(r->match.parent == WOODLAND_RULE_PARENT_FORBIDDEN);
+    /* 三态：写了 false 与没写必须不同 */
+    assert(r->match.floating == WOODLAND_TRI_FALSE);
+    assert(r->match.maximized == WOODLAND_TRI_UNSET);
+    assert(strcmp(r->match.workspace_name, "2") == 0);
+    assert(r->effects.floating == WOODLAND_TRI_TRUE);
+    assert(r->effects.always_on_top == WOODLAND_TRI_FALSE);
+    assert(r->effects.skip_taskbar == WOODLAND_TRI_UNSET);
+    assert(r->effects.decoration == WOODLAND_RULE_DECO_NONE);
+    assert(r->effects.geometry.width_set && r->effects.geometry.width == 1200);
+    assert(r->effects.geometry.height_set && r->effects.geometry.height == 800);
+    assert(!r->effects.geometry.x_set && !r->effects.geometry.y_set);
+    assert(r->effects.center);
+    assert(strcmp(r->effects.workspace_name, "3") == 0);
+    assert(strcmp(r->effects.output_name, "DP-1") == 0);
+    woodland_config_destroy(c);
+
+    /* 规则顺序保持书写顺序；匿名规则 name 为 NULL；enabled = false 保留 */
+    c = parse_rules(
+        "[[window_rule]]\nname = \"a\"\nmatch_app_id = \"x\"\n"
+        "[[window_rule]]\nmatch_app_id = \"y\"\nenabled = false\n");
+    assert(c->nwindow_rules == 2);
+    assert(strcmp(c->flat_rules[0].name, "a") == 0);
+    assert(c->flat_rules[1].name == NULL && !c->flat_rules[1].enabled);
+    woodland_config_destroy(c);
+
+    /*
+     * 类型写错：整条丢弃，其余规则照常。`effect_floating = "yes"` 如果被当 UNSET，
+     * 规则会无声失效——这正是不用 toml_get_bool 的原因。
+     */
+    c = parse_rules(
+        "[[window_rule]]\nname = \"bad-type\"\nmatch_app_id = \"x\"\neffect_floating = \"yes\"\n"
+        "[[window_rule]]\nname = \"good\"\nmatch_app_id = \"y\"\neffect_floating = true\n");
+    assert(c->nwindow_rules == 1);
+    assert(strcmp(c->flat_rules[0].name, "good") == 0);
+    woodland_config_destroy(c);
+
+    /* 其他类型错误与不认识的枚举值：同样整条丢弃 */
+    c = parse_rules("[[window_rule]]\nmatch_app_id = 5\n");
+    assert(c->nwindow_rules == 0);
+    woodland_config_destroy(c);
+    c = parse_rules("[[window_rule]]\nmatch_app_id = \"x\"\npriority = \"high\"\n");
+    assert(c->nwindow_rules == 0);
+    woodland_config_destroy(c);
+    c = parse_rules("[[window_rule]]\nmatch_app_id = \"x\"\neffect_decoration = \"fancy\"\n");
+    assert(c->nwindow_rules == 0);
+    woodland_config_destroy(c);
+    c = parse_rules("[[window_rule]]\nmatch_app_id = \"x\"\nmatch_type = \"wayland\"\n");
+    assert(c->nwindow_rules == 0);
+    woodland_config_destroy(c);
+    c = parse_rules("[[window_rule]]\nmatch_app_id = \"x\"\nevents = [\"on_close\"]\n");
+    assert(c->nwindow_rules == 0);
+    woodland_config_destroy(c);
+
+    /* 语义校验走同一份 woodland_rule_set_validate：priority 越界、op 没 value、apply 未实现 */
+    c = parse_rules("[[window_rule]]\nmatch_app_id = \"x\"\npriority = 5000\n");
+    assert(c->nwindow_rules == 0);
+    woodland_config_destroy(c);
+    c = parse_rules("[[window_rule]]\nmatch_app_id_op = \"glob\"\n");
+    assert(c->nwindow_rules == 0);
+    woodland_config_destroy(c);
+    c = parse_rules("[[window_rule]]\nmatch_app_id = \"x\"\napply = \"dynamic\"\n");
+    assert(c->nwindow_rules == 0);
+    woodland_config_destroy(c);
+    /* 第三方 tag 合法（xdg-toplevel-tag 是通用协议） */
+    c = parse_rules("[[window_rule]]\nmatch_tag = \"com.example.panel\"\neffect_floating = true\n");
+    assert(c->nwindow_rules == 1);
+    woodland_config_destroy(c);
+
+    /* 未知键只提示不拒绝：拼错的键被忽略，规则本身仍然生效 */
+    c = parse_rules("[[window_rule]]\nmatch_app_id = \"x\"\neffect_floatng = true\neffect_floating = true\n");
+    assert(c->nwindow_rules == 1);
+    assert(c->flat_rules[0].effects.floating == WOODLAND_TRI_TRUE);
+    woodland_config_destroy(c);
+
+    /* 摊平数组里的字符串指针指向池，规则集能直接求值 */
+    c = parse_rules("[[window_rule]]\nmatch_app_id = \"org.example.App\"\neffect_floating = true\n");
+    struct woodland_rule_set set;
+    woodland_rule_set_init(&set, c->flat_rules, c->nwindow_rules);
+    struct woodland_rule_view_info info = {.app_id = "org.example.App"};
+    struct woodland_view_policy pol;
+    woodland_rule_evaluate(&set, &info, &pol);
+    assert(pol.floating == WOODLAND_TRI_TRUE && pol.any_matched);
+    info.app_id = "other";
+    woodland_rule_evaluate(&set, &info, &pol);
+    assert(pol.floating == WOODLAND_TRI_UNSET && !pol.any_matched);
+    woodland_config_destroy(c);
+}
+
 int main(void)
 {
     test_default_config();
@@ -807,6 +950,7 @@ int main(void)
     test_appearance_persist_unset_roundtrip();
     test_appearance_persist_edge_cases();
     test_toml_line_numbers();
+    test_window_rules_parse();
 
     printf("test_config: all assertions passed\n");
     return 0;

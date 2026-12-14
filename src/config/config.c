@@ -194,6 +194,7 @@ void woodland_config_default_init(struct woodland_config *config)
 
     /* [[output]] */
     wl_list_init(&config->output_rules);
+    wl_list_init(&config->window_rules);
 }
 
 struct woodland_config *woodland_config_create_default(void)
@@ -234,6 +235,7 @@ void woodland_config_destroy(struct woodland_config *config)
     free(config->appearance.icon_theme);
     free(config->appearance.monospace_font);
     free_output_rules(&config->output_rules);
+    woodland_config_free_window_rules(config);
     free(config);
 }
 
@@ -585,6 +587,9 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
          t = toml_next_table(t, "output")) {
         parse_output_table(t, cfg);
     }
+
+    /* 10. [[window_rule]] 数组表（必须在 toml_free 之前：解析器要读行号） */
+    woodland_config_parse_window_rules(doc, cfg);
 
     toml_free(doc);
     return cfg;
