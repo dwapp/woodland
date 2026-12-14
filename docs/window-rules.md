@@ -1873,7 +1873,12 @@ const char *woodland_rule_match_first_failure(const struct woodland_window_rule 
 ### P2：扩展（按价值排序）
 
 1. **`effects.skip_taskbar` 真正落地**：`woodland_view_wants_foreign_toplevel()` 加一条 `if (policy.skip_taskbar == TRI_TRUE) return false;`。这是 DDE 面板类应用最需要的，且代码只有一行。
-2. **规则强制平铺（`floating = FALSE` 主动入表）**：在 `arrange` 之后对 policy 为 FALSE 且未在成员表的窗口调 `woodland_layout_add()`。需要处理 in-flight configure 竞态。
+2. **规则强制平铺（`floating = FALSE`）**：~~主动入表~~ 已核实**不需要新代码**。布局里没有"默认浮动"判据，
+   `wants_tiling` 对任何普通窗口都为真；`arrange` 按 z 序补进所有想平铺的窗口，map 与晚到重求值
+   （`woodland_view_rules_reeval`）之后都会 arrange，所以 FALSE 与 UNSET 行为一致，TRUE 才是特殊的。
+   FALSE 不能绕过全屏/最大化/最小化/贴边/子窗口/override-redirect 这些各自有几何归属的状态。
+   语义由 `test_layout.c::test_member_exclusions` 钉住。若以后要"强制平铺一个本来被
+   `parent != NULL` 排除的对话框"，那是另一个需求，需要显式的 force 语义。
 3. **`decoration = none`**：需要在 `woodland_ssd` 层支持"无装饰但保留 resize grab"。
 4. **`regex`**：`parse` 阶段 `regcomp`，`regexec` 匹配。加 `enum` 值即可，接口不变。
 5. **`match.x11_role`**：自行 `xcb_get_property` 读 `WM_WINDOW_ROLE`，只在 `xwl_new_view` 时读一次缓存到 view。
