@@ -377,8 +377,8 @@ static void test_priority_overrides(void)
 static void test_decoration_roundtrip(void)
 {
     /*
-     * decoration 不是三态，但走同一个"逐属性合并"通道，实现上把它编码成
-     * SERVER → TRI_FALSE（"不要 CSD"）、CLIENT → TRI_TRUE。这里断言往返无损。
+     * decoration 不是三态，但走同一个"逐属性合并"通道（int 载体，0 = 未设置）。
+     * 这里断言四个取值往返无损。
      */
     struct woodland_window_rule rules[1] = {0};
     rules[0] = (struct woodland_window_rule)WOODLAND_RULE_DEFAULT;
@@ -396,6 +396,16 @@ static void test_decoration_roundtrip(void)
     rules[0].effects.decoration = WOODLAND_RULE_DECO_SERVER;
     woodland_rule_evaluate(&set, &info, &p);
     assert(p.decoration == WOODLAND_RULE_DECO_SERVER);
+
+    /* NONE 与前三个值走同一条合并通道，往返无损 */
+    rules[0].effects.decoration = WOODLAND_RULE_DECO_NONE;
+    woodland_rule_evaluate(&set, &info, &p);
+    assert(p.decoration == WOODLAND_RULE_DECO_NONE);
+    assert(p.source[WOODLAND_POLICY_PROP_DECORATION].rule_index == 0);
+    /* explain 带 view 快照头和每个属性一行，512 字节会把 decoration 行截掉 */
+    char buf[2048];
+    woodland_rule_explain(&set, &info, &p, buf, sizeof(buf));
+    assert(strstr(buf, "decoration") != NULL && strstr(buf, "none") != NULL);
 
     /* UNSET 的 decoration 不参与竞争 */
     rules[0].effects.decoration = WOODLAND_RULE_DECO_UNSET;
