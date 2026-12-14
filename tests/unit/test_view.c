@@ -941,6 +941,19 @@ int main(void)
     woodland_view_update_taskbar_presence(&xv);
     assert(xv.toplevel_handle != NULL);
 
+    /* 9b. 规则 skip_taskbar：TRUE 销毁 handle；FALSE 只是不干预，不覆盖客户端自己设的 */
+    xv.policy.skip_taskbar = WOODLAND_TRI_TRUE;
+    assert(!woodland_view_wants_foreign_toplevel(&xv));
+    woodland_view_update_taskbar_presence(&xv);
+    assert(xv.toplevel_handle == NULL);
+    xv.policy.skip_taskbar = WOODLAND_TRI_FALSE;
+    woodland_view_update_taskbar_presence(&xv);
+    assert(xv.toplevel_handle != NULL);
+    xs_normal.skip_taskbar = true;
+    assert(!woodland_view_wants_foreign_toplevel(&xv)); /* FALSE 不压过客户端 */
+    xs_normal.skip_taskbar = false;
+    xv.policy.skip_taskbar = WOODLAND_TRI_UNSET;
+
     /* 10. unmap 时自动销毁 handle */
     xv.mapped = false;
     woodland_view_update_taskbar_presence(&xv);
