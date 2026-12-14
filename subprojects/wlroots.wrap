@@ -1,7 +1,6 @@
 [wrap-git]
 url = https://gitlab.freedesktop.org/wlroots/wlroots.git
-revision = c2d20149313cd23451143f39454de3bc8851e346
-diff_files = wlroots-xwm-check-drain.patch
+revision = f72f25fc3662ebeb007a6b670eab482e1ade9ead
 
 [provide]
 dependency_names = wlroots-0.21

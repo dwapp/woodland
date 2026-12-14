@@ -106,28 +106,16 @@
   4. 结果是 xcb 内部队列里的事件要等下一次无关的 X11 事件把 `wm_fd` 顶成可读才被处理。
      而 `xwm.c` 里有二十余处同步 `xcb_*_reply()`，正是事件在内部队列堆积的来源。
 - **解决规则**：
-  通过 Meson wrap 的 `diff_files` 机制（补丁位于
-  `subprojects/packagefiles/wlroots-xwm-check-drain.patch`，在 `subprojects/wlroots.wrap`
-  中声明）让 `x11_event_handler()` 在 check 轮也读事件：
-  ```diff
-  --- a/xwayland/xwm.c
-  +++ b/xwayland/xwm.c
-  @@ -2261,7 +2261,9 @@ static int x11_event_handler(int fd, uint32_t mask, void *data) {
-   	}
-   
-   	int count = 0;
-  -	if (mask & WL_EVENT_READABLE) {
-  +	// wl_event_source_check() invokes the callback with mask == 0 to drain
-  +	// events already buffered in libxcb after synchronous xcb_*_reply() calls.
-  +	if (mask == 0 || (mask & WL_EVENT_READABLE)) {
-   		count = read_x11_events(xwm);
-   		if (count) {
-   			xwm_schedule_flush(xwm);
-  ```
-  - **`mask == 0` 是承重条件，不许当冗余删掉**：删掉它 check 轮就永远读不到事件，
-    上面第 3、4 步的死锁链条会原样回来。
-  - 读到事件后返回 `count > 0` 会让 `needs_recheck` 为真，wayland 可能多回调一轮，
-    下一轮读到 0 才收敛——这是预期代价，不是 bug。
+  上游 wlroots !5520（提交 `3ced153d`，钉版 `f72f25fc` 起包含）已吸收此修复：
+  `x11_event_handler()` 新增 `mask == 0` 分支调 `read_x11_events()` 抽干队列，
+  排空后还用 `xcb_poll_for_queued_event()` 查残留，有残留就
+  `wl_event_source_check()` 重新调度——比本地旧补丁靠返回 `count > 0`
+  触发 `needs_recheck` 覆盖更准。Woodland 自带的
+  `wlroots-xwm-check-drain.patch` 已随该钉版 bump 删除；
+  **不要因为 wrap 里没有补丁，就以为这个死锁链条没被处理**。
+  - **`mask == 0` 是承重条件，不许当冗余删掉**：上游若将来重构这段代码删掉
+    check 轮读事件，上面第 3、4 步的死锁链条会原样回来；bump 钉版时先核对
+    `x11_event_handler()` 仍处理 `mask == 0`，`smoke-xwayland` 是这条链的承重测试。
   - 判据：**只要给 wlroots 的 fd source 挂过 `wl_event_source_check()`，回调里就必须
     处理 `mask == 0`**。`src/` 里目前没有直接调用 `wl_event_source_check()`，但子项目
     wlroots 内部有；改这类代码时先 `grep -rn wl_event_source_check subprojects/wlroots/`。
