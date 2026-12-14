@@ -3,6 +3,7 @@
 #include "effect.h"
 #include "magnifier.h"
 #include "protocol.h"
+#include "rule_apply.h"
 #include "seat.h"
 #include "ssd.h"
 #include "toml.h"
@@ -198,8 +199,31 @@ void woodland_config_apply(struct woodland_server *server, struct woodland_confi
 
     /* 8. 替换配置指针并销毁旧配置 */
     server->config = new_config;
+
+    /*
+     * 窗口规则：rule_set 借用 config 里摊平的数组，不拥有它。所以必须先让它指向
+     * 新 config，再销毁旧 config——顺序反了 rule_set 就悬空在已释放的内存上。
+     * 零条规则是合法状态（引擎判 count == 0 直接返回），这里置空即可。
+     */
+    woodland_rule_set_init(&server->rule_set, new_config->flat_rules, new_config->nwindow_rules);
+
     if (old_config) {
         woodland_config_destroy(old_config);
+    }
+
+    /*
+     * 已映射的窗口按新规则重求值。只有持续属性会被重新应用：一次性动作
+     * （geometry / center / workspace / output）没有 apply 路径，已经摆好的窗口
+     * 不会被热重载挪走。未映射的窗口 first_map 时自会求值，这里不碰。
+     */
+    {
+        struct woodland_view *rv;
+        wl_list_for_each(rv, &server->views, link)
+        {
+            if (rv->mapped) {
+                woodland_view_rules_reeval(rv);
+            }
+        }
     }
 
     /*

@@ -21,14 +21,26 @@
 | 策略消费者 | `src/layout/layout.c`、`src/shell/shell.c`、`src/shell/toplevel_state.c` | `wants_tiling` / `view_wants_ssd` / `set_maximized` / `set_fullscreen` / `set_minimized` / `set_always_on_top` |
 | 可观测 | `src/ipc/commands.c` | views 导出 `policy_*`（三态字符串）、`rules_matched`、`rules_matched_count` |
 
-未做（见正文各节）：TOML 解析器、`remember` / `dynamic` / `force` 模式、
+未做（见正文各节）：`remember` / `dynamic` / `force` 模式、
 `skip_taskbar` 的实际生效路径（xdg-shell 无此请求，正确接缝是
 `wants_foreign_toplevel()`，属 P1）、`geometry` 一次性动作的应用。
 
+TOML 来源（`[[window_rule]]`）已接入：
+
+| 组件 | 文件 | 说明 |
+| --- | --- | --- |
+| 行号 | `src/config/toml.{c,h}` | `toml_node.line` / `toml_table.line`；按行切分改用 `next_line()`（`strtok_r` 吞空行会让行号偏小），顺带修了 CRLF 文件被拒绝 |
+| 解析 | `src/config/rules_parse.c` | 绕开 `toml_get_*`，直接查 `type`；类型/枚举/越界错误带行号，**整条丢弃**；未知键只打 INFO；校验复用 `woodland_rule_set_validate` |
+| 存储 | `include/woodland_config.h` | `window_rules`（`woodland_rule_owned`，字符串池）+ 摊平数组 `flat_rules` |
+| 切换 | `src/config/apply.c` | 先 `server->config = new`，再重建 `rule_set`，最后销毁旧 config（顺序反了会悬空）；已映射窗口重求值，一次性动作不重放 |
+
+未做：`[general] window_rules_source` 的 A/B 开关、`window_rules_version`、内联表写法（`match_app_id = { glob = ... }`）、`tools/check-rules.sh`。
+
 待办（评审遗留，按优先级）：
 
-- [ ] **TOML 加载路径必须调用 `woodland_rule_set_validate()`**：`server->rule_set` 目前没有任何
-  来源，校验函数现在没有调用点；规则来源接入时在加载处调用一次，有问题就 `wlr_log(WLR_ERROR, ...)`。
+- [x] **TOML 加载路径调用 `woodland_rule_set_validate()`**：已在 `rules_parse.c` 逐条校验。
+  跨条检查（目前只有重名）还没有接：现在是逐条各校验一次，重名要在整份规则收齐后再对
+  `flat_rules` 整体校验一次。
 - [ ] **晚到重求值 vs `apply = INITIAL`**：用户手动改过的状态（如取消最大化）不应被晚到的 tag /
   WM_CLASS 变化重新应用。方案：view 上加 `uint32_t rule_overridden` 位掩码（按
   `WOODLAND_POLICY_PROP_*` 编号），在 action 层置位（规则自己的 apply 直接调 setter，不经过

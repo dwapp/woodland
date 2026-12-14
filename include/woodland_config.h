@@ -12,6 +12,7 @@
 #include "anim.h"
 #include "magnifier.h"
 #include "placement.h"
+#include "window_rules.h"
 
 struct woodland_server;
 struct woodland_json;
@@ -231,6 +232,19 @@ struct woodland_config_a11y {
     bool magnifier_animate;      /* [a11y] magnifier_animate，默认 true */
 };
 
+/*
+ * 一条从 TOML 解析出来的窗口规则，连同它引用的字符串。
+ *
+ * woodland_window_rule 里的 const char * 全部指向 strings[]，销毁时只需要一个循环；
+ * 逐字段 free 有 20 多个可空指针，漏一个就是泄漏。规则体本身只读，从不深拷贝。
+ */
+struct woodland_rule_owned {
+    struct wl_list link; /* struct woodland_config.window_rules */
+    struct woodland_window_rule rule;
+    char **strings;
+    size_t nstrings;
+};
+
 struct woodland_config {
     char *loaded_path; /* 实际生效的文件路径，无文件或内置默认时为 NULL */
     struct woodland_config_general general;
@@ -244,7 +258,29 @@ struct woodland_config {
     struct wl_list output_rules; /* struct woodland_config_output_rule.link */
     struct woodland_config_xwayland xwayland;
     struct woodland_config_a11y a11y;
+    /*
+     * 窗口规则（来自 [[window_rule]]）。每条独立 calloc，生命周期随 config。
+     * flat_rules 是摊平后的只读数组，server->rule_set 借用它；
+     * 所以切换配置时必须先让 rule_set 指向新数组，再销毁旧 config。
+     */
+    struct wl_list window_rules; /* struct woodland_rule_owned.link */
+    struct woodland_window_rule *flat_rules;
+    size_t nwindow_rules;
 };
+
+struct toml_doc;
+
+/**
+ * 解析 [[window_rule]]，追加到 cfg->window_rules 并摊平。
+ *
+ * 每条规则整条校验：类型写错、枚举值不认识、数值越界都丢弃**整条**并报行号，
+ * 因为半条规则（比如少了一个 match 条件）会命中不该命中的窗口，比没有规则更危险。
+ * 未知键只打 INFO，不拒绝。返回被接受的规则条数。
+ */
+size_t woodland_config_parse_window_rules(const struct toml_doc *doc, struct woodland_config *cfg);
+
+/** 释放规则及其字符串，并清空摊平数组。 */
+void woodland_config_free_window_rules(struct woodland_config *cfg);
 
 /**
  * 初始化配置对象为硬编码内置默认值。
