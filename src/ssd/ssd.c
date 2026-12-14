@@ -92,6 +92,17 @@ static void ssd_content_size(struct woodland_view *view, int *w, int *h)
     *h = content.height;
 }
 
+/*
+ * 规则 decoration = none：合成器既不画装饰也不让客户端画，但窗口四周的 resize
+ * 抓取区还在。实现上不是"没有 SSD"（那样抓取区也没了，命中测试挂在 SSD 对象上），
+ * 而是把标题栏高度与边框宽度都折成 0，让边距、几何、命中、按钮排版一并归零；
+ * 抓取区宽度取 max(边框, grab_width)，边框为 0 时仍是 grab_width。
+ */
+static bool ssd_deco_none(const struct woodland_view *view)
+{
+    return view && view->policy.decoration == WOODLAND_RULE_DECO_NONE;
+}
+
 static int ssd_titlebar_height(const struct woodland_view *view)
 {
     /*
@@ -101,7 +112,7 @@ static int ssd_titlebar_height(const struct woodland_view *view)
      * 测试、按钮排版全都走这个函数或 ssd_border_width()，改一处就全线生效，
      * 不会出现"标题栏没了但边距还留着 26px"这种只改一半的状态。
      */
-    if (view && view->ssd_overrides.titlebar_hidden) {
+    if (ssd_deco_none(view) || (view && view->ssd_overrides.titlebar_hidden)) {
         return 0;
     }
     if (view && view->server && view->server->config) {
@@ -121,6 +132,9 @@ static float ssd_view_scale(struct woodland_view *view)
 
 static int ssd_border_width(const struct woodland_view *view)
 {
+    if (ssd_deco_none(view)) {
+        return 0;
+    }
     /* 客户端接管宽度后，配置里的 border_width 对这个窗口失效（协议 §opt-in） */
     if (view && view->ssd_overrides.border_set) {
         return view->ssd_overrides.border_width;
@@ -883,12 +897,13 @@ static void ssd_apply_state(struct woodland_ssd *ssd)
     }
     wlr_scene_node_set_enabled(&ssd->tree->node, true);
 
-    bool maximized = woodland_view_is_maximized(view);
+    /* none：没有可见边框（宽度已折成 0），节点关掉，只留命中测试的抓取区 */
+    bool show_border = !woodland_view_is_maximized(view) && !ssd_deco_none(view);
 #if WOODLAND_HAVE_EFFECTS
-    wlr_scene_node_set_enabled(&ssd->frame->node, !maximized);
+    wlr_scene_node_set_enabled(&ssd->frame->node, show_border);
 #else
     for (int i = 0; i < BORDER_COUNT; i++) {
-        wlr_scene_node_set_enabled(&ssd->border[i]->node, !maximized);
+        wlr_scene_node_set_enabled(&ssd->border[i]->node, show_border);
     }
 #endif
     /* 标题栏被客户端隐藏时，标题栏本体/按钮/图标/文字一起收掉——

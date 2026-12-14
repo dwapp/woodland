@@ -1879,7 +1879,11 @@ const char *woodland_rule_match_first_failure(const struct woodland_window_rule 
    FALSE 不能绕过全屏/最大化/最小化/贴边/子窗口/override-redirect 这些各自有几何归属的状态。
    语义由 `test_layout.c::test_member_exclusions` 钉住。若以后要"强制平铺一个本来被
    `parent != NULL` 排除的对话框"，那是另一个需求，需要显式的 force 语义。
-3. **`decoration = none`**：需要在 `woodland_ssd` 层支持"无装饰但保留 resize grab"。
+3. **`decoration = none`**：**已实现**。新增 `WOODLAND_RULE_DECO_NONE`，合并载体从 `enum woodland_tri`
+   换成 `int`（0 = 未设置），四个取值走同一条通道。SSD 层不是"没有 SSD"——命中测试挂在 SSD 对象上，
+   没有对象就没有 resize 抓取区——而是把标题栏高度与边框宽度都折成 0：边距归零、标题栏与边框节点关闭，
+   抓取区取 `max(边框, grab_width)`，所以仍是 `grab_width`。协商仍回 SERVER_SIDE，客户端也不画。
+   `test_ssd.c` 覆盖边距、标题栏不可拖、四边抓取区、取消规则后恢复。
 4. **`regex`**：`parse` 阶段 `regcomp`，`regexec` 匹配。加 `enum` 值即可，接口不变。
 5. **`match.x11_role`**：自行 `xcb_get_property` 读 `WM_WINDOW_ROLE`，只在 `xwl_new_view` 时读一次缓存到 view。
 6. **`DYNAMIC` 模式**：需要"用户已接管"标记集 + 写入口检查。
