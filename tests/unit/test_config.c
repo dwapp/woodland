@@ -11,6 +11,7 @@
 #include "util/json.h"
 #include "woodland.h"
 #include "woodland_config.h"
+#include "../../src/config/toml.h"
 
 static void test_default_config(void)
 {
@@ -737,6 +738,60 @@ static void test_appearance_persist_edge_cases(void)
     appearance_test_cleanup(dir, old_home);
 }
 
+/*
+ * toml 记录行号：规则解析要在"类型写错"这种语义错误里报行号，而语法错误之外
+ * 解析器原来不留行号。注释、空行、多条 [[x]] 都不能让计数漂移。
+ */
+static void test_toml_line_numbers(void)
+{
+    const char *src =
+        "# comment\n"               /* 1 */
+        "\n"                        /* 2 */
+        "top = 1\n"                 /* 3 */
+        "[general]\n"              /* 4 */
+        "a = 1\n"                   /* 5 */
+        "# another\n"              /* 6 */
+        "b = \"x\"\n"            /* 7 */
+        "\n"                        /* 8 */
+        "[[window_rule]]\n"        /* 9 */
+        "name = \"first\"\n"      /* 10 */
+        "effect_floating = true\n" /* 11 */
+        "\n"                        /* 12 */
+        "[[window_rule]]\n"        /* 13 */
+        "name = \"second\"\n";    /* 14 */
+    char err[128] = "";
+    struct toml_doc *doc = toml_parse(src, err, sizeof(err));
+    assert(doc != NULL);
+
+    assert(doc->root->line == 0);
+    struct toml_node *top = doc->root->nodes;
+    assert(top && top->line == 3);
+
+    const struct toml_table *gen = toml_find_table(doc, "general");
+    assert(gen && gen->line == 4);
+    assert(gen->nodes->line == 5);
+    assert(gen->nodes->next->line == 7);
+
+    const struct toml_table *r1 = toml_find_table(doc, "window_rule");
+    assert(r1 && r1->line == 9);
+    assert(r1->nodes->line == 10);
+    assert(r1->nodes->next->line == 11);
+    const struct toml_table *r2 = toml_next_table(r1, "window_rule");
+    assert(r2 && r2->line == 13);
+    assert(r2->nodes->line == 14);
+
+    toml_free(doc);
+
+    /* CRLF 与没有结尾换行：行号照常，不因为 '\r' 或缺少 '\n' 漂移 */
+    doc = toml_parse("a = 1\r\n\r\n[t]\r\nb = 2", err, sizeof(err));
+    assert(doc != NULL);
+    assert(doc->root->nodes->line == 1);
+    const struct toml_table *t = toml_find_table(doc, "t");
+    assert(t && t->line == 3);
+    assert(t->nodes->line == 4);
+    toml_free(doc);
+}
+
 int main(void)
 {
     test_default_config();
@@ -751,6 +806,7 @@ int main(void)
     test_appearance_persist_roundtrip();
     test_appearance_persist_unset_roundtrip();
     test_appearance_persist_edge_cases();
+    test_toml_line_numbers();
 
     printf("test_config: all assertions passed\n");
     return 0;
