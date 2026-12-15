@@ -5,6 +5,9 @@ if get_option('test').enabled()
 
   fs = import('fs')
   wayland_client_dep = dependency('wayland-client', required: false)
+  # wl_fixed_from_double() 是 wayland-util.h 里的 inline 函数，内部调 round()；
+  # 只链 wayland-client 的探针在 --no-undefined 的工具链上会缺 libm 符号。
+  math_dep = meson.get_compiler('c').find_library('m', required: false)
   wp_dep = dependency('wayland-protocols', required: false)
   wayland_scanner = find_program('wayland-scanner', required: false)
   wp_datadir = ''
@@ -354,7 +357,7 @@ if get_option('test').enabled()
         command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
     ]
     xwindow_probe = executable('xwindow_probe', xwindow_probe_srcs,
-                               dependencies: [wayland_client_dep])
+                               dependencies: [wayland_client_dep, math_dep])
     # xcb 没装时 xoverride_bin 是 disabler，脚本会跳过真 X11 摆位那一段
     xwindow_xoverride = ''
     if not is_disabler(xoverride_bin)
@@ -478,7 +481,7 @@ if get_option('test').enabled()
         command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
     ]
     om_probe = executable('output_mgmt_probe', om_probe_srcs,
-                          dependencies: [wayland_client_dep])
+                          dependencies: [wayland_client_dep, math_dep])
     test('smoke-output-mgmt-order',
          find_program('sh'),
          args: [meson.current_source_dir() / 'smoke' / 'run_output_mgmt_order_smoke.sh',
@@ -805,7 +808,7 @@ if get_option('test').enabled()
           command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
       endforeach
       appearance_probe = executable('appearance_probe', appearance_probe_srcs,
-                                    dependencies: [wayland_client_dep])
+                                    dependencies: [wayland_client_dep, math_dep])
       test('smoke-appearance',
            find_program('sh'),
            args: [meson.current_source_dir() / 'smoke' / 'run_appearance_smoke.sh',
