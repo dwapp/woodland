@@ -1,0 +1,78 @@
+Source: woodland
+Section: x11
+Priority: optional
+Maintainer: wineee <qaswine@gmail.com>
+Build-Depends:
+ debhelper-compat (= 13),
+ meson (>= 1.4),
+ ninja-build,
+ pkg-config,
+ gcc-14,
+ g++-14,
+ patchelf,
+ libwayland-dev,
+ wayland-protocols,
+ libxkbcommon-dev,
+ libinput-dev,
+ libpango1.0-dev,
+ libcairo2-dev,
+ libsystemd-dev,
+ librsvg2-dev,
+ libdrm-dev,
+ libgbm-dev,
+ libegl-dev,
+ libgles-dev,
+ libvulkan-dev,
+ libseat-dev,
+ libudev-dev,
+ libdisplay-info-dev,
+ hwdata,
+ libliftoff-dev,
+ libevdev-dev,
+ libmtdev-dev,
+ libwacom-dev,
+ libpng-dev,
+ libjpeg-dev,
+ libwebp-dev,
+ liblcms2-dev,
+ libpixman-1-dev,
+ glslang-tools,
+ libxml2-dev,
+ libffi-dev,
+ bison,
+ flex,
+ xwayland,
+ libxcb1-dev,
+ libxcb-composite0-dev,
+ libxcb-ewmh-dev,
+ libxcb-icccm4-dev,
+ libxcb-render-util0-dev,
+ libxcb-res0-dev,
+ libxcb-xfixes0-dev,
+ libxcb-xinput-dev,
+ libxcb-xkb-dev
+Standards-Version: 4.7.0
+Homepage: https://github.com/dwapp/woodland
+Rules-Requires-Root: no
+
+Package: woodland
+Architecture: any
+Depends: ${shlibs:Depends}, ${misc:Depends}
+Recommends: xwayland
+Description: lightweight Wayland compositor based on wlroots
+ Woodland is a lightweight Wayland compositor written in C on top of
+ wlroots, with optional scenefx-based blur, rounded corners and shadows.
+ .
+ It implements the Treeland protocol surface so the DDE desktop
+ environment can run on it, and also supports modern layer-shell based
+ shells such as Noctalia and Quickshell as well as LXQt.
+ .
+ The core package ships only the compositor binaries (woodland, wctl
+ and woodland-shortcutd) and installs no session entry by design;
+ session integration is provided by companion packages such as
+ woodland-dde-session.
+ .
+ wlroots 0.21 is not released yet and needs newer wayland, libdrm,
+ xkbcommon and pixman than current distributions ship, so the pinned
+ wlroots/scenefx and the libraries pulled in by meson wraps are
+ bundled in /usr/lib/woodland for now. See debian/README.source.

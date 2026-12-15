@@ -1,0 +1,88 @@
+#!/usr/bin/make -f
+
+# Woodland requires C23; gcc-14 is the first GCC with -std=c23 support
+# and is the default compiler on Debian 13.
+export CC = gcc-14
+export CXX = g++-14
+
+%:
+	dh $@
+
+override_dh_auto_configure:
+	# -Dlibdrm:intel=disabled: the libdrm subproject (pulled in by the
+	# wlroots wrap when the system libdrm is older than 2.4.134) fails
+	# to build with gcc-14 -Werror=packed in the i915 headers. The
+	# intel backend is not needed by wlroots.
+	# dh passes --wrap-mode=nodownload by default; Woodland's pinned
+	# wlroots/scenefx (and the libraries their wraps pull in) must be
+	# downloaded at configure time, see debian/README.source.
+	dh_auto_configure -- --wrap-mode=default -Dtest=enabled -Dlibdrm:intel=disabled
+
+override_dh_auto_test:
+	# The smoke tests start a headless compositor, which needs a
+	# valid XDG_RUNTIME_DIR to create its Wayland socket. The
+	# effects build additionally needs a DRM render node (or
+	# /dev/udmabuf) for buffer allocation; without one the
+	# compositor cannot start, so on GPU-less builders only the
+	# unit suite runs. Full smoke coverage runs in upstream CI.
+	mkdir -p debian/tmp-xdg-runtime
+	if ls /dev/dri/renderD* >/dev/null 2>&1 || [ -e /dev/udmabuf ]; then \
+		XDG_RUNTIME_DIR=$(CURDIR)/debian/tmp-xdg-runtime dh_auto_test -- --suite quick; \
+	else \
+		echo "no DRM render node: running unit suite only"; \
+		XDG_RUNTIME_DIR=$(CURDIR)/debian/tmp-xdg-runtime dh_auto_test -- --suite unit; \
+	fi
+
+override_dh_auto_install:
+	dh_auto_install
+	# Everything under usr/lib/<triplet> in the install tree comes
+	# from meson wrap subprojects (pinned wlroots/scenefx and the
+	# libraries they pull in because distribution versions are too
+	# old). Shipping them in the multiarch libdir would clash with
+	# the system packages providing the same sonames, so move them
+	# to a private directory and point the binaries at it via rpath.
+	mkdir -p debian/woodland/usr/lib/woodland
+	mv debian/woodland/usr/lib/*/lib*.so* debian/woodland/usr/lib/woodland/
+	# Drop subproject development files and helper binaries; only
+	# Woodland's own binaries and the bundled runtime libraries ship.
+	rm -rf debian/woodland/usr/include \
+		debian/woodland/usr/lib/*/pkgconfig \
+		debian/woodland/usr/share/wayland \
+		debian/woodland/usr/share/wayland-protocols \
+		debian/woodland/usr/share/pkgconfig \
+		debian/woodland/usr/share/aclocal \
+		debian/woodland/usr/share/libdrm \
+		debian/woodland/usr/bin/wayland-scanner \
+		debian/woodland/usr/bin/di-edid-decode
+	rmdir debian/woodland/usr/lib/*/ 2>/dev/null || true
+
+override_dh_strip:
+	dh_strip
+	# Set rpaths after dh_dwz/dh_strip: patchelf rewrites the ELF
+	# section layout, which makes dh_dwz abort if it runs first.
+	# Binaries find the bundled libraries in the private directory;
+	# the bundled libraries find each other next to themselves.
+	for bin in woodland wctl woodland-shortcutd; do \
+		patchelf --set-rpath '$$ORIGIN/../lib/woodland' debian/woodland/usr/bin/$$bin; \
+	done
+	for lib in debian/woodland/usr/lib/woodland/*.so*; do \
+		patchelf --set-rpath '$$ORIGIN' $$lib; \
+	done
+
+override_dh_shlibdeps:
+	dh_shlibdeps -l$(CURDIR)/debian/woodland/usr/lib/woodland
+
+override_dh_makeshlibs:
+	# The bundled libraries in /usr/lib/woodland are private to this
+	# package; do not generate shlibs entries or ldconfig triggers
+	# for them.
+
+override_dh_auto_clean:
+	dh_auto_clean
+	rm -rf debian/tmp-xdg-runtime
+	# Remove subproject checkouts downloaded by meson wraps at build
+	# time (the tracked .wrap files and packagefiles stay).
+	find subprojects -mindepth 1 -maxdepth 1 -type d ! -name packagefiles -exec rm -rf {} +
+	rm -f subprojects/wayland.wrap subprojects/libdrm.wrap \
+		subprojects/libxkbcommon.wrap subprojects/pixman.wrap \
+		subprojects/libdisplay-info.wrap subprojects/wayland-protocols.wrap
