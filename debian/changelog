@@ -1,0 +1,8 @@
+woodland (0.1.0-1) unstable; urgency=medium
+
+  * Initial Debian packaging.
+  * Bundle the pinned wlroots 0.21-dev and scenefx 0.5 (and the
+    libraries meson wraps pull in because distribution versions are
+    too old) in /usr/lib/woodland; see debian/README.source.
+
+ -- wineee <qaswine@gmail.com>  Tue, 15 Dec 2026 20:35:00 +0800
