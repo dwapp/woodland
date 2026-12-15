@@ -934,7 +934,10 @@ bool woodland_ipc_cmd_screenshot(struct woodland_server *server, const char *arg
                 respond_inspect_error(out, "screenshot", "invalid output name");
                 return false;
             }
-            snprintf(output_name, sizeof(output_name), "%s", val);
+            /* tok 可长于 output_name；显式精度截断与 snprintf 语义一致，
+             * 且避免 -O2 + FORTIFY 下的 -Wformat-truncation 误报。 */
+            snprintf(output_name, sizeof(output_name), "%.*s",
+                     (int)(sizeof(output_name) - 1), val);
             has_output = true;
         } else if (strcmp(tok, "--dump-ppm") == 0) {
             char val[256];
@@ -951,7 +954,8 @@ bool woodland_ipc_cmd_screenshot(struct woodland_server *server, const char *arg
                 respond_inspect_error(out, "screenshot", "invalid dump-ppm path");
                 return false;
             }
-            snprintf(dump_ppm, sizeof(dump_ppm), "%s", val);
+            snprintf(dump_ppm, sizeof(dump_ppm), "%.*s",
+                     (int)(sizeof(dump_ppm) - 1), val);
             has_dump_ppm = true;
         } else if (strcmp(tok, "--expect") == 0) {
             char val[64];
