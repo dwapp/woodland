@@ -385,11 +385,15 @@ static void make_source(const char *name, char *out, size_t out_size) {
         fail("XDG_DATA_HOME must be set by the smoke script");
     }
     char dir[512];
-    snprintf(dir, sizeof(dir), "%s/wallpapers", data_home);
+    if (snprintf(dir, sizeof(dir), "%s/wallpapers", data_home) >= (int)sizeof(dir)) {
+        fail("XDG_DATA_HOME path too long");
+    }
     mkdir(data_home, 0755); // 已存在返回 -1，不关心
     mkdir(dir, 0755);
 
-    snprintf(out, out_size, "%s/%s", dir, name);
+    if (snprintf(out, out_size, "%s/%s", dir, name) >= (int)out_size) {
+        fail("source path too long");
+    }
     FILE *file = fopen(out, "w");
     if (!file) {
         fail("cannot create source file");

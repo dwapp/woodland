@@ -506,12 +506,14 @@ static const char *shortcut_client_locate(char *buf, size_t len)
         char *slash = strrchr(exe, '/');
         if (slash) {
             *slash = '\0';
-            snprintf(buf, len, "%s/woodland-shortcutd", exe);
-            if (access(buf, X_OK) == 0) {
+            /* 路径截断时不算命中；检查返回值也避免 -O2 下
+             * -Wformat-truncation 对 snprintf 的误报。 */
+            if (snprintf(buf, len, "%s/woodland-shortcutd", exe) < (int)len &&
+                access(buf, X_OK) == 0) {
                 return buf;
             }
-            snprintf(buf, len, "%s/shortcutd/woodland-shortcutd", exe);
-            if (access(buf, X_OK) == 0) {
+            if (snprintf(buf, len, "%s/shortcutd/woodland-shortcutd", exe) < (int)len &&
+                access(buf, X_OK) == 0) {
                 return buf;
             }
         }
