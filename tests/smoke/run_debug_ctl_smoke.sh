@@ -21,6 +21,10 @@ if [ ! -x "$CLIENT" ] && ! command -v "$CLIENT" >/dev/null 2>&1; then
 fi
 
 unset WAYLAND_DISPLAY
+# 与 run_shortcutd_smoke.sh 同理：合成器用这些变量判定 DDE 会话，一旦命中就会
+# 跳过 shortcutd 启动，而第 2 段要验的正是"快捷键由 shortcutd 注册"。
+# 在真实 DDE 桌面上跑测试时这些变量会被继承进来，必须显式清掉。
+unset XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP DESKTOP_SESSION
 export XDG_RUNTIME_DIR="$(mktemp -d)"
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 
