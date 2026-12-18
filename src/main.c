@@ -2,6 +2,7 @@
 #include <getopt.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 #include "placement.h"
 #include "server.h"
@@ -38,7 +39,10 @@ static void usage(const char *name)
 
 int main(int argc, char *argv[])
 {
-    woodland_log_init(WLR_INFO);
+    /* WOODLAND_LOG 环境变量覆盖日志级别（silent/error/info/debug），
+     * 默认 INFO。debug 会话（woodland-dde-session --debug）靠它打开 DEBUG
+     * 级诊断日志（如 [focus-diag]），正式会话保持干净。 */
+    woodland_log_init(woodland_log_parse_verbosity(getenv("WOODLAND_LOG")));
 
     char *startup_cmd = NULL;
     char *config_path = NULL;
