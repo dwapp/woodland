@@ -10,6 +10,7 @@
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_pointer_constraints_v1.h>
+#include <wlr/util/log.h>
 #include "scene.h"
 #include <xkbcommon/xkbcommon.h>
 
@@ -282,6 +283,9 @@ static void keyboard_handle_destroy(struct wl_listener *listener, void *data)
 {
     struct woodland_keyboard *keyboard = wl_container_of(listener, keyboard, destroy);
     struct woodland_server *server = keyboard->server;
+    const char *name = keyboard->wlr_keyboard->base.name ? keyboard->wlr_keyboard->base.name : "(null)";
+    wlr_log(WLR_DEBUG, "[focus-diag] keyboard_destroy wlr_keyboard=%p name=%s",
+            (void *)keyboard->wlr_keyboard, name);
     wl_list_remove(&keyboard->modifiers.link);
     wl_list_remove(&keyboard->key.link);
     wl_list_remove(&keyboard->destroy.link);
@@ -334,6 +338,8 @@ void woodland_seat_new_keyboard(struct woodland_server *server, struct wlr_input
     wlr_seat_set_keyboard(server->seat, wlr_keyboard);
 
     wl_list_insert(&server->keyboards, &keyboard->link);
+    wlr_log(WLR_DEBUG, "[focus-diag] keyboard_new wlr_keyboard=%p name=%s",
+            (void *)wlr_keyboard, wlr_keyboard->base.name ? wlr_keyboard->base.name : "(null)");
 }
 
 static const struct wlr_keyboard_impl debug_keyboard_impl = {

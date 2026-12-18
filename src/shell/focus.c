@@ -123,6 +123,13 @@ void woodland_seat_focus_surface(struct woodland_server *server, struct wlr_surf
         return;
     }
     struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(server->seat);
+    /* 诊断：点击后键盘焦点没跟过去（recorded vs keyboard 分叉）。记录
+     * enter 前后 seat 的 focused_surface 与 grab 状态，判断是被 grab 拦截
+     * 还是键盘设备为 NULL。 */
+    struct wlr_surface *before = server->seat->keyboard_state.focused_surface;
+    bool has_grab = wlr_seat_keyboard_has_grab(server->seat);
+    wlr_log(WLR_DEBUG, "[focus-diag] seat_focus_surface keyboard=%p grab=%d before=%p target=%p",
+            (void *)keyboard, has_grab ? 1 : 0, (void *)before, (void *)surface);
     if (keyboard != NULL) {
         /*
          * 过滤掉 press 已被合成器吞掉、但物理上仍按着的键（如按住 Tab 期间松开
@@ -142,7 +149,30 @@ void woodland_seat_focus_surface(struct woodland_server *server, struct wlr_surf
         }
         wlr_seat_keyboard_notify_enter(server->seat, surface, filtered,
                                        nfiltered, &keyboard->modifiers);
+    } else {
+        /*
+         * 键盘设备暂时不存在（如物理键盘被拔出 / libinput 设备重置）。wlroots
+         * 在键盘移除时故意保留 focused_surface，等键盘重建时重发 enter（见
+         * wlr_seat.c 里 wlr_seat_set_capabilities 的注释）。合成器不能因为
+         * 暂时没有键盘就把 enter 吞掉：那会让 focused_surface 永远残留在旧
+         * 窗口上，recorded 焦点与键盘焦点就此分叉。
+         *
+         * 用 wlr_seat_keyboard_enter（绕过 grab）而不是 notify_enter：键盘都
+         * 没了，xdg_popup 的键盘 grab 更不该拦截；且没有键盘就没有“当前按着
+         * 的键”可报告，传空键表与空 modifiers（session_lock.c 里
+         * focus_lock_surface 也是同样的调用形态）。
+         *
+         * surface->resource 为 NULL 时跳过：那不是真实客户端创建的 surface
+         * （仅单测的栈上 fake surface），没有 resource 可发 enter，硬推进会
+         * 在 wl_resource_get_client 里解引用 NULL。
+         */
+        if (surface->resource != NULL) {
+            wlr_seat_keyboard_enter(server->seat, surface, NULL, 0, NULL);
+        }
     }
+    struct wlr_surface *after = server->seat->keyboard_state.focused_surface;
+    wlr_log(WLR_DEBUG, "[focus-diag] seat_focus_surface after=%p (target=%p)",
+            (void *)after, (void *)surface);
 }
 
 struct woodland_view *woodland_focus_current(struct woodland_server *server)
