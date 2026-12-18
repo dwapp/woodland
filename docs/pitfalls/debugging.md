@@ -62,3 +62,12 @@
 - 壁纸根节点（`wallpaper_tree`）必须为 scene 根节点的第一个子节点。
 
 若校验失败，合成器会在日志中输出 `self-check <name> failed after <reason>: expected .., got ..` 级别为 ERROR 的报告。在修改窗口状态机或图层管理逻辑后，运行一次 `--self-check` 是回归验证成本最低的方式。
+
+### 日志级别：`WOODLAND_LOG` 环境变量
+合成器默认日志级别为 INFO。诊断性日志（如 `[focus-diag]` 焦点/设备插拔追踪）统一用 DEBUG 级，正式会话不刷屏。需要打开时设环境变量：
+```bash
+WOODLAND_LOG=debug ./build/src/woodland   # silent / error / info / debug，大小写不敏感
+```
+- 无法识别的值或空串回退 INFO（不因拼写错误静默失语）。
+- debug 会话（woodland-dde-session --debug）的 systemd unit 已内置 `Environment=WOODLAND_LOG=debug`，真实 DDE 登录即可看到完整诊断日志。
+- 与 `--trace` 的区别：trace 记录“状态为何变成这样”的决策轨迹，走 `wctl get_trace`；日志是即时打印，两者互补、互不替代。
