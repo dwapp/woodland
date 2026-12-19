@@ -467,8 +467,15 @@ void woodland_view_map(struct woodland_view *view)
      * workspace 是副屏的活动工作区，但通常不等于全局 active_workspace
      * （键盘焦点所在输出的活动工作区）。用组内判定才能让它正常拿到焦点；
      * 聚焦时 woodland_focus_view() 会再把 active_group 切到该输出。
+     *
+     * 跳过已被规则最小化的窗口：woodland_focus_view() 对最小化窗口的语义是
+     * "用户/协议主动要求激活它 → 恢复可见再聚焦"（Alt+Tab、xdg-activation
+     * 都靠这条），它不知道、也不该知道"最小化"在这里是上面 woodland_rule_evaluate_view()
+     * 刚刚写下的意图。不跳过的话，`effect_minimized = true` 的窗口一 map 就被
+     * 这行自动聚焦原地复活，规则形同虚设。
      */
-    if (woodland_workspace_is_active(view->workspace)) {
+    if (woodland_workspace_is_active(view->workspace) &&
+        !woodland_view_is_minimized(view)) {
         woodland_focus_view(view, true);
     }
     /* 若尚未创建 handles 且属于 toplevel，按需初始化任务栏句柄（针对 Xwayland 视图） */
