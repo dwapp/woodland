@@ -312,22 +312,42 @@ enabled = true           # 总开关，false 时所有事件瞬间完成
 duration_ms = 160        # 默认时长，[0, 1000]
 curve = "ease-out-cubic"
 
-[animation.open]
-fade = true
+[animation.open]         # 开窗淡入（已实现）
+enabled = true
 duration_ms = 120
 
-[animation.close]
+[animation.close]        # 关闭淡出，基于快照（已实现）
+enabled = true
 duration_ms = 140
 
-[animation.geometry]     # 最大化/还原/平铺重排
+[animation.minimize]     # 最小化/还原淡出淡入（已实现）
+enabled = true
+duration_ms = 140
+
+[animation.geometry]     # 最大化/还原/平铺重排：仅位置补间，不拉伸尺寸（已实现）
 enabled = true
 duration_ms = 180
-curve = "ease-out-cubic"
+curve = "ease-out-cubic" # 仅 geometry 有独立曲线，其余事件用 [animation] curve
 
-[animation.workspace]    # P3，默认关
+[animation.workspace]    # P3：能解析，尚无消费方（暂未生效），默认关
 enabled = false
 duration_ms = 200
 ```
+
+**配置与实现对照**（与代码保持一致，改一边要改另一边）：
+
+| 配置键 | 消费方 | 状态 |
+| --- | --- | --- |
+| `[animation] enabled` / `duration_ms` / `curve` | 全部事件入口；`duration_ms` 继承给各事件 | 已生效 |
+| `[animation.open]` | `woodland_view_anim_begin_open()` | 已生效 |
+| `[animation.close]` | `woodland_view_fade_close_begin()` | 已生效 |
+| `[animation.minimize]` | `woodland_view_anim_begin_hide/show()` | 已生效 |
+| `[animation.geometry]`（含 `curve`） | `woodland_view_anim_begin_geometry()` | 已生效（仅位置） |
+| `[animation.workspace]` | 无 | **暂未生效**（P3 未做） |
+
+`[appearance] window_opacity` 目前只作为动画的基础 alpha，**仅在动画运行期间写入场景**；
+动画关闭或之后再改它，已有窗口不会即时更新，wctl 仍把它标为 `recorded_only`。
+让它即时生效是独立的后续项（见 §9.2）。
 
 结构体 `struct woodland_config_animation` 放进 `include/woodland_config.h`，
 与 `woodland_config_effects` 并列。`enabled=false` 必须在**每一个** `begin_*`
@@ -435,7 +455,7 @@ headless 下用 `--debug-ctl` 驱动，配合 `wctl`：
 | 驱动 | output frame（全局 flush） | 帧驱动 + 三相位 | `output_schedule_frame` + 沿父链 damage 上抛 | output frame，**单 output 守卫**（照 magnifier） |
 | 几何模型 | 逻辑/渲染双几何 | 双几何 + 单调 easing | `animtr` 三通道 mask（position/alpha/angle） | 双几何，仅 `outer` 一个通道 + 独立 opacity |
 | 缓动 | cubic-bezier 二分 24 次 | spring 解析解 + cubic-bezier 字符串 | Newton-Raphson 8 次 + 二分回退 | cubic-bezier 二分 24 次，**不引入 spring** |
-| 关闭动画 | 自研 `wlr_scene_tree_snapshot()`（共享 buffer，rect 分支被注释掉、blur 跳过） | 快照 + 淡出 | 快照 | **一期只淡出**（不持有 view）；快照列二期 |
+| 关闭动画 | 自研 `wlr_scene_tree_snapshot()`（共享 buffer，rect 分支被注释掉、blur 跳过） | 快照 + 淡出 | 快照 | **快照淡出**（已实现，不持有 view） |
 | damage | 每帧整屏 | 局部 | 沿父链上抛后合并 | 每帧整屏（局部化二期） |
 | scanout 抑制 | 有 | 有 | 有 | **需新增**（`lock_attach_render`，全仓唯一相近手法在 `inspect.c:270`） |
 | 开关 | 配置 + 事件级 | 配置 + 事件级 | 配置 | `[animation]` 总开关 + 每事件子表，**`enabled=false` 行为逐字节回退** |
@@ -465,7 +485,8 @@ render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主�
 
 **未做**（原计划在一期，已推迟）：
 
-- `[animation.geometry]` / `[animation.workspace]` 配置项已能解析，但目前没有消费方。
+- `[animation.workspace]` 配置项能解析，但没有消费方（P3 未做，暂未生效）。
+  （`[animation.geometry]` 已由位置补间消费。）
 
 验收口径：`--suite quick` 含新用例通过；`-Deffects=false` 下淡入照常；
 `[animation] enabled=false` 下行为与未引入动画系统时一致（`smoke-assert` 即以此配置运行）。
@@ -484,11 +505,11 @@ X11 在 `woodland_view_unmap()` 开头，遍历 `root_tree` 复制 buffer 节点
 
 - P1 尺寸拉伸：基于快照，与关窗快照一起做（见 §3 P1 修正）。
 - damage 局部化（按窗口外框 + 模糊影响域）。
-- 关闭快照（自研 `wlr_scene_tree_snapshot` 等价物）：按 §4.4 的 mango 做法共享 buffer、
-  不克隆 shadow/blur；先验证 unmap 回调内 `surface->buffer` 可读，再实现；
-  需要补 `smoke-animation-close`（`simple_ssd` 加 `--close-on-request`：收到 close 即
-  attach NULL 并退出，用来触发真实 unmap）。
-- P3 工作区位移过渡转正。
+- 快照目前不含 shadow/blur/rect，淡出时阴影与纯色边框会先消失；需要时再评估克隆。
+- 尺寸拉伸之后，位置补间的锚点由左上角改为中心（或标题栏）。
+- `window_opacity` 即时生效（动画关闭/运行期外改值时更新已有窗口），并同步 wctl
+  的 `recorded_only` 标注。
+- P3 工作区位移过渡转正（让 `[animation.workspace]` 有消费方）。
 
 ### 9.3 三期（不承诺）
 

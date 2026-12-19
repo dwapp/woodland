@@ -192,8 +192,9 @@ struct woodland_config_animation {
  * 渲染消费方（ssd / icon / effect）只读 server->config，协议层负责写——
  * 和 view->ssd_overrides 同一套思路，只是粒度是用户级而不是窗口级。
  *
- * monospace_font / window_opacity 仍没有渲染消费方（wctl 标 recorded_only），
- * 但它们同样落盘，保证重启后能恢复。
+ * monospace_font 仍没有渲染消费方（wctl 标 recorded_only）；window_opacity 只作为
+ * 窗口动画的基础 alpha、在动画运行期间写入场景（见 docs/animation.md §4.8），
+ * 尚不会即时更新已有窗口。两者同样落盘，保证重启后能恢复。
  */
 struct woodland_config_appearance {
     bool color_scheme_set; /* 协议设过配色方案；false 时按浅色渲染 */
