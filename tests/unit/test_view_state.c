@@ -736,6 +736,75 @@ static void test_rule_application(struct woodland_server *server,
     woodland_view_unmap(&scv.view);
     fini_rule_test_view(&scv);
 
+    /* 26e. 已最大化窗口在热重载切换 decoration 规则时按新边距重新贴合可用区域，保留 restore_geometry */
+    woodland_rule_set_init(&server->rule_set, NULL, 0);
+    struct wlr_box wo1_area = {0};
+    woodland_output_workarea(wo1, &wo1_area);
+    struct test_xdg_view mdeco;
+    init_xdg_view(&mdeco, server, &rws1, 38, 100, 100, 500, 400, true);
+    mdeco.view.app_id = strdup("max-deco-reload");
+    assert(mdeco.view.app_id != NULL);
+    mdeco.view.deco = &fake_deco;
+
+    assert(woodland_view_transition_ok(woodland_view_set_maximized(&mdeco.view, true)));
+    mdeco.xdg_surface.geometry =
+        (struct wlr_box){.x = 0, .y = 0, .width = wo1_area.width, .height = wo1_area.height};
+    assert(mdeco.view.scene_tree->node.x == wo1_area.x &&
+           mdeco.view.scene_tree->node.y == wo1_area.y);
+    struct wlr_box mdeco_outer = {0};
+    woodland_view_outer_box(&mdeco.view, &mdeco_outer);
+    assert_box_eq(mdeco_outer, wo1_area.x, wo1_area.y, wo1_area.width, wo1_area.height);
+    assert(mdeco.view.presentation.restore_geometry_valid);
+    assert_box_eq(mdeco.view.presentation.restore_geometry, 100, 100, 500, 400);
+
+    /* CSD → SSD：内容下移/缩矮以腾出标题栏，外框与 restore_geometry 不变 */
+    struct woodland_window_rule max_ssd_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "max-deco-reload"}},
+        .effects = {.decoration = WOODLAND_RULE_DECO_SERVER},
+    };
+    woodland_rule_set_init(&server->rule_set, &max_ssd_rule, 1);
+    woodland_view_rules_reeval(&mdeco.view);
+    assert(mdeco.view.ssd != NULL);
+    assert(mdeco.view.scene_tree->node.x == wo1_area.x &&
+           mdeco.view.scene_tree->node.y == wo1_area.y + WOODLAND_SSD_TITLEBAR_H);
+    assert(mdeco.toplevel.scheduled.width == wo1_area.width &&
+           mdeco.toplevel.scheduled.height == wo1_area.height - WOODLAND_SSD_TITLEBAR_H);
+    assert(mdeco.view.presentation.restore_geometry_valid);
+    assert_box_eq(mdeco.view.presentation.restore_geometry, 100, 100, 500, 400);
+    mdeco.xdg_surface.geometry = (struct wlr_box){
+        .x = 0,
+        .y = 0,
+        .width = mdeco.toplevel.scheduled.width,
+        .height = mdeco.toplevel.scheduled.height,
+    };
+    woodland_ssd_update(&mdeco.view);
+    woodland_view_outer_box(&mdeco.view, &mdeco_outer);
+    assert_box_eq(mdeco_outer, wo1_area.x, wo1_area.y, wo1_area.width, wo1_area.height);
+    assert_selfcheck_all_ok(server, "maximized rule csd->ssd refit");
+
+    /* 清空规则 SSD → CSD：销毁 SSD，内容回到顶部并铺满可用区域，restore_geometry 仍保留 */
+    woodland_rule_set_init(&server->rule_set, NULL, 0);
+    woodland_view_rules_reeval(&mdeco.view);
+    assert(mdeco.view.ssd == NULL);
+    assert(mdeco.view.scene_tree->node.x == wo1_area.x &&
+           mdeco.view.scene_tree->node.y == wo1_area.y);
+    assert(mdeco.toplevel.scheduled.width == wo1_area.width &&
+           mdeco.toplevel.scheduled.height == wo1_area.height);
+    assert(mdeco.view.presentation.restore_geometry_valid);
+    assert_box_eq(mdeco.view.presentation.restore_geometry, 100, 100, 500, 400);
+    mdeco.xdg_surface.geometry = (struct wlr_box){
+        .x = 0,
+        .y = 0,
+        .width = mdeco.toplevel.scheduled.width,
+        .height = mdeco.toplevel.scheduled.height,
+    };
+    woodland_view_outer_box(&mdeco.view, &mdeco_outer);
+    assert_box_eq(mdeco_outer, wo1_area.x, wo1_area.y, wo1_area.width, wo1_area.height);
+    assert_selfcheck_all_ok(server, "maximized rule ssd->csd refit");
+    fini_rule_test_view(&mdeco);
+
     woodland_rule_set_init(&server->rule_set, NULL, 0);
     fini_xdg_view(&keeper);
     woodland_layout_finish(&rws2.layout);
