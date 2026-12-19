@@ -9,6 +9,7 @@
  *
  * 本文件负责意图翻译与几何计算，纯函数与渲染节点分离，易于单元测试。
  */
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -520,9 +521,28 @@ static void update_blur(struct woodland_view *view)
     bool opt = view->server && view->server->config &&
                view->server->config->effects.blur_optimized;
 
+    int surf_w = surface->current.width;
+    int surf_h = surface->current.height;
+    struct wlr_box region = view->effect.blur_region;
+    if (view->anim.geo_w > 0 && view->anim.geo_h > 0 && surf_w > 0 && surf_h > 0) {
+        double sx = (double)view->anim.geo_w / (double)surf_w;
+        double sy = (double)view->anim.geo_h / (double)surf_h;
+        region.x = (int)lround(region.x * sx);
+        region.y = (int)lround(region.y * sy);
+        if (region.width > 0) {
+            int rw = (int)lround(region.width * sx);
+            region.width = rw > 0 ? rw : 1;
+        }
+        if (region.height > 0) {
+            int rh = (int)lround(region.height * sy);
+            region.height = rh > 0 ? rh : 1;
+        }
+        surf_w = view->anim.geo_w;
+        surf_h = view->anim.geo_h;
+    }
+
     if (blur_apply_internal(view->scene_tree, buf, origin_x, origin_y,
-                            surface->current.width, surface->current.height,
-                            &view->effect.blur_region, &corners, opt)) {
+                            surf_w, surf_h, &region, &corners, opt)) {
         struct wlr_scene_blur *blur = find_blur_node(view->scene_tree);
         if (blur) {
             wlr_scene_blur_set_alpha(blur, effect_view_opacity(view));
@@ -550,6 +570,10 @@ static void update_shadow(struct woodland_view *view)
     woodland_ssd_get_margins(view, &m);
     struct wlr_box content;
     woodland_view_content_box(view, &content);
+    if (view->anim.geo_w > 0 && view->anim.geo_h > 0) {
+        content.width = view->anim.geo_w;
+        content.height = view->anim.geo_h;
+    }
     if (content.width <= 0 || content.height <= 0) {
         if (shadow) {
             wlr_scene_node_set_enabled(&shadow->node, false);

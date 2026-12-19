@@ -500,6 +500,80 @@ int main(void)
     server.config = NULL;
     woodland_effect_update(&view);
 
+    /*
+     * P1 尺寸补间：
+     * 1. woodland_ssd_update_geometry() 只改展示宽高（layout_w/h），不碰逻辑真值
+     *    width/height，且在 woodland_ssd_update() 期间保持覆盖直到传入 (0, 0) 复位；
+     * 2. resize 补间中途不拉伸 SSD 按钮图标，且同步阴影尺寸；
+     * 3. 补间结束后（无后续客户端 commit）自动复位 SSD 命中区与阴影尺寸。
+     */
+    int cw = 0, ch = 0;
+    woodland_ssd_update(&view);
+    assert(woodland_ssd_content_size(&view, &cw, &ch) && cw == 400 && ch == 300);
+    woodland_ssd_update_geometry(&view, 200, 150);
+    assert(woodland_ssd_content_size(&view, &cw, &ch) && cw == 400 && ch == 300);
+    assert(woodland_ssd_at(&view, 100 + 180, 100 - 12, &edges) == WOODLAND_SSD_BUTTON_CLOSE);
+    assert(woodland_ssd_at(&view, 100 + 380, 100 - 12, &edges) == WOODLAND_SSD_NONE);
+    /* 覆盖期间调 woodland_ssd_update() 不能把展示尺寸冲回 400x300 */
+    woodland_ssd_update(&view);
+    assert(woodland_ssd_content_size(&view, &cw, &ch) && cw == 400 && ch == 300);
+    assert(woodland_ssd_at(&view, 100 + 180, 100 - 12, &edges) == WOODLAND_SSD_BUTTON_CLOSE);
+    woodland_ssd_update_geometry(&view, 0, 0);
+    assert(woodland_ssd_at(&view, 100 + 380, 100 - 12, &edges) == WOODLAND_SSD_BUTTON_CLOSE);
+
+    struct woodland_config resize_cfg = {0};
+    resize_cfg.ssd.titlebar_height = WOODLAND_SSD_TITLEBAR_H;
+    resize_cfg.ssd.border_width = WOODLAND_SSD_BORDER_W;
+    resize_cfg.ssd.button_width = WOODLAND_SSD_BUTTON_W;
+    resize_cfg.animation.enabled = true;
+    resize_cfg.animation.geometry_resize = (struct woodland_config_animation_event){true, 200};
+    resize_cfg.animation.geometry_resize_curve =
+        (struct woodland_anim_curve){.kind = WOODLAND_ANIM_LINEAR};
+    resize_cfg.effects.enabled = true;
+    server.config = &resize_cfg;
+    wl_list_insert(&server.views, &view.link);
+    view.mapped = true;
+#if WOODLAND_HAVE_EFFECTS
+    view.ssd_overrides.shadow_set = true;
+    view.ssd_overrides.shadow_radius = 12;
+    view.ssd_overrides.shadow_dx = 0;
+    view.ssd_overrides.shadow_dy = 4;
+    view.ssd_overrides.shadow_rgba = 0x00000080;
+    woodland_effect_update(&view);
+    struct wlr_scene_shadow *shadow_rs = find_view_shadow(view.scene_tree);
+    assert(shadow_rs && shadow_rs->node.enabled);
+    int shadow_w_base = shadow_rs->width;
+#endif
+    woodland_view_anim_begin_resize(&view, 400, 300, 800, 600);
+    assert(view.anim.geometry_resize.running);
+    /* 推进到中途（100ms / 200ms）：应接近 600x450 */
+    view.anim.geometry_resize.started_ms -= 100;
+    woodland_animation_tick(&server, &dummy_out);
+    assert(view.anim.geometry_resize.running);
+    assert(woodland_ssd_content_size(&view, &cw, &ch) && cw == 400 && ch == 300);
+    assert(view.anim.geo_w > 450 && view.anim.geo_w < 750);
+    struct glyph_scan rs_scan = {.view = &view,
+                                 .zone_x = 100 + view.anim.geo_w - 3 * WOODLAND_SSD_BUTTON_W};
+    wlr_scene_node_for_each_buffer(&view.scene_tree->node, scan_glyphs, &rs_scan);
+    assert(rs_scan.count == 3 && rs_scan.square == 3 && rs_scan.spill == 0);
+#if WOODLAND_HAVE_EFFECTS
+    assert(shadow_rs->width > shadow_w_base + 50);
+#endif
+    /* 推进到结束（无后续客户端 commit）：必须自动复位 SSD 与阴影 */
+    view.anim.geometry_resize.started_ms -= 300;
+    woodland_animation_tick(&server, &dummy_out);
+    assert(!view.anim.geometry_resize.running);
+    assert(view.anim.geo_w == 0 && view.anim.geo_h == 0);
+    assert(woodland_ssd_at(&view, 100 + 380, 100 - 12, &edges) == WOODLAND_SSD_BUTTON_CLOSE);
+#if WOODLAND_HAVE_EFFECTS
+    assert(shadow_rs->width == shadow_w_base);
+    view.ssd_overrides.shadow_set = false;
+#endif
+    wl_list_remove(&view.link);
+    view.mapped = prev_mapped_anim;
+    server.config = NULL;
+    woodland_effect_update(&view);
+
     woodland_ssd_destroy(&view);
     assert(view.ssd == NULL);
 
