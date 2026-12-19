@@ -17,6 +17,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
+#include <wayland-util.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/util/log.h>
 #include <xkbcommon/xkbcommon.h>
@@ -216,21 +217,33 @@ void woodland_config_apply(struct woodland_server *server, struct woodland_confi
      * （geometry / center / workspace / output）没有 apply 路径，已经摆好的窗口
      * 不会被热重载挪走。未映射的窗口 first_map 时自会求值，这里不碰。
      *
-     * 必须用 _safe：重求值可能触发 always_on_top 变化，view_raise_node() 会把
-     * 当前节点从 server->views 摘下重插到别处。普通 wl_list_for_each 只在循环体
-     * 跑之前读一次 link.next，节点被移走后那个 next 可能已经不是"原本该访问的
-     * 下一个"——两个都 always-on-top 的窗口，reload 时一个会被跳过（Devin review
-     * 抓到）。_safe 版本同样是预先缓存，但缓存的是没被移动过的 tmp 节点本身的
-     * link，节点自己被挪到哪都不影响 tmp 指针的有效性。
+     * 必须先快照再遍历：重求值可能触发 always_on_top 变化，view_raise() 会把
+     * 当前节点及其父/子窗口链从 server->views 摘下重插到别处（focus_fallback 也可能
+     * 抬升其他窗口）。即使使用 wl_list_for_each_safe，也只缓存了单一 tmp 节点；
+     * 若未访问的节点（如子窗口）被提前移走，仍可能跳过或重复访问（同 focus.c:view_raise()）。
      */
-    {
-        struct woodland_view *rv, *rv_tmp;
-        wl_list_for_each_safe(rv, rv_tmp, &server->views, link)
+    if (server->views.next && !wl_list_empty(&server->views)) {
+        struct wl_array snapshot;
+        wl_array_init(&snapshot);
+        struct woodland_view *rv;
+        wl_list_for_each(rv, &server->views, link)
         {
-            if (rv->mapped) {
-                woodland_view_rules_reeval(rv);
+            if (!rv->mapped || rv->destroying) {
+                continue;
+            }
+            struct woodland_view **entry = wl_array_add(&snapshot, sizeof(*entry));
+            if (entry) {
+                *entry = rv;
             }
         }
+        struct woodland_view **slot;
+        wl_array_for_each(slot, &snapshot)
+        {
+            if ((*slot)->mapped && !(*slot)->destroying) {
+                woodland_view_rules_reeval(*slot);
+            }
+        }
+        wl_array_release(&snapshot);
     }
 
     /*

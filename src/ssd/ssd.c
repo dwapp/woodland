@@ -420,7 +420,7 @@ void woodland_ssd_get_margins_for_mode(struct woodland_view *view,
     }
     /* CSD（客户端自绘）与 fullscreen 以及配置关闭都没有服务端装饰占用空间 */
     if ((view->server && view->server->config && !view->server->config->ssd.enabled) ||
-        view->deco_csd || mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
+        woodland_view_uses_csd(view) || mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
         return;
     }
     int th = ssd_titlebar_height(view);
@@ -804,15 +804,15 @@ void woodland_ssd_create(struct woodland_view *view)
     ssd_content_size(view, &w, &h);
     ssd->width = w;
     ssd->height = h;
-    ssd->active = false;
+    ssd->active = view->activated;
     ssd->hover_part = WOODLAND_SSD_NONE;
     ssd->pressed_part = WOODLAND_SSD_NONE;
 
     /* 位置/尺寸都交给 ssd_layout() 统一设置，这里只建节点（1x1 占位） */
     float tc[4];
-    ssd_get_titlebar_color(view, false, tc);
+    ssd_get_titlebar_color(view, ssd->active, tc);
     float bc[4];
-    ssd_get_border_color(view, false, bc);
+    ssd_get_border_color(view, ssd->active, bc);
 #if WOODLAND_HAVE_EFFECTS
     /* frame 先建：在最底层，标题栏与内容会盖住它的挖空区 */
     ssd->frame = make_rect(ssd->tree, 0, 0, 1, 1, bc);
@@ -1182,7 +1182,7 @@ float woodland_ssd_get_scale(const struct woodland_view *view)
 
 bool woodland_ssd_titlebar_visible(const struct woodland_view *view)
 {
-    if (!view || view->deco_csd || woodland_view_is_fullscreen(view)) {
+    if (!view || woodland_view_uses_csd(view) || woodland_view_is_fullscreen(view)) {
         return false;
     }
     /* 平铺成员不画 SSD，与 margins 同一口径（圆角按它分上下沿） */

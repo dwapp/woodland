@@ -16,6 +16,7 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_xdg_decoration_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/addon.h>
 #include <wlr/util/edges.h>
@@ -29,6 +30,7 @@
 #include "layout.h"
 #include "output.h"
 #include "placement.h"
+#include "rule_apply.h"
 #include "scene.h"
 #include "selfcheck.h"
 #include "ssd.h"
@@ -437,6 +439,317 @@ static void test_move_to_output(struct woodland_server *server,
     wlr_scene_node_destroy(&mws1.tree->node);
     wlr_scene_node_destroy(&mg2.tree->node);
     wlr_scene_node_destroy(&mg1.tree->node);
+}
+
+static void init_unmapped_xdg_view(struct test_xdg_view *tv, struct woodland_server *server,
+                                   uint32_t id, int w, int h, bool deco_csd, const char *app_id)
+{
+    memset(tv, 0, sizeof(*tv));
+    tv->view.id = id;
+    tv->view.server = server;
+    tv->view.type = WOODLAND_VIEW_XDG;
+    tv->view.xdg_toplevel = &tv->toplevel;
+    tv->view.deco_csd = deco_csd;
+    if (app_id) {
+        tv->view.app_id = strdup(app_id);
+        assert(tv->view.app_id != NULL);
+    }
+
+    tv->toplevel.base = &tv->xdg_surface;
+    tv->xdg_surface.surface = &tv->surface;
+    tv->xdg_surface.role = WLR_XDG_SURFACE_ROLE_TOPLEVEL;
+    tv->xdg_surface.toplevel = &tv->toplevel;
+    tv->xdg_surface.geometry = (struct wlr_box){.x = 0, .y = 0, .width = w, .height = h};
+    wl_list_init(&tv->xdg_surface.popups);
+
+    wlr_addon_set_init(&tv->surface.addons);
+    wl_list_init(&tv->surface.current.subsurfaces_below);
+    wl_list_init(&tv->surface.current.subsurfaces_above);
+
+    tv->view.scene_tree = wlr_scene_tree_create(&server->scene->tree);
+    assert(tv->view.scene_tree != NULL);
+    tv->view.scene_tree->node.data = &tv->view;
+    tv->xdg_surface.data = tv->view.scene_tree;
+}
+
+static void fini_rule_test_view(struct test_xdg_view *tv)
+{
+    fini_xdg_view(tv);
+    free(tv->view.app_id);
+    tv->view.app_id = NULL;
+}
+
+/*
+ * 26. PR #148 回归：窗口规则应用时机与装饰仲裁。
+ *     覆盖：
+ *       a) map 期 effect_minimized = true 不被自动聚焦原地复活，显式聚焦仍可恢复；
+ *       b) 未放置窗口（!placed）map 期 fullscreen/maximized 使用目标 workspace 的输出；
+ *       c) 已放置窗口（placed）跨屏拖动未切工作区时，重载 rules 按当前几何选输出；
+ *       d) effect_decoration = none/server/client 与 deco_csd/view->deco 的仲裁与回收。
+ */
+static void test_rule_application(struct woodland_server *server,
+                                  struct woodland_output *wo1, struct woodland_output *wo2,
+                                  struct wlr_output *out1, struct wlr_output *out2)
+{
+    struct woodland_workspace_group rg1 = {0};
+    struct woodland_workspace_group rg2 = {0};
+    test_workspace_group_init(server, &rg1);
+    rg1.output = wo1;
+    rg1.wlr_output = out1;
+    wl_list_insert(server->workspace_groups.prev, &rg1.link);
+
+    test_workspace_group_init(server, &rg2);
+    rg2.output = wo2;
+    rg2.wlr_output = out2;
+    wl_list_insert(server->workspace_groups.prev, &rg2.link);
+
+    struct woodland_workspace rws1 = {
+        .server = server,
+        .name = "r1",
+        .tree = wlr_scene_tree_create(rg1.tree),
+    };
+    struct woodland_workspace rws2 = {
+        .server = server,
+        .name = "r2",
+        .tree = wlr_scene_tree_create(rg2.tree),
+    };
+    assert(rws1.tree != NULL && rws2.tree != NULL);
+    woodland_layout_init(&rws1.layout, &rws1);
+    woodland_layout_init(&rws2.layout, &rws2);
+    wl_list_insert(server->workspaces.prev, &rws1.link);
+    wl_list_insert(server->workspaces.prev, &rws2.link);
+    test_workspace_attach(&rg1, &rws1);
+    test_workspace_attach(&rg2, &rws2);
+    woodland_workspace_switch_focus(server, &rws1, false);
+    assert(server->active_group == &rg1 && server->active_workspace == &rws1);
+
+    /* 26a. map 期 effect_minimized = true：不得被 map 自动聚焦恢复 */
+    struct test_xdg_view keeper;
+    init_xdg_view(&keeper, server, &rws1, 30, 80, 80, 400, 300, true);
+    woodland_focus_view(&keeper.view, true);
+    assert(server->focused_view == &keeper.view);
+
+    struct woodland_window_rule min_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "min-app"}},
+        .effects = {.minimized = WOODLAND_TRI_TRUE},
+    };
+    woodland_rule_set_init(&server->rule_set, &min_rule, 1);
+
+    struct test_xdg_view mv;
+    init_unmapped_xdg_view(&mv, server, 31, 400, 300, true, "min-app");
+    woodland_view_move_to_workspace(&mv.view, &rws1, false);
+    woodland_view_map(&mv.view);
+    assert(woodland_view_is_minimized(&mv.view));
+    assert(server->focused_view == &keeper.view);
+    assert(!mv.view.activated);
+    assert_selfcheck_all_ok(server, "rule map minimized keeps focus on keeper");
+
+    /* 显式聚焦（模拟 Alt+Tab / activation）仍须恢复最小化 */
+    woodland_focus_view(&mv.view, true);
+    assert(!woodland_view_is_minimized(&mv.view));
+    assert(server->focused_view == &mv.view);
+    assert(mv.view.activated);
+    assert_selfcheck_all_ok(server, "explicit focus restores rule-minimized view");
+
+    woodland_view_unmap(&mv.view);
+    fini_rule_test_view(&mv);
+    woodland_focus_view(&keeper.view, true);
+
+    /* 26b. 未放置窗口 map 期 fullscreen/maximized：用目标 workspace 所属输出 out2 */
+    struct woodland_window_rule fs_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "fs-out2"}},
+        .effects = {.fullscreen = WOODLAND_TRI_TRUE},
+    };
+    woodland_rule_set_init(&server->rule_set, &fs_rule, 1);
+
+    struct test_xdg_view fsv;
+    init_unmapped_xdg_view(&fsv, server, 32, 320, 240, true, "fs-out2");
+    woodland_view_move_to_workspace(&fsv.view, &rws2, false);
+    /* 刻意停在 (0, 0)（位于 out1 上），验证没有误按未放置几何选 out1 */
+    assert(!fsv.view.placed);
+    assert(fsv.view.scene_tree->node.x == 0 && fsv.view.scene_tree->node.y == 0);
+    woodland_view_map(&fsv.view);
+    assert(woodland_view_is_fullscreen(&fsv.view));
+    assert(fsv.view.scene_tree->node.x == 1920 && fsv.view.scene_tree->node.y == 0);
+    assert(fsv.toplevel.scheduled.width == 1280 && fsv.toplevel.scheduled.height == 720);
+    woodland_view_unmap(&fsv.view);
+    fini_rule_test_view(&fsv);
+
+    struct woodland_window_rule max_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "max-out2"}},
+        .effects = {.maximized = WOODLAND_TRI_TRUE},
+    };
+    woodland_rule_set_init(&server->rule_set, &max_rule, 1);
+
+    struct test_xdg_view mxv;
+    init_unmapped_xdg_view(&mxv, server, 33, 320, 240, true, "max-out2");
+    woodland_view_move_to_workspace(&mxv.view, &rws2, false);
+    assert(!mxv.view.placed);
+    woodland_view_map(&mxv.view);
+    assert(woodland_view_is_maximized(&mxv.view));
+    struct wlr_box wo2_area = {0};
+    woodland_output_workarea(wo2, &wo2_area);
+    assert(mxv.view.scene_tree->node.x == wo2_area.x && mxv.view.scene_tree->node.y == wo2_area.y);
+    assert(mxv.toplevel.scheduled.width == wo2_area.width &&
+           mxv.toplevel.scheduled.height == wo2_area.height);
+    woodland_view_unmap(&mxv.view);
+    fini_rule_test_view(&mxv);
+
+    /* 26c. 已放置窗口跨屏拖动未切工作区：重载 rules 须按当前几何选 out2，不拉回 rws1 的 out1 */
+    struct test_xdg_view dragv;
+    init_xdg_view(&dragv, server, &rws1, 34, 100, 100, 400, 300, true);
+    dragv.view.app_id = strdup("drag-reload");
+    assert(dragv.view.app_id != NULL);
+    wlr_scene_node_set_position(&dragv.view.scene_tree->node, 2000, 100);
+
+    struct woodland_window_rule drag_fs_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "drag-reload"}},
+        .effects = {.fullscreen = WOODLAND_TRI_TRUE},
+    };
+    woodland_rule_set_init(&server->rule_set, &drag_fs_rule, 1);
+    woodland_view_rules_reeval(&dragv.view);
+    assert(woodland_view_is_fullscreen(&dragv.view));
+    assert(dragv.view.scene_tree->node.x == 1920 && dragv.view.scene_tree->node.y == 0);
+    assert(dragv.toplevel.scheduled.width == 1280 && dragv.toplevel.scheduled.height == 720);
+
+    assert(woodland_view_transition_ok(
+        woodland_view_set_fullscreen(&dragv.view, false, NULL)));
+    wlr_scene_node_set_position(&dragv.view.scene_tree->node, 2000, 100);
+    struct woodland_window_rule drag_max_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "drag-reload"}},
+        .effects = {.maximized = WOODLAND_TRI_TRUE},
+    };
+    woodland_rule_set_init(&server->rule_set, &drag_max_rule, 1);
+    woodland_view_rules_reeval(&dragv.view);
+    assert(woodland_view_is_maximized(&dragv.view));
+    assert(dragv.view.scene_tree->node.x == wo2_area.x &&
+           dragv.view.scene_tree->node.y == wo2_area.y);
+    assert(dragv.toplevel.scheduled.width == wo2_area.width &&
+           dragv.toplevel.scheduled.height == wo2_area.height);
+    fini_rule_test_view(&dragv);
+
+    /* 26d. effect_decoration 与 deco_csd/view->deco 仲裁（不改写客户端请求 deco_csd） */
+    struct wlr_xdg_toplevel_decoration_v1 fake_deco = {0};
+    struct woodland_window_rule deco_none_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "deco-neg"}},
+        .effects = {.decoration = WOODLAND_RULE_DECO_NONE},
+    };
+    woodland_rule_set_init(&server->rule_set, &deco_none_rule, 1);
+
+    struct test_xdg_view dv;
+    init_unmapped_xdg_view(&dv, server, 35, 400, 300, true, "deco-neg");
+    dv.view.deco = &fake_deco;
+    woodland_view_move_to_workspace(&dv.view, &rws1, false);
+    woodland_view_map(&dv.view);
+    assert(dv.view.deco_csd == true);
+    assert(woodland_view_decoration_mode(&dv.view) ==
+           WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    assert(dv.view.ssd != NULL);
+    struct woodland_ssd_margins dm = {0};
+    woodland_ssd_get_margins(&dv.view, &dm);
+    assert(dm.left == 0 && dm.top == 0 && dm.right == 0 && dm.bottom == 0);
+    assert(!woodland_ssd_titlebar_visible(&dv.view));
+    uint32_t edges = 0;
+    assert(woodland_ssd_at(&dv.view, dv.view.scene_tree->node.x - 3,
+                           dv.view.scene_tree->node.y + 100, &edges) == WOODLAND_SSD_BORDER_LEFT);
+    assert(woodland_ssd_at(&dv.view, dv.view.scene_tree->node.x + 100,
+                           dv.view.scene_tree->node.y - 12, &edges) == WOODLAND_SSD_NONE);
+    assert_selfcheck_all_ok(server, "rule decoration=none with csd+deco");
+
+    /* 清空规则后回收：应回到客户端请求的 CSD，且销毁 SSD */
+    woodland_rule_set_init(&server->rule_set, NULL, 0);
+    woodland_view_rules_reeval(&dv.view);
+    assert(dv.view.ssd == NULL);
+    assert(woodland_view_decoration_mode(&dv.view) ==
+           WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+
+    /* 已聚焦窗口因规则变为 server：新建 SSD 的 active 状态须与 view->activated 一致 */
+    assert(dv.view.activated);
+    struct woodland_window_rule deco_server_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "deco-neg"}},
+        .effects = {.decoration = WOODLAND_RULE_DECO_SERVER},
+    };
+    woodland_rule_set_init(&server->rule_set, &deco_server_rule, 1);
+    woodland_view_rules_reeval(&dv.view);
+    assert(dv.view.ssd != NULL);
+    assert(woodland_view_decoration_mode(&dv.view) ==
+           WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    woodland_ssd_get_margins(&dv.view, &dm);
+    assert(dm.top == WOODLAND_SSD_TITLEBAR_H + WOODLAND_SSD_BORDER_W);
+    assert(woodland_ssd_titlebar_visible(&dv.view));
+    assert(woodland_ssd_is_active(&dv.view) == dv.view.activated);
+    assert_selfcheck_all_ok(server, "rule decoration=server on focused csd+deco");
+    woodland_view_unmap(&dv.view);
+    fini_rule_test_view(&dv);
+
+    /* 纯 CSD 客户端（无 view->deco）遇 decoration = none：仍保持 CSD，避免双标题栏 */
+    struct woodland_window_rule deco_none_pure = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "pure-csd"}},
+        .effects = {.decoration = WOODLAND_RULE_DECO_NONE},
+    };
+    woodland_rule_set_init(&server->rule_set, &deco_none_pure, 1);
+    struct test_xdg_view pcv;
+    init_unmapped_xdg_view(&pcv, server, 36, 400, 300, true, "pure-csd");
+    woodland_view_move_to_workspace(&pcv.view, &rws1, false);
+    woodland_view_map(&pcv.view);
+    assert(pcv.view.ssd == NULL);
+    assert(woodland_view_decoration_mode(&pcv.view) ==
+           WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+    woodland_view_unmap(&pcv.view);
+    fini_rule_test_view(&pcv);
+
+    /* SSD 客户端遇 decoration = client：不建 SSD，回 CLIENT_SIDE */
+    struct woodland_window_rule deco_client_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "ssd-to-csd"}},
+        .effects = {.decoration = WOODLAND_RULE_DECO_CLIENT},
+    };
+    woodland_rule_set_init(&server->rule_set, &deco_client_rule, 1);
+    struct test_xdg_view scv;
+    init_unmapped_xdg_view(&scv, server, 37, 400, 300, false, "ssd-to-csd");
+    scv.view.deco = &fake_deco;
+    woodland_view_move_to_workspace(&scv.view, &rws1, false);
+    woodland_view_map(&scv.view);
+    assert(scv.view.ssd == NULL);
+    assert(woodland_view_decoration_mode(&scv.view) ==
+           WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE);
+    woodland_ssd_get_margins(&scv.view, &dm);
+    assert(dm.left == 0 && dm.top == 0 && dm.right == 0 && dm.bottom == 0);
+    assert(!woodland_ssd_titlebar_visible(&scv.view));
+    woodland_view_unmap(&scv.view);
+    fini_rule_test_view(&scv);
+
+    woodland_rule_set_init(&server->rule_set, NULL, 0);
+    fini_xdg_view(&keeper);
+    woodland_layout_finish(&rws2.layout);
+    woodland_layout_finish(&rws1.layout);
+    wl_list_remove(&rws2.group_link);
+    wl_list_remove(&rws2.link);
+    wl_list_remove(&rws1.group_link);
+    wl_list_remove(&rws1.link);
+    wl_list_remove(&rg2.link);
+    wl_list_remove(&rg1.link);
+    wlr_scene_node_destroy(&rws2.tree->node);
+    wlr_scene_node_destroy(&rws1.tree->node);
+    wlr_scene_node_destroy(&rg2.tree->node);
+    wlr_scene_node_destroy(&rg1.tree->node);
 }
 
 int main(void)
@@ -1562,6 +1875,10 @@ int main(void)
     wlr_scene_node_destroy(&lwsg.tree->node);
 
     test_move_to_output(&server, wo1, wo2, out1, out2);
+    server.active_group = &wsg;
+    server.active_workspace = &ws1;
+    wlr_scene_node_set_enabled(&ws1.tree->node, true);
+    test_rule_application(&server, wo1, wo2, out1, out2);
     server.active_group = &wsg;
     server.active_workspace = &ws1;
     wlr_scene_node_set_enabled(&ws1.tree->node, true);

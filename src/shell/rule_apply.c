@@ -117,7 +117,8 @@ void woodland_rule_evaluate_view(struct woodland_view *view)
     }
     struct woodland_view_policy prev;
     rule_evaluate_only(view, &prev);
-    if (!view->server->rule_set.rules || view->server->rule_set.count == 0) {
+    if ((!view->server->rule_set.rules || view->server->rule_set.count == 0) &&
+        prev.matched_count == 0) {
         return;
     }
     /* 应用：只写"意图与事实不一致"的那些属性，避免无谓 configure / configure 风暴 */
@@ -151,8 +152,10 @@ void woodland_view_rules_reeval(struct woodland_view *view)
     if (view->server->focused_view == view && !woodland_view_focusable(view)) {
         woodland_focus_fallback(view->server);
     }
-    if (view->workspace) {
+    if (view->workspace && view->workspace->layout.ops) {
         woodland_workspace_layout_arrange(view->workspace);
+    } else {
+        woodland_view_sync_layout_decoration(view);
     }
 }
 
@@ -206,16 +209,18 @@ static void apply_minimized(struct woodland_view *view, enum woodland_tri want)
 }
 
 /*
- * 规则生效时窗口可能还没被摆到它该在的屏幕上（map 时这两个 apply_* 都排在
- * place_initial 之前），woodland_output_for_view() 读的是窗口当前几何，此时
- * 还停在创建时的默认坐标，多屏下会答非所问。workspace 在这一步已经确定
- * （woodland_view_map 选工作区排在规则求值之前），用它绑定的输出才对得上
- * "这个窗口最终会出现在哪个屏幕"（Devin review 抓到：光标在副屏开窗，
- * fullscreen 规则却套用了主屏尺寸）。workspace 还没绑定输出时传 NULL，
- * 退回现有的 output_for_view 兜底，不比现在更差。
+ * 规则生效时未放置窗口（!view->placed，map 期排在 place_initial 之前）的当前几何
+ * 还停在创建时的默认坐标，woodland_output_for_view() 在多屏下会答非所问；此时用
+ * workspace 绑定的输出（woodland_view_map 选工作区排在规则求值之前）。
+ *
+ * 已放置窗口（view->placed，如热重载重求值）可能已被拖到另一台显示器而未切换
+ * 工作区，传 NULL 让 set_mode / set_fullscreen 按窗口当前几何解析所在输出。
  */
 static struct wlr_output *rule_target_output(const struct woodland_view *view)
 {
+    if (view->placed) {
+        return NULL;
+    }
     /* output 挂在 workspace 所属的 group 上，不是 workspace 自己；
      * group->wlr_output 是"绑定期间的 wlr 句柄"，正是这里要的类型，不必
      * 再经 group->output 转一道。group 为 NULL（极端情况）或未绑定输出

@@ -9,6 +9,7 @@
 #include "magnifier.h"
 #include "placement.h"
 #include "util/json.h"
+#include "view.h"
 #include "woodland.h"
 #include "woodland_config.h"
 #include "../../src/config/toml.h"
@@ -951,6 +952,101 @@ static void test_window_rules_parse(void)
     woodland_config_destroy(c);
 }
 
+static void test_window_rules_reload_restack(void)
+{
+    struct woodland_server server = {0};
+    wl_list_init(&server.views);
+    wl_list_init(&server.outputs);
+    wl_list_init(&server.keyboards);
+    wl_signal_init(&server.view_changed);
+    server.config = woodland_config_create_default();
+    assert(server.config != NULL);
+
+    /* 1. 两个 always_on_top 窗口同时取消置顶，重载不得跳过其中任何一个 */
+    struct woodland_view a = {
+        .server = &server,
+        .id = 1,
+        .mapped = true,
+        .deco_csd = true,
+        .always_on_top = true,
+        .app_id = "pin",
+    };
+    struct woodland_view b = {
+        .server = &server,
+        .id = 2,
+        .mapped = true,
+        .deco_csd = true,
+        .always_on_top = true,
+        .app_id = "pin",
+    };
+    wl_list_insert(server.views.prev, &a.link);
+    wl_list_insert(server.views.prev, &b.link);
+
+    struct woodland_config *cfg = parse_rules(
+        "[[window_rule]]\n"
+        "match_app_id = \"pin\"\n"
+        "effect_always_on_top = false\n");
+    woodland_config_apply(&server, cfg);
+    assert(!a.always_on_top);
+    assert(!b.always_on_top);
+
+    wl_list_remove(&a.link);
+    wl_list_remove(&b.link);
+
+    /*
+     * 2. 父子链重排：views 初始顺序 [parent(aot=true), other(aot=false), child(aot=false)]。
+     *    先访问 parent 并取消置顶时，view_raise(parent) 会把 child 提前插到 other 之前；
+     *    仅用 wl_list_for_each_safe 缓存单一 tmp（other）会漏掉被移走的 child，
+     *    必须依赖快照遍历才能访问全部窗口。
+     */
+    struct woodland_view parent = {
+        .server = &server,
+        .id = 3,
+        .mapped = true,
+        .deco_csd = true,
+        .always_on_top = true,
+        .app_id = "parent",
+    };
+    struct woodland_view other = {
+        .server = &server,
+        .id = 4,
+        .mapped = true,
+        .deco_csd = true,
+        .always_on_top = false,
+        .app_id = "other",
+    };
+    struct woodland_view child = {
+        .server = &server,
+        .id = 5,
+        .mapped = true,
+        .deco_csd = true,
+        .always_on_top = false,
+        .parent = &parent,
+        .app_id = "child",
+    };
+    wl_list_insert(server.views.prev, &parent.link);
+    wl_list_insert(server.views.prev, &other.link);
+    wl_list_insert(server.views.prev, &child.link);
+
+    cfg = parse_rules(
+        "[[window_rule]]\n"
+        "match_app_id = \"parent\"\n"
+        "effect_always_on_top = false\n"
+        "[[window_rule]]\n"
+        "match_app_id = \"child\"\n"
+        "effect_always_on_top = true\n");
+    woodland_config_apply(&server, cfg);
+    assert(!parent.always_on_top);
+    assert(child.always_on_top);
+
+    wl_list_remove(&parent.link);
+    wl_list_remove(&other.link);
+    wl_list_remove(&child.link);
+    woodland_rule_set_init(&server.rule_set, NULL, 0);
+    woodland_config_destroy(server.config);
+    server.config = NULL;
+}
+
 int main(void)
 {
     test_default_config();
@@ -967,6 +1063,7 @@ int main(void)
     test_appearance_persist_edge_cases();
     test_toml_line_numbers();
     test_window_rules_parse();
+    test_window_rules_reload_restack();
 
     printf("test_config: all assertions passed\n");
     return 0;
