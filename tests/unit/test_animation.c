@@ -2,6 +2,7 @@
 #include <assert.h>
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 #include "anim.h"
 #include "woodland_config.h"
@@ -148,8 +149,35 @@ static void test_config_defaults(void)
     assert(cfg.animation.close.enabled && cfg.animation.close.duration_ms == 140);
     assert(cfg.animation.minimize.enabled && cfg.animation.minimize.duration_ms == 140);
     assert(cfg.animation.geometry.enabled && cfg.animation.geometry.duration_ms == 180);
+    assert(cfg.animation.geometry_resize.enabled &&
+           cfg.animation.geometry_resize.duration_ms == 180);
+    assert(cfg.animation.geometry_resize_curve.kind == cfg.animation.geometry_curve.kind);
     /* P3 默认关 */
     assert(!cfg.animation.workspace.enabled);
+
+    /* [animation.geometry] 单独配置时 resize 自动继承；显式子表可独立覆盖 */
+    const char *inherit_toml = "[animation.geometry]\nenabled = true\nduration_ms = 240\ncurve = \"linear\"\n";
+    struct woodland_config *inherited =
+        woodland_config_parse_string(inherit_toml, strlen(inherit_toml), "test.toml");
+    assert(inherited);
+    assert(inherited->animation.geometry.duration_ms == 240);
+    assert(inherited->animation.geometry_resize.enabled);
+    assert(inherited->animation.geometry_resize.duration_ms == 240);
+    assert(inherited->animation.geometry_resize_curve.kind == WOODLAND_ANIM_LINEAR);
+    woodland_config_destroy(inherited);
+
+    const char *override_toml =
+        "[animation.geometry]\nenabled = true\nduration_ms = 240\n"
+        "[animation.geometry_resize]\nenabled = false\nduration_ms = 90\ncurve = \"ease-in-out-cubic\"\n";
+    struct woodland_config *overridden =
+        woodland_config_parse_string(override_toml, strlen(override_toml), "test.toml");
+    assert(overridden);
+    assert(overridden->animation.geometry.enabled &&
+           overridden->animation.geometry.duration_ms == 240);
+    assert(!overridden->animation.geometry_resize.enabled &&
+           overridden->animation.geometry_resize.duration_ms == 90);
+    assert(overridden->animation.geometry_resize_curve.kind == WOODLAND_ANIM_EASE_IN_OUT_CUBIC);
+    woodland_config_destroy(overridden);
 }
 
 int main(void)

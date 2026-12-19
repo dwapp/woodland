@@ -86,6 +86,7 @@ struct woodland_ssd {
      */
     int layout_w;
     int layout_h;
+    bool layout_override;                /* true = 尺寸补间中，ssd_update 不覆写 layout_w/h */
     /* corner_radius 移动至上方的 #if WOODLAND_HAVE_EFFECTS 块内 */
     bool maximized;                      /* 缓存的最大化状态 */
     bool buttons_hidden;                 /* 窗口太窄，三个按钮整组收起（见 ssd_layout） */
@@ -703,7 +704,7 @@ static void ssd_update_buttons(struct woodland_ssd *ssd)
  * 节点的尺寸还停在上一次的值，位置也还在内容上方，让它们留在那儿只会被
  * 上一个分支（ssd_apply_state）关掉，重排反而会把 0 高的矩形算进去。
  */
-static void ssd_layout(struct woodland_ssd *ssd)
+static void ssd_layout_impl(struct woodland_ssd *ssd, bool relayout_text)
 {
     int w = ssd->layout_w;
     int th = ssd_titlebar_height(ssd->view);
@@ -791,8 +792,10 @@ static void ssd_layout(struct woodland_ssd *ssd)
             avail_w = 1;
         }
         const float *text_color = ssd_title_text_color(ssd->view, ssd->active);
-        woodland_text_buffer_update(ssd->title_text, ssd->view->title, avail_w, th, text_color,
-                                    ssd->scale, ssd_font(ssd->view));
+        if (relayout_text) {
+            woodland_text_buffer_update(ssd->title_text, ssd->view->title, avail_w, th, text_color,
+                                        ssd->scale, ssd_font(ssd->view));
+        }
 
         int title_w = woodland_text_buffer_get_width(ssd->title_text);
         int tx = (w - title_w) / 2;
@@ -807,6 +810,11 @@ static void ssd_layout(struct woodland_ssd *ssd)
         }
         woodland_text_buffer_set_position(ssd->title_text, tx, -th);
     }
+}
+
+static void ssd_layout(struct woodland_ssd *ssd)
+{
+    ssd_layout_impl(ssd, true);
 }
 
 static void ssd_update_icon(struct woodland_ssd *ssd)
@@ -859,6 +867,7 @@ void woodland_ssd_create(struct woodland_view *view)
     ssd->height = h;
     ssd->layout_w = w;
     ssd->layout_h = h;
+    ssd->layout_override = false;
     ssd->active = view->activated;
     ssd->opacity = 1.0f;
     ssd->hover_part = WOODLAND_SSD_NONE;
@@ -993,8 +1002,10 @@ void woodland_ssd_update(struct woodland_view *view)
     ssd_content_size(view, &w, &h);
     ssd->width = w;
     ssd->height = h;
-    ssd->layout_w = w;
-    ssd->layout_h = h;
+    if (!ssd->layout_override) {
+        ssd->layout_w = w;
+        ssd->layout_h = h;
+    }
     float scale = ssd_view_scale(view);
     bool scale_changed = (ssd->scale != scale);
     ssd->scale = scale;
@@ -1054,21 +1065,29 @@ void woodland_ssd_update(struct woodland_view *view)
 void woodland_ssd_update_geometry(struct woodland_view *view, int w, int h)
 {
     struct woodland_ssd *ssd = view ? view->ssd : NULL;
-    if (!ssd || w <= 0 || h <= 0) {
+    if (!ssd) {
+        return;
+    }
+    if (w <= 0 || h <= 0) {
+        if (!ssd->layout_override) {
+            return;
+        }
+        ssd->layout_override = false;
+        ssd->layout_w = ssd->width;
+        ssd->layout_h = ssd->height;
+        ssd_layout_impl(ssd, true);
+        ssd_apply_state(ssd);
         return;
     }
     /*
-     * 只写 layout_w/layout_h（ssd_layout() 用于布局计算的展示宽高），
-     * 不碰 width/height 这两个逻辑真值字段——那是 woodland_ssd_update()
-     * 的责任，在真实外框确定时调一次就够了。self_check 等代码读 width/
-     * height 时必须始终等于真实内容尺寸，绝不能看到动画中间的插值。
-     * 也不动主题/缩放/按钮图标/特效：这里要做的只是让现有的 SSD 节点
-     * 跟着动画插值重新定位/缩放，每帧都要很便宜，不能有重建图标 buffer
-     * 或重排 pango 这类开销。
+     * 只写 layout_w/layout_h（不碰逻辑真值 width/height），跳过 Pango 文字重排
+     * 以避免每帧重建 cairo buffer，并调 ssd_apply_state() 同步 buttons_hidden 显隐。
      */
+    ssd->layout_override = true;
     ssd->layout_w = w;
     ssd->layout_h = h;
-    ssd_layout(ssd);
+    ssd_layout_impl(ssd, false);
+    ssd_apply_state(ssd);
 }
 
 /*

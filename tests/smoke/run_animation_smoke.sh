@@ -124,6 +124,16 @@ while :; do
     [ "$_i" -lt 100 ] || smoke_fail "maximize tween never settled: $OFF"
     sleep 0.05
 done
+# simple_ssd 固定提交 250x250 buffer：anim_offset 因整除截断会早于 600ms 归零，
+# 这里轮询确认 resize 补间也真正结束并复位（不再继续拉伸铺满输出）
+_i=0
+while :; do
+    PX_STRETCH="$("$WCTL" -s "$SOCK" pixel "$((mx + 400))" "$((my + 200))" 2>&1 || true)"
+    [ "$(echo "$PX_STRETCH" | jq -r '.hex // empty' 2>/dev/null)" != "#333333" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "client stayed stretched after resize tween finished: $PX_STRETCH"
+    sleep 0.05
+done
 
 echo "== 5. unmaximize: restore also slides =="
 "$WCTL" -s "$SOCK" maximize "$ID" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "unmaximize failed"

@@ -181,8 +181,9 @@ void woodland_view_sync_visuals(struct woodland_view *view)
     } else {
         woodland_effect_update(view);
     }
-    /* 客户端 commit 会让 wlroots 重写 buffer opacity：淡入/淡出中途补写一次 */
+    /* 客户端 commit 会让 wlroots 重写 buffer opacity/dest_size：动画中途补写一次 */
     woodland_view_anim_sync_opacity(view);
+    woodland_view_anim_sync_resize(view);
 }
 
 void shell_view_sync_foreign_toplevel_presentation(struct woodland_view *view)
@@ -540,8 +541,9 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
     } else {
         /* 还原到浮动几何：不经 apply_outer_geometry，在这里单独接补间。
          * 不放进 shell_view_apply_geometry——拖动也走它，必须瞬时。 */
-        struct wlr_box from_outer, to_outer;
+        struct wlr_box from_outer, from_content, to_outer;
         woodland_view_outer_box(view, &from_outer);
+        woodland_view_content_box(view, &from_content);
         shell_view_apply_geometry(view, &target_box);
         woodland_view_outer_box(view, &to_outer);
         /* 退出全屏不补间（§P1：全屏切入/切出直接跳变） */
@@ -550,7 +552,9 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
             woodland_view_anim_settle_resize(view);
         } else {
             woodland_view_anim_begin_geometry(view, &from_outer, &to_outer);
-            woodland_view_anim_begin_resize(view, &from_outer, &to_outer);
+            /* 目标尺寸用请求还原的 target_box，而非尚未收到 commit 的旧 content_box */
+            woodland_view_anim_begin_resize(view, from_content.width, from_content.height,
+                                            target_box.width, target_box.height);
         }
     }
 

@@ -181,8 +181,10 @@ void woodland_config_default_init(struct woodland_config *config)
     config->animation.close = (struct woodland_config_animation_event){true, 140};
     config->animation.minimize = (struct woodland_config_animation_event){true, 140};
     config->animation.geometry = (struct woodland_config_animation_event){true, 180};
+    config->animation.geometry_resize = config->animation.geometry;
     config->animation.workspace = (struct woodland_config_animation_event){false, 200};
     config->animation.geometry_curve = config->animation.curve;
+    config->animation.geometry_resize_curve = config->animation.geometry_curve;
 
     /* [xwayland] */
     config->xwayland.scale_filter = WOODLAND_SCALE_FILTER_SMART;

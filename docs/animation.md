@@ -104,9 +104,11 @@
   直接套用，不需要新设计锚点字段——把现在只插值 x/y 扩展为同时插值 w/h 即可；
   真正的锚点需求只出现在类似开窗弹出的缩放效果上。
 
-**二期设计草案（基于 Umbriel 的生产级实现，未落地）**：
+**二期设计草案（基于 Umbriel 的生产级实现，第 1/2/3/5 点已落地）**：
 
-Umbriel（`reference/umbriel`）的方案比 Hyprland/Mango 更完整，直接给出可落地的结构：
+Umbriel（`reference/umbriel`）的方案比 Hyprland/Mango 更完整，直接给出可落地的结构。
+实际配置表中保留了 `[animation.geometry]` 作为位置补间，新增 `[animation.geometry_resize]`
+作为尺寸补间（默认继承 `[animation.geometry]`，可独立覆盖）：
 
 1. **位置与尺寸拆成两条独立时间线**：对应它的 `[animation.windows_move]` /
    `[animation.windows_resize]`。两者可以不同曲线、不同开关，互不依赖——
@@ -601,13 +603,16 @@ X11 在 `woodland_view_unmap()` 开头（先于 `woodland_view_anim_cancel()` �
 淡出项只持树指针，不反查 view。`[animation.close]` 控制开关与时长。
 冒烟：`simple_ssd --close-on-request` 触发真实 unmap（含 monocle 双窗叠放用例）。
 
+已完成：**P1 位置/尺寸双时间线与实时拉伸**（草案第 1/2/3/5 点）。`[animation.geometry]`
+控制位置、`[animation.geometry_resize]` 控制尺寸（默认继承前者）；统一以**内容宽高**插值，
+仅缩放主客户端 surface 与其 Wayland subsurface（跳过 SSD buffer 与 `remote_subsurface`），
+同步 SSD 展示尺寸（`layout_w/layout_h`，跳过 Pango 每帧重排并同步 `buttons_hidden`）与
+阴影/模糊；补间结束/收尾/取消时统一复位客户端 buffer、SSD 与特效。
+
 仍待做：
 
-- **P1 尺寸拉伸**：不再依赖关窗快照（两者是独立机制）。按 §3 P1 修正后的
-  "二期设计草案"落地：拆分位置/尺寸两条时间线 + 逐帧 `dest_size` 拉伸最新 buffer +
-  装饰跟手重算；交互式拖拽缩放保持瞬时，不接入拉伸动画；动画结束时若客户端尚未
-  提交新尺寸 buffer，继续拉伸直到真实内容到位。`wait_for_redraw`（冻结等重绘、
-  一次切换）作为可选项，不是默认行为。
+- **P1 收尾增强**：草案第 6 点（客户端尚未提交新尺寸 buffer 时继续拉伸到 `exact || changed`）
+  与可选的 `wait_for_redraw`（草案第 4 点）。
 - **锚点结论（替代原"落地后改中心"待办）**：位置和尺寸拆成独立时间线后，各自仍以
   左上角为插值原点（`dest_size` 本来就是从 buffer 左上角拉伸），角点对齐继续是
   两条时间线插值的自然结果——不单独引入中心/标题栏锚点，避免位置按中心走、

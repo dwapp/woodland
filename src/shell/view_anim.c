@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "config.h"
+
+#include <math.h>
 #include <wayland-server-core.h>
 #include <wlr/types/wlr_alpha_modifier_v1.h>
 #include <wlr/types/wlr_output.h>
+#include <wlr/types/wlr_subcompositor.h>
 #include <wlr/util/log.h>
 
 #include "cursor.h"
@@ -15,6 +19,9 @@
 #include "window_switcher.h"
 #include "woodland.h"
 #include "woodland_config.h"
+#if WOODLAND_HAVE_XWAYLAND
+#include "xwayland_scale.h"
+#endif
 
 struct opacity_ctx {
     float alpha; /* 动画系数，已 clamp 到 [0,1] */
@@ -60,36 +67,148 @@ static void view_apply_opacity(struct woodland_view *view)
 }
 
 struct geo_size_ctx {
-    int w, h; /* 目标渲染尺寸（像素） */
+    struct woodland_view *view;
+    struct wlr_surface *main_surface;
+    double scale_x;
+    double scale_y;
+    bool restore;
 };
 
-/*
- * 把 surface 当前的 buffer（不管是不是客户端已提交的新尺寸）拉伸进动画插值出的
- * 目标框。不等客户端重绘，不需要快照：客户端提交新 buffer 后，下一帧这里重新
- * 调用 set_dest_size 时会用新 buffer 的尺寸去配同一个目标框，自然顿替旧内容
- * （docs/animation.md §3 P1 二期草案第 2 点）。
- */
-static void set_buffer_dest_size(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
+static bool surface_is_wl_subsurface_of(struct wlr_surface *surface, struct wlr_surface *root)
 {
-    const struct geo_size_ctx *ctx = data;
-    wlr_scene_buffer_set_dest_size(buffer, ctx->w, ctx->h);
+    if (!surface || !root || surface == root) {
+        return false;
+    }
+    struct wlr_surface *cur = surface;
+    for (int depth = 0; cur && depth < 8; depth++) {
+        struct wlr_subsurface *sub = wlr_subsurface_try_from_wlr_surface(cur);
+        if (!sub || !sub->parent) {
+            return false;
+        }
+        if (sub->parent == root) {
+            return true;
+        }
+        cur = sub->parent;
+    }
+    return false;
+}
+
+static void view_main_surface_normal_size(struct woodland_view *view,
+                                          struct wlr_surface *main_surface,
+                                          int *out_w, int *out_h)
+{
+    int w = main_surface->current.width;
+    int h = main_surface->current.height;
+#if WOODLAND_HAVE_XWAYLAND
+    if (view->type == WOODLAND_VIEW_XWAYLAND && w > 0 && h > 0) {
+        struct woodland_xwl_region region;
+        if (woodland_xwl_view_region(view, &region)) {
+            w = woodland_xwl_to_layout_width(&region, w);
+            h = woodland_xwl_to_layout_height(&region, h);
+            if (w < 1) {
+                w = 1;
+            }
+            if (h < 1) {
+                h = 1;
+            }
+        }
+    }
+#else
+    (void)view;
+#endif
+    *out_w = w;
+    *out_h = h;
+}
+
+/*
+ * 仅缩放主客户端 surface 及其真正的 Wayland subsurface（跳过 SSD 标题/图标/按钮
+ * 以及 remote_subsurface）。restore=true 时把目标尺寸与子表面偏移恢复回真实值，
+ * 避免静态窗口在补间结束后仍停留在最后一帧的插值尺寸。
+ */
+static void apply_client_surface_scale(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
+{
     (void)sx;
     (void)sy;
+    const struct geo_size_ctx *ctx = data;
+    struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(buffer);
+    if (!ss || !ss->surface) {
+        return;
+    }
+    if (ss->surface == ctx->main_surface) {
+        int nw = 0, nh = 0;
+        view_main_surface_normal_size(ctx->view, ctx->main_surface, &nw, &nh);
+        if (nw <= 0 || nh <= 0) {
+            return;
+        }
+        if (ctx->restore) {
+            wlr_scene_buffer_set_dest_size(buffer, nw, nh);
+        } else {
+            int dw = (int)lround(nw * ctx->scale_x);
+            int dh = (int)lround(nh * ctx->scale_y);
+            wlr_scene_buffer_set_dest_size(buffer, dw > 0 ? dw : 1, dh > 0 ? dh : 1);
+        }
+    } else if (surface_is_wl_subsurface_of(ss->surface, ctx->main_surface)) {
+        struct wlr_subsurface *sub = wlr_subsurface_try_from_wlr_surface(ss->surface);
+        int nw = ss->surface->current.width;
+        int nh = ss->surface->current.height;
+        if (nw <= 0 || nh <= 0) {
+            return;
+        }
+        if (ctx->restore) {
+            wlr_scene_buffer_set_dest_size(buffer, nw, nh);
+            if (sub && buffer->node.parent) {
+                wlr_scene_node_set_position(&buffer->node.parent->node, sub->current.x,
+                                            sub->current.y);
+            }
+        } else {
+            int dw = (int)lround(nw * ctx->scale_x);
+            int dh = (int)lround(nh * ctx->scale_y);
+            wlr_scene_buffer_set_dest_size(buffer, dw > 0 ? dw : 1, dh > 0 ? dh : 1);
+            if (sub && buffer->node.parent) {
+                wlr_scene_node_set_position(&buffer->node.parent->node,
+                                            (int)lround(sub->current.x * ctx->scale_x),
+                                            (int)lround(sub->current.y * ctx->scale_y));
+            }
+        }
+    }
 }
 
 static void view_apply_geo_size(struct woodland_view *view)
 {
-    if (!view->scene_tree || view->anim.geo_w <= 0 || view->anim.geo_h <= 0) {
+    if (!view || !view->scene_tree) {
         return;
     }
-    struct geo_size_ctx ctx = {
-        .w = view->anim.geo_w,
-        .h = view->anim.geo_h,
-    };
-    wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_buffer_dest_size, &ctx);
-    /* 装饰跟着尺寸时间线自己的插值结果走，不是笼统的“同一个 factor”
-     * （docs/animation.md §3 P1 二期草案第 3 点） */
+    struct wlr_surface *main_surface = woodland_view_surface(view);
+    if (view->anim.geo_w <= 0 || view->anim.geo_h <= 0) {
+        /* 结束/收尾/取消共享复位路径：恢复客户端 buffer、SSD 与阴影/模糊到真实尺寸 */
+        if (main_surface) {
+            struct geo_size_ctx restore_ctx = {
+                .view = view,
+                .main_surface = main_surface,
+                .restore = true,
+            };
+            wlr_scene_node_for_each_buffer(&view->scene_tree->node, apply_client_surface_scale,
+                                           &restore_ctx);
+        }
+        woodland_ssd_update_geometry(view, 0, 0);
+        woodland_effect_update(view);
+        return;
+    }
+    struct wlr_box content;
+    woodland_view_content_box(view, &content);
+    if (main_surface && content.width > 0 && content.height > 0) {
+        struct geo_size_ctx ctx = {
+            .view = view,
+            .main_surface = main_surface,
+            .scale_x = (double)view->anim.geo_w / (double)content.width,
+            .scale_y = (double)view->anim.geo_h / (double)content.height,
+            .restore = false,
+        };
+        wlr_scene_node_for_each_buffer(&view->scene_tree->node, apply_client_surface_scale, &ctx);
+    }
+    /* 装饰与特效跟着尺寸时间线自己的内容宽高走 */
     woodland_ssd_update_geometry(view, view->anim.geo_w, view->anim.geo_h);
+    woodland_effect_update(view);
 }
 
 void woodland_view_anim_sync_opacity(struct woodland_view *view)
@@ -98,6 +217,14 @@ void woodland_view_anim_sync_opacity(struct woodland_view *view)
         return;
     }
     view_apply_opacity(view);
+}
+
+void woodland_view_anim_sync_resize(struct woodland_view *view)
+{
+    if (!view || !view->anim.geometry_resize.running) {
+        return;
+    }
+    view_apply_geo_size(view);
 }
 
 void woodland_view_anim_begin_open(struct woodland_view *view)
@@ -263,37 +390,38 @@ void woodland_view_anim_settle_geometry(struct woodland_view *view)
 }
 
 /*
- * woodland_view_anim_begin_geometry() 的尺寸半边：外框尺寸从 from 变到 to。
- * 与位置补间独立：两者可以其中一个关闭而另一个照跑（docs/animation.md §3 二期草案第 1 点）。
+ * woodland_view_anim_begin_geometry() 的尺寸半边：内容尺寸从 (from_w, from_h)
+ * 变到 (to_w, to_h)。与位置补间独立（docs/animation.md §3 二期草案第 1 点）。
  */
-void woodland_view_anim_begin_resize(struct woodland_view *view, const struct wlr_box *from,
-                                     const struct wlr_box *to)
+void woodland_view_anim_begin_resize(struct woodland_view *view, int from_w, int from_h,
+                                     int to_w, int to_h)
 {
-    if (!view || !from || !to || !view->server || !view->server->config || !view->scene_tree) {
+    if (!view || !view->server || !view->server->config || !view->scene_tree) {
         return;
     }
     const struct woodland_config_animation *a = &view->server->config->animation;
+    /* 起点是“当前看到的内容尺寸”：若上一轮补间还在跑就从其当前值接着走，不跳变 */
+    int start_w = (view->anim.geo_w > 0) ? view->anim.geo_w : from_w;
+    int start_h = (view->anim.geo_h > 0) ? view->anim.geo_h : from_h;
     bool want = a->enabled && a->geometry_resize.enabled && a->geometry_resize.duration_ms > 0 &&
                 view->mapped && !woodland_view_is_fullscreen(view) &&
                 /* 交互缩放进行中要求瞬时显示真实提交内容，只有松手提交才补间 */
                 (view->server->grabbed_view != view || view->anim.grab_commit) &&
-                from->width > 0 && from->height > 0 && to->width > 0 && to->height > 0 &&
+                start_w > 0 && start_h > 0 && to_w > 0 && to_h > 0 &&
                 woodland_view_root_node(view)->enabled;
-    if (!want || (from->width == to->width && from->height == to->height)) {
-        if (view->anim.geometry_resize.running || view->anim.geo_w > 0 || view->anim.geo_h > 0) {
-            view->anim.geometry_resize.running = false;
-            view_set_geo_size(view, 0, 0);
-        }
+    if (!want || (start_w == to_w && start_h == to_h)) {
+        woodland_view_anim_settle_resize(view);
         return;
     }
-    /* 起点是“当前看到的尺寸”：若上一轮补间还在跑就从其当前值接着走，不跳变 */
-    view->anim.geo_w0 = (view->anim.geo_w > 0) ? view->anim.geo_w : from->width;
-    view->anim.geo_h0 = (view->anim.geo_h > 0) ? view->anim.geo_h : from->height;
+    view->anim.geo_w0 = start_w;
+    view->anim.geo_h0 = start_h;
+    view->anim.geo_w_target = to_w;
+    view->anim.geo_h_target = to_h;
     woodland_anim_tween_init(&view->anim.geometry_resize, 0.0);
     woodland_anim_tween_begin(&view->anim.geometry_resize, 1.0, a->geometry_resize.duration_ms,
                               woodland_anim_now_ms());
     view->anim.driver = NULL;
-    view_set_geo_size(view, view->anim.geo_w0, view->anim.geo_h0);
+    view_set_geo_size(view, start_w, start_h);
     schedule_all_outputs(view->server);
 }
 
@@ -327,7 +455,12 @@ void woodland_view_anim_cancel(struct woodland_view *view)
     }
     view->anim.geometry_resize.running = false;
     if (view->anim.geo_w > 0 || view->anim.geo_h > 0) {
-        view_set_geo_size(view, 0, 0);
+        if (!view->destroying) {
+            view_set_geo_size(view, 0, 0);
+        } else {
+            view->anim.geo_w = 0;
+            view->anim.geo_h = 0;
+        }
     }
     view->anim.driver = NULL;
 }
@@ -430,16 +563,16 @@ bool woodland_animation_tick(struct woodland_server *server, struct woodland_out
         }
         if (view->anim.geometry_resize.running) {
             woodland_anim_tween_tick(&view->anim.geometry_resize, &a->geometry_resize_curve, now);
-            /* 目标尺寸是当前内容尺寸本身：逻辑尺寸早已落到位，这里只补足展示尺寸 */
-            struct wlr_box content;
-            woodland_view_content_box(view, &content);
-            double t = woodland_anim_clamp(view->anim.geometry_resize.current, 0.0, 1.0);
-            int w = view->anim.geo_w0 + (int)((content.width - view->anim.geo_w0) * t);
-            int h = view->anim.geo_h0 + (int)((content.height - view->anim.geo_h0) * t);
             if (!view->anim.geometry_resize.running) {
-                /* 补间结束：不再拉伸，按真实内容尺寸显示 */
+                /* 补间结束：统一复位客户端 buffer、SSD 与阴影/模糊 */
                 view_set_geo_size(view, 0, 0);
             } else {
+                /* 目标使用显式记录的请求内容尺寸，而非异步滞后的 content_box() */
+                double t = view->anim.geometry_resize.current;
+                int w = view->anim.geo_w0 +
+                        (int)lround((view->anim.geo_w_target - view->anim.geo_w0) * t);
+                int h = view->anim.geo_h0 +
+                        (int)lround((view->anim.geo_h_target - view->anim.geo_h0) * t);
                 view_set_geo_size(view, w > 0 ? w : 1, h > 0 ? h : 1);
             }
         }
