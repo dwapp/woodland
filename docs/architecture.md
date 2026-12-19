@@ -60,7 +60,7 @@ Woodland 是一个基于 C + wlroots 的通用轻量 Wayland 合成器，核心�
 | 维度 | 决定 |
 | --- | --- |
 | 语言 | C23 |
-| wlroots | meson wrap 下载，**锁定上游 0.21-dev commit（`8d7278df`）** |
+| wlroots | meson wrap 下载，**锁定上游 0.21-dev commit（`a4eec81e`）** |
 | 渲染 | wlr_scene + scenefx + wlr_renderer（gles2 / vulkan / pixman 后端） |
 | 构建 | meson + meson wrap（scenefx、wlroots 均经 wrap 下载） |
 | 许可证 | GPL-2.0-only |
@@ -278,8 +278,8 @@ struct woodland_layout {
 
 ## 13. 构建与目录约定
 
-- 构建：meson + meson wrap。**wlroots 与 scenefx 均通过 meson wrap 下载**（不 vendored），锁定 commit：wlroots `8d7278df`（0.21.0-dev）、scenefx `40c7188f`（0.5.0 + `scenefx-wlroots-0.21.patch`）。
-- `subprojects/wlroots.wrap`（revision = `8d7278df1789a637620b07c194601f6cb6861a55`）与 `subprojects/scenefx.wrap`（revision = `40c7188fe44e0701987ae690f7bbef7376efa8d4`，`diff_files = scenefx-wlroots-0.21.patch`），参考 swayfx 的 `subproject('scenefx', required: false)` + `dependency('scenefx-0.5', fallback: 'scenefx')` 写法。
+- 构建：meson + meson wrap。**wlroots 与 scenefx 均通过 meson wrap 下载**（不 vendored），锁定 commit：wlroots `a4eec81e`（0.21.0-dev）、scenefx `40c7188f`（0.5.0 + `scenefx-wlroots-0.21.patch`）。
+- `subprojects/wlroots.wrap`（revision = `a4eec81e06dec52e26d3d4f7d823a34bd1b340bb`）与 `subprojects/scenefx.wrap`（revision = `40c7188fe44e0701987ae690f7bbef7376efa8d4`，`diff_files = scenefx-wlroots-0.21.patch`），参考 swayfx 的 `subproject('scenefx', required: false)` + `dependency('scenefx-0.5', fallback: 'scenefx')` 写法。
 - 依赖（运行时最小集）：libinput、xkbcommon、pixman、libdrm、libseat/libsystemd(logind)、libdisplay-info、wayland、wlroots(经 wrap)、scenefx(随 effects，经 wrap；effects 默认启用)。
 - 编译期 feature flags（`meson_options.txt`）：`effects`（默认 true，启用时引入 scenefx，关闭时退回 wlroots 直出）、`xwayland`（默认 true）。
 
