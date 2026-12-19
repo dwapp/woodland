@@ -23,6 +23,7 @@ static const char *opt_title = "simple-ssd";
  */
 static const char *opt_app_id = "org.woodland.simple-ssd";
 static bool opt_log_keys = false;
+static uint32_t opt_color = 0xFF333333;
 
 static struct wl_display *display;
 static struct wl_compositor *compositor;
@@ -247,7 +248,7 @@ static struct wl_buffer *create_buffer(void)
         return NULL;
     }
     for (int i = 0; i < WIDTH * HEIGHT; i++) {
-        data[i] = 0xFF333333; /* 灰色背景 */
+        data[i] = opt_color;
     }
     munmap(data, (size_t)size);
 
@@ -270,6 +271,8 @@ int main(int argc, char *argv[])
             opt_title = argv[++i];
         } else if (strcmp(argv[i], "--app-id") == 0 && i + 1 < argc) {
             opt_app_id = argv[++i];
+        } else if (strcmp(argv[i], "--color") == 0 && i + 1 < argc) {
+            opt_color = 0xFF000000u | ((uint32_t)strtoul(argv[++i], NULL, 16) & 0xFFFFFFu);
         }
     }
     display = wl_display_connect(NULL);

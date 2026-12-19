@@ -35,8 +35,14 @@ export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 
 SMOKE_LOG="$XDG_RUNTIME_DIR/woodland.log"
 client_pid=""
+mono_a_pid=""
+mono_b_pid=""
 
 smoke_cleanup() {
+    smoke_stop_pid "$mono_b_pid" 10
+    mono_b_pid=""
+    smoke_stop_pid "$mono_a_pid" 10
+    mono_a_pid=""
     smoke_stop_pid "$client_pid" 10
     client_pid=""
     smoke_stop_compositor
@@ -210,7 +216,75 @@ while :; do
 done
 [ "$CLOSE_FIRST" != "$BG" ] || smoke_fail "no snapshot frame after close (first=$CLOSE_FIRST bg=$BG)"
 
-echo "== 10. invariants =="
+echo "== 10. monocle close: snapshot stays above incoming tile =="
+"$WCTL" -s "$SOCK" layout monocle | jq -e '.ok == true' >/dev/null || smoke_fail "layout monocle failed"
+"$CLIENT" --close-on-request --app-id org.woodland.mono-a --color 22aa22 >"$XDG_RUNTIME_DIR/mono_a.log" 2>&1 &
+mono_a_pid=$!
+MAP_A="$("$WCTL" -s "$SOCK" -t 5000 wait view_mapped app_id=org.woodland.mono-a)" \
+    || smoke_fail "wait mono-a failed: ${MAP_A:-}"
+echo "$MAP_A" | jq -e '.ok == true and .matched == true' >/dev/null \
+    || smoke_fail "unexpected wait mono-a result: $MAP_A"
+TREE_A="$("$WCTL" -s "$SOCK" get_tree)" || smoke_fail "get_tree mono-a failed"
+mx="$(echo "$TREE_A" | jq -r '.views[] | select(.app_id == "org.woodland.mono-a") | .content[0]')"
+my="$(echo "$TREE_A" | jq -r '.views[] | select(.app_id == "org.woodland.mono-a") | .content[1]')"
+_i=0
+while :; do
+    PX_MA="$("$WCTL" -s "$SOCK" pixel "$((mx + 125))" "$((my + 125))" 2>&1 || true)"
+    [ "$(echo "$PX_MA" | jq -r '.hex // empty' 2>/dev/null)" = "#22aa22" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "mono-a never became opaque: $PX_MA"
+    sleep 0.05
+done
+
+"$CLIENT" --close-on-request --app-id org.woodland.mono-b --color aa2222 >"$XDG_RUNTIME_DIR/mono_b.log" 2>&1 &
+mono_b_pid=$!
+MAP_B="$("$WCTL" -s "$SOCK" -t 5000 wait view_mapped app_id=org.woodland.mono-b)" \
+    || smoke_fail "wait mono-b failed: ${MAP_B:-}"
+echo "$MAP_B" | jq -e '.ok == true and .matched == true' >/dev/null \
+    || smoke_fail "unexpected wait mono-b result: $MAP_B"
+_i=0
+while :; do
+    PX_MB="$("$WCTL" -s "$SOCK" pixel "$((mx + 125))" "$((my + 125))" 2>&1 || true)"
+    [ "$(echo "$PX_MB" | jq -r '.hex // empty' 2>/dev/null)" = "#aa2222" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "mono-b never became opaque: $PX_MB"
+    sleep 0.05
+done
+
+TREE_AB="$("$WCTL" -s "$SOCK" get_tree)" || smoke_fail "get_tree mono-ab failed"
+ID_A="$(echo "$TREE_AB" | jq -r '.views[] | select(.app_id == "org.woodland.mono-a") | .id')"
+ID_B="$(echo "$TREE_AB" | jq -r '.views[] | select(.app_id == "org.woodland.mono-b") | .id')"
+"$WCTL" -s "$SOCK" close "$ID_B" | jq -e '.ok == true' >/dev/null || smoke_fail "close mono-b failed"
+_i=0
+while :; do
+    "$WCTL" -s "$SOCK" get_tree | jq -e '.views | length == 1' >/dev/null && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "mono-b never disappeared after close"
+    sleep 0.02
+done
+# 关闭后接替窗口 A 被 monocle 抬升，但 B 的快照必须仍压在 A 之上淡出
+PX_MC="$("$WCTL" -s "$SOCK" pixel "$((mx + 125))" "$((my + 125))")" || smoke_fail "pixel failed: ${PX_MC:-}"
+MONO_CLOSE_HEX="$(echo "$PX_MC" | jq -r '.hex')"
+[ "$MONO_CLOSE_HEX" != "#22aa22" ] \
+    || smoke_fail "monocle replacement covered close snapshot immediately: $PX_MC"
+_i=0
+while :; do
+    PX_MC="$("$WCTL" -s "$SOCK" pixel "$((mx + 125))" "$((my + 125))" 2>&1 || true)"
+    [ "$(echo "$PX_MC" | jq -r '.hex // empty' 2>/dev/null)" = "#22aa22" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "monocle fade-out never revealed mono-a: $PX_MC"
+    sleep 0.05
+done
+"$WCTL" -s "$SOCK" close "$ID_A" | jq -e '.ok == true' >/dev/null || smoke_fail "close mono-a failed"
+_i=0
+while :; do
+    "$WCTL" -s "$SOCK" get_tree | jq -e '.views | length == 0' >/dev/null && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "mono-a never disappeared after close"
+    sleep 0.02
+done
+
+echo "== 11. invariants =="
 "$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
     || smoke_fail "self_check failed after fade-in"
 "$WCTL" -s "$SOCK" ping | jq -e '.ok == true' >/dev/null \

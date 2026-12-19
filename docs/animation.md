@@ -496,12 +496,14 @@ render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主�
 已完成：**关闭淡出（快照）**。`src/shell/view_fade.c`：xdg 在 `pre_unmap`（先于
 `wlr_scene_xdg_surface_create` 注册，因此早于 wlroots `subsurface_tree` 关掉内容）、
 X11 在 `woodland_view_unmap()` 开头（先于 `woodland_view_anim_cancel()` 以保留滑移偏移），
-遍历 `root_tree` 复制非全透明 buffer 节点（共享 `wlr_buffer`，含 SSD 标题栏 buffer；
+遍历 `root_tree` 复制非全透明 buffer 节点（常规 buffer 共享 `wlr_buffer`，含 SSD 标题栏 buffer；
+显式同步 buffer 先做带 acquire/release fence 的同步离屏像素拷贝，不可用时跳过快照；
 不带 shadow/blur/rect），紧挨源 `root_tree` 上方挂在同一父节点（`root->parent`）下
-保留既有层级顺序（如置顶窗口），每个 buffer 从快照时捕获的 `sb->opacity` 按淡出系数
-递减到 0。快照 buffer 的 `point_accepts_input` 恒假，不截获输入；淡出项只持树指针，
-不反查 view。`[animation.close]` 控制开关与时长。
-冒烟：`simple_ssd --close-on-request` 触发真实 unmap。
+保留既有层级顺序（如置顶窗口），并在 `view_place_in_layer()` 里把同层/高层仍在淡出的快照
+作为上限，避免 monocle 关闭焦点交接时接替窗口立刻盖住快照。每个 buffer 从快照时捕获的
+`sb->opacity` 按淡出系数递减到 0。快照 buffer 的 `point_accepts_input` 恒假，不截获输入；
+淡出项只持树指针，不反查 view。`[animation.close]` 控制开关与时长。
+冒烟：`simple_ssd --close-on-request` 触发真实 unmap（含 monocle 双窗叠放用例）。
 
 仍待做：
 
