@@ -1,6 +1,6 @@
 [wrap-git]
 url = https://gitlab.freedesktop.org/wlroots/wlroots.git
-revision = 8d7278df1789a637620b07c194601f6cb6861a55
+revision = a4eec81e06dec52e26d3d4f7d823a34bd1b340bb
 
 [provide]
 dependency_names = wlroots-0.21

@@ -106,7 +106,7 @@
   4. 结果是 xcb 内部队列里的事件要等下一次无关的 X11 事件把 `wm_fd` 顶成可读才被处理。
      而 `xwm.c` 里有二十余处同步 `xcb_*_reply()`，正是事件在内部队列堆积的来源。
 - **解决规则**：
-  上游 wlroots !5520（提交 `3ced153d`，当前钉版 `8d7278df` 包含）已吸收此修复：
+  上游 wlroots !5520（提交 `3ced153d`，当前钉版 `a4eec81e` 包含）已吸收此修复：
   `x11_event_handler()` 新增 `mask == 0` 分支调 `read_x11_events()` 抽干队列，
   排空后还用 `xcb_poll_for_queued_event()` 查残留，有残留就
   `wl_event_source_check()` 重新调度——比本地旧补丁靠返回 `count > 0`
