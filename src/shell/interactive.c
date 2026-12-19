@@ -437,6 +437,7 @@ void shell_process_cursor_move(struct woodland_server *server)
     }
 
     woodland_view_anim_settle_geometry(view);
+    woodland_view_anim_settle_resize(view);
     wlr_scene_node_set_position(&view->scene_tree->node, x + margins.left, y + margins.top);
     woodland_view_update_outputs(view);
     woodland_snap_preview_update(server, view);
@@ -516,6 +517,7 @@ void shell_process_cursor_resize(struct woodland_server *server)
     struct wlr_box geo_box;
     woodland_view_content_box(view, &geo_box);
     woodland_view_anim_settle_geometry(view);
+    woodland_view_anim_settle_resize(view);
     wlr_scene_node_set_position(&view->scene_tree->node, new_left - geo_box.x, new_top - geo_box.y);
 
     woodland_view_request_size(view, new_right - new_left, new_bottom - new_top);

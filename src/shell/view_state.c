@@ -547,8 +547,10 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
         /* 退出全屏不补间（§P1：全屏切入/切出直接跳变） */
         if (old_mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
             woodland_view_anim_settle_geometry(view);
+            woodland_view_anim_settle_resize(view);
         } else {
             woodland_view_anim_begin_geometry(view, &from_outer, &to_outer);
+            woodland_view_anim_begin_resize(view, &from_outer, &to_outer);
         }
     }
 

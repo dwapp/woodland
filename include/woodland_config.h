@@ -167,12 +167,20 @@ struct woodland_config_animation {
     bool enabled;
     uint32_t duration_ms;
     struct woodland_anim_curve curve;
-    struct woodland_config_animation_event open;      /* P0:淡入 */
-    struct woodland_config_animation_event close;     /* P0:淡出 */
-    struct woodland_config_animation_event minimize;  /* P2:最小化/还原淡出淡入 */
-    struct woodland_config_animation_event geometry;  /* P1:最大化/还原/重排 */
-    struct woodland_config_animation_event workspace; /* P3:默认关 */
+    struct woodland_config_animation_event open;     /* P0:淡入 */
+    struct woodland_config_animation_event close;    /* P0:淡出 */
+    struct woodland_config_animation_event minimize; /* P2:最小化/还原淡出淡入 */
+    /*
+     * P1 几何补间：位置与尺寸是两条独立时间线（见 docs/animation.md §3 P1 二期草案
+     * 第 1 点），各自 enabled/duration_ms/curve，互不依赖——resize 关闭时 move 仍可
+     * 补间，尺寸直接跳变；反之也成立。两者共享的旧字段名 geometry/geometry_curve
+     * 保留给 move（兼容旧配置与现有 [animation.geometry] 表），resize 是新增表。
+     */
+    struct woodland_config_animation_event geometry;        /* P1:位置补间（移动/重排/贴边） */
+    struct woodland_config_animation_event geometry_resize; /* P1:尺寸补间（最大化/还原/重排） */
+    struct woodland_config_animation_event workspace;       /* P3:默认关 */
     struct woodland_anim_curve geometry_curve;
+    struct woodland_anim_curve geometry_resize_curve;
 };
 
 /*

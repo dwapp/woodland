@@ -536,20 +536,35 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
             cfg->animation.close.duration_ms = g;
             cfg->animation.minimize.duration_ms = g;
             cfg->animation.geometry.duration_ms = g;
+            cfg->animation.geometry_resize.duration_ms = g;
             cfg->animation.workspace.duration_ms = g;
         }
         anim_parse_curve(toml_get_string(anim, "curve", NULL), &cfg->animation.curve);
         cfg->animation.geometry_curve = cfg->animation.curve;
+        cfg->animation.geometry_resize_curve = cfg->animation.curve;
     }
     anim_parse_event(doc, "animation.open", &cfg->animation.open);
     anim_parse_event(doc, "animation.close", &cfg->animation.close);
     anim_parse_event(doc, "animation.minimize", &cfg->animation.minimize);
     anim_parse_event(doc, "animation.geometry", &cfg->animation.geometry);
+    /*
+     * resize 默认继承 move 的 enabled/duration（同一个 [animation.geometry] 表
+     * 省略 resize 子表时，位置与尺寸时长一致，行为贴近一期）；显式的
+     * [animation.geometry_resize] 表可以单独覆盖，形成独立时间线。
+     */
+    cfg->animation.geometry_resize = cfg->animation.geometry;
+    anim_parse_event(doc, "animation.geometry_resize", &cfg->animation.geometry_resize);
     anim_parse_event(doc, "animation.workspace", &cfg->animation.workspace);
     {
         const struct toml_table *geo = toml_find_table(doc, "animation.geometry");
         if (geo) {
             anim_parse_curve(toml_get_string(geo, "curve", NULL), &cfg->animation.geometry_curve);
+        }
+        cfg->animation.geometry_resize_curve = cfg->animation.geometry_curve;
+        const struct toml_table *geo_resize = toml_find_table(doc, "animation.geometry_resize");
+        if (geo_resize) {
+            anim_parse_curve(toml_get_string(geo_resize, "curve", NULL),
+                             &cfg->animation.geometry_resize_curve);
         }
     }
     /* 7. [xwayland] */

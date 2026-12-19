@@ -75,8 +75,17 @@ struct woodland_ssd {
     char *icon_key;                      // 当前加载图标使用的 app_id 键
     enum woodland_ssd_part hover_part;   // 悬停的按钮（NONE = 无）
     enum woodland_ssd_part pressed_part; // 按下的按钮（NONE = 无）
-    int width;                           /* 内容宽（缓存的几何） */
-    int height;                          /* 内容高 */
+    int width;                           /* 内容宽（缓存的几何，逻辑真值） */
+    int height;                          /* 内容高（逻辑真值） */
+    /*
+     * 布局用的展示宽高：平时与 width/height 同步，P1 尺寸补间期间由
+     * woodland_ssd_update_geometry() 单独改写成插值中的展示尺寸，
+     * 让 ssd_layout() 及其内部几何计算（边框/描边/按钮）跟着动画走，
+     * 而不触碰上面 width/height 这个逻辑真值——self_check 等其他代码
+     * 读 width/height 时必须始终等于真实内容尺寸，不能看到动画中间值。
+     */
+    int layout_w;
+    int layout_h;
     /* corner_radius 移动至上方的 #if WOODLAND_HAVE_EFFECTS 块内 */
     bool maximized;                      /* 缓存的最大化状态 */
     bool buttons_hidden;                 /* 窗口太窄，三个按钮整组收起（见 ssd_layout） */
@@ -478,8 +487,8 @@ static void ssd_frame_geometry(const struct woodland_ssd *ssd, int *out_x, int *
     int b = ssd_border_width(ssd->view);
     *out_x = -b;
     *out_y = -ssd_titlebar_height(ssd->view) - b;
-    *out_w = ssd->width + 2 * b;
-    *out_h = ssd->height + ssd_titlebar_height(ssd->view) + 2 * b;
+    *out_w = ssd->layout_w + 2 * b;
+    *out_h = ssd->layout_h + ssd_titlebar_height(ssd->view) + 2 * b;
 }
 
 /*
@@ -508,7 +517,7 @@ static void ssd_apply_frame_corners(struct woodland_ssd *ssd)
     wlr_scene_rect_set_corner_radii(ssd->titlebar, corner_radii_new(tl, tr, 0, 0));
 
     struct clipped_region clip = clipped_region_get_default();
-    clip.area = (struct wlr_box){b, b, ssd->width, th + ssd->height};
+    clip.area = (struct wlr_box){b, b, ssd->layout_w, th + ssd->layout_h};
     clip.corners = corner_radii_new(tl, tr, br, bl);
     wlr_scene_rect_set_clipped_region(ssd->frame, clip);
 }
@@ -516,8 +525,8 @@ static void ssd_apply_frame_corners(struct woodland_ssd *ssd)
 static void ssd_border_geometry(const struct woodland_ssd *ssd, int index, int *out_x, int *out_y,
                                 int *out_w, int *out_h)
 {
-    int w = ssd->width;
-    int h = ssd->height;
+    int w = ssd->layout_w;
+    int h = ssd->layout_h;
     int th = ssd_titlebar_height(ssd->view);
     int b = ssd_border_width(ssd->view);
     switch (index) {
@@ -553,8 +562,8 @@ static void ssd_border_geometry(const struct woodland_ssd *ssd, int index, int *
 static void ssd_border_hit_geometry(const struct woodland_ssd *ssd, int index, int *out_x, int *out_y,
                                     int *out_w, int *out_h)
 {
-    int w = ssd->width;
-    int h = ssd->height;
+    int w = ssd->layout_w;
+    int h = ssd->layout_h;
     int th = ssd_titlebar_height(ssd->view);
     int g = ssd_grab_width(ssd->view);
     switch (index) {
@@ -696,7 +705,7 @@ static void ssd_update_buttons(struct woodland_ssd *ssd)
  */
 static void ssd_layout(struct woodland_ssd *ssd)
 {
-    int w = ssd->width;
+    int w = ssd->layout_w;
     int th = ssd_titlebar_height(ssd->view);
     if (th > 0) {
         /* 标题栏：内容顶部上方 */
@@ -848,6 +857,8 @@ void woodland_ssd_create(struct woodland_view *view)
     ssd_content_size(view, &w, &h);
     ssd->width = w;
     ssd->height = h;
+    ssd->layout_w = w;
+    ssd->layout_h = h;
     ssd->active = view->activated;
     ssd->opacity = 1.0f;
     ssd->hover_part = WOODLAND_SSD_NONE;
@@ -982,6 +993,8 @@ void woodland_ssd_update(struct woodland_view *view)
     ssd_content_size(view, &w, &h);
     ssd->width = w;
     ssd->height = h;
+    ssd->layout_w = w;
+    ssd->layout_h = h;
     float scale = ssd_view_scale(view);
     bool scale_changed = (ssd->scale != scale);
     ssd->scale = scale;
@@ -1036,6 +1049,26 @@ void woodland_ssd_update(struct woodland_view *view)
     woodland_ssd_set_active(view, ssd->active);
     /* 几何/状态变了：圆角与模糊节点跟着内容尺寸重算 */
     woodland_effect_update(view);
+}
+
+void woodland_ssd_update_geometry(struct woodland_view *view, int w, int h)
+{
+    struct woodland_ssd *ssd = view ? view->ssd : NULL;
+    if (!ssd || w <= 0 || h <= 0) {
+        return;
+    }
+    /*
+     * 只写 layout_w/layout_h（ssd_layout() 用于布局计算的展示宽高），
+     * 不碰 width/height 这两个逻辑真值字段——那是 woodland_ssd_update()
+     * 的责任，在真实外框确定时调一次就够了。self_check 等代码读 width/
+     * height 时必须始终等于真实内容尺寸，绝不能看到动画中间的插值。
+     * 也不动主题/缩放/按钮图标/特效：这里要做的只是让现有的 SSD 节点
+     * 跟着动画插值重新定位/缩放，每帧都要很便宜，不能有重建图标 buffer
+     * 或重排 pango 这类开销。
+     */
+    ssd->layout_w = w;
+    ssd->layout_h = h;
+    ssd_layout(ssd);
 }
 
 /*
@@ -1130,7 +1163,7 @@ void woodland_ssd_set_pressed(struct woodland_view *view, enum woodland_ssd_part
 static enum woodland_ssd_part ssd_hit_relative(struct woodland_ssd *ssd, double rx, double ry,
                                                uint32_t *edges)
 {
-    int w = ssd->width;
+    int w = ssd->layout_w;
     int th = ssd_titlebar_height(ssd->view);
 
     /* 标题栏（含按钮） */
