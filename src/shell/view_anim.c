@@ -9,6 +9,7 @@
 #include "scene.h"
 #include "view.h"
 #include "view_anim.h"
+#include "view_fade.h"
 #include "window_switcher.h"
 #include "woodland.h"
 #include "woodland_config.h"
@@ -236,6 +237,7 @@ void woodland_view_anim_cancel(struct woodland_view *view)
 void woodland_animation_output_destroyed(struct woodland_server *server,
                                          struct woodland_output *output)
 {
+    woodland_fade_output_destroyed(server, output);
     if (!server || !output || !server->views.next) {
         return;
     }
@@ -256,6 +258,9 @@ void woodland_animation_output_destroyed(struct woodland_server *server,
 
 bool woodland_animation_active(const struct woodland_server *server)
 {
+    if (woodland_fade_active(server)) {
+        return true;
+    }
     if (!server || !server->views.next) {
         return false;
     }
@@ -275,7 +280,7 @@ bool woodland_animation_tick(struct woodland_server *server, struct woodland_out
         return false;
     }
     const struct woodland_config_animation *a = &server->config->animation;
-    bool any = false;
+    bool any = woodland_fade_tick(server, output);
     int64_t now = woodland_anim_now_ms();
     struct woodland_view *view;
     wl_list_for_each(view, &server->views, link)

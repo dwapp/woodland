@@ -29,7 +29,7 @@ export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
 export HOME="$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/woodland"
 # 淡入拉到 600ms，给采样留出足够宽的窗口
-printf '[animation]\nenabled = true\n[animation.open]\nenabled = true\nduration_ms = 600\n[animation.geometry]\nenabled = true\nduration_ms = 600\n' \
+printf '[animation]\nenabled = true\n[animation.open]\nenabled = true\nduration_ms = 600\n[animation.geometry]\nenabled = true\nduration_ms = 600\n[animation.close]\nenabled = true\nduration_ms = 600\n' \
     > "$XDG_CONFIG_HOME/woodland/config.toml"
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 
@@ -45,7 +45,7 @@ smoke_cleanup() {
 
 smoke_start_compositor --debug-ctl --self-check --trace
 
-"$CLIENT" >"$XDG_RUNTIME_DIR/client.log" 2>&1 &
+"$CLIENT" --close-on-request >"$XDG_RUNTIME_DIR/client.log" 2>&1 &
 client_pid=$!
 
 echo "== 1. wait view_mapped =="
@@ -177,7 +177,32 @@ while :; do
 done
 "$WCTL" -s "$SOCK" show_desktop off | jq -e '.ok == true' >/dev/null || smoke_fail "show_desktop off failed"
 
-echo "== 9. invariants =="
+echo "== 9. close: snapshot fades out after the view is gone =="
+"$WCTL" -s "$SOCK" close "$ID" | jq -e '.ok == true' >/dev/null || smoke_fail "close failed"
+_i=0
+while :; do
+    "$WCTL" -s "$SOCK" get_tree | jq -e '.views | length == 0' >/dev/null && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "view never disappeared after close"
+    sleep 0.02
+done
+# 逻辑上窗口已不存在，但快照还在淡出：此刻采样应还不是背景色
+PX_C="$("$WCTL" -s "$SOCK" pixel "$((rx + 125))" "$((ry + 125))")" || smoke_fail "pixel failed: ${PX_C:-}"
+CLOSE_FIRST="$(echo "$PX_C" | jq -r '.hex')"
+_i=0
+while :; do
+    PX_C="$("$WCTL" -s "$SOCK" pixel "$((rx + 125))" "$((ry + 125))" 2>&1 || true)"
+    BG="$(echo "$PX_C" | jq -r '.hex // empty' 2>/dev/null)"
+    # 淡出结束的标志：连续两次读数一致且不再是窗口色
+    sleep 0.1
+    PX_C2="$("$WCTL" -s "$SOCK" pixel "$((rx + 125))" "$((ry + 125))" 2>&1 || true)"
+    [ "$BG" = "$(echo "$PX_C2" | jq -r '.hex // empty' 2>/dev/null)" ] && [ "$BG" != "#333333" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 50 ] || smoke_fail "fade-out never settled: $PX_C2"
+done
+[ "$CLOSE_FIRST" != "$BG" ] || smoke_fail "no snapshot frame after close (first=$CLOSE_FIRST bg=$BG)"
+
+echo "== 10. invariants =="
 "$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
     || smoke_fail "self_check failed after fade-in"
 "$WCTL" -s "$SOCK" ping | jq -e '.ok == true' >/dev/null \
