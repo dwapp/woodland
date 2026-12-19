@@ -18,6 +18,10 @@
 #include "scene.h"
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/edges.h>
+#if WOODLAND_HAVE_XWAYLAND
+#include <wlr/util/addon.h>
+#include <wlr/xwayland.h>
+#endif
 
 /* 用栈上伪造的 view/xdg 结构测 SSD 纯几何逻辑，不依赖真实 client 连接 */
 
@@ -568,6 +572,89 @@ int main(void)
 #if WOODLAND_HAVE_EFFECTS
     assert(shadow_rs->width == shadow_w_base);
     view.ssd_overrides.shadow_set = false;
+#endif
+    /* 过冲曲线在大跨度缩小时不得把窗口压塌到小于目标尺寸（例如 1px） */
+    resize_cfg.animation.geometry_resize_curve = (struct woodland_anim_curve){
+        .kind = WOODLAND_ANIM_CUBIC_BEZIER, .x1 = 0.34, .y1 = 1.56, .x2 = 0.64, .y2 = 1.0};
+    woodland_view_anim_begin_resize(&view, 1920, 1080, 150, 120);
+    assert(view.anim.geometry_resize.running);
+    for (int i = 0; i < 9; i++) {
+        view.anim.geometry_resize.started_ms -= 20;
+        woodland_animation_tick(&server, &dummy_out);
+        if (view.anim.geometry_resize.running) {
+            assert(view.anim.geo_w >= 150 && view.anim.geo_w <= 1920);
+            assert(view.anim.geo_h >= 120 && view.anim.geo_h <= 1080);
+        }
+    }
+    view.anim.geometry_resize.started_ms -= 300;
+    woodland_animation_tick(&server, &dummy_out);
+    assert(!view.anim.geometry_resize.running);
+    assert(view.anim.geo_w == 0 && view.anim.geo_h == 0);
+
+#if WOODLAND_HAVE_XWAYLAND
+    /*
+     * X11 几何通知（xsurface->width/height）先于 Wayland commit 到达时，
+     * 缩放分母必须取已提交 surface 的尺寸，不能把尚未重绘的旧 buffer 压扁。
+     */
+    resize_cfg.animation.geometry_resize_curve =
+        (struct woodland_anim_curve){.kind = WOODLAND_ANIM_LINEAR};
+    struct wlr_surface fake_xwl_surf = {0};
+    wl_signal_init(&fake_xwl_surf.events.commit);
+    wl_signal_init(&fake_xwl_surf.events.destroy);
+    wl_list_init(&fake_xwl_surf.current_outputs);
+    wlr_addon_set_init(&fake_xwl_surf.addons);
+    pixman_region32_init(&fake_xwl_surf.opaque_region);
+    fake_xwl_surf.current.width = 400;
+    fake_xwl_surf.current.height = 300;
+    fake_xwl_surf.current.buffer_width = 400;
+    fake_xwl_surf.current.buffer_height = 300;
+    fake_xwl_surf.current.scale = 1;
+
+    struct wlr_xwayland_surface fake_xwl = {0};
+    fake_xwl.surface = &fake_xwl_surf;
+    fake_xwl.width = 800;
+    fake_xwl.height = 600;
+
+    struct woodland_view xwl_view = {0};
+    xwl_view.server = &server;
+    xwl_view.type = WOODLAND_VIEW_XWAYLAND;
+    xwl_view.xwayland_surface = &fake_xwl;
+    xwl_view.mapped = true;
+    xwl_view.scene_tree = wlr_scene_tree_create(&server.scene->tree);
+    assert(xwl_view.scene_tree);
+    struct wlr_scene_surface *xwl_ss =
+        wlr_scene_surface_create(xwl_view.scene_tree, &fake_xwl_surf);
+    assert(xwl_ss);
+
+    wl_list_insert(&server.views, &xwl_view.link);
+    woodland_view_anim_begin_resize(&xwl_view, 400, 300, 800, 600);
+    assert(xwl_view.anim.geometry_resize.running);
+    xwl_view.anim.geometry_resize.started_ms -= 100;
+    woodland_animation_tick(&server, &dummy_out);
+    assert(xwl_view.anim.geometry_resize.running);
+    assert(xwl_view.anim.geo_w > 450 && xwl_view.anim.geo_w < 750);
+    assert(xwl_ss->buffer->dst_width == xwl_view.anim.geo_w);
+    assert(xwl_ss->buffer->dst_height == xwl_view.anim.geo_h);
+
+    /* 延迟的 buffer commit 到达后，sync_resize 仍须把目标尺寸保持在 geo_w/geo_h */
+    fake_xwl_surf.current.width = 800;
+    fake_xwl_surf.current.height = 600;
+    fake_xwl_surf.current.buffer_width = 800;
+    fake_xwl_surf.current.buffer_height = 600;
+    woodland_view_anim_sync_resize(&xwl_view);
+    assert(xwl_ss->buffer->dst_width == xwl_view.anim.geo_w);
+    assert(xwl_ss->buffer->dst_height == xwl_view.anim.geo_h);
+
+    xwl_view.anim.geometry_resize.started_ms -= 300;
+    woodland_animation_tick(&server, &dummy_out);
+    assert(!xwl_view.anim.geometry_resize.running);
+    assert(xwl_ss->buffer->dst_width == 800);
+    assert(xwl_ss->buffer->dst_height == 600);
+
+    wl_list_remove(&xwl_view.link);
+    wlr_scene_node_destroy(&xwl_view.scene_tree->node);
+    wlr_addon_set_finish(&fake_xwl_surf.addons);
+    pixman_region32_fini(&fake_xwl_surf.opaque_region);
 #endif
     wl_list_remove(&view.link);
     view.mapped = prev_mapped_anim;
