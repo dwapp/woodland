@@ -301,7 +301,7 @@ static bool view_is_tiling(const struct woodland_view *view)
 /* 该窗口现在该不该有服务端装饰 */
 static bool view_wants_ssd(const struct woodland_view *view)
 {
-    if (!view || view->deco_csd) {
+    if (!view || woodland_view_uses_csd(view)) {
         return false;
     }
     /*
@@ -313,14 +313,7 @@ static bool view_wants_ssd(const struct woodland_view *view)
         return false;
     }
     /*
-     * 规则声明"客户端装饰"等价于 deco_csd：走同一条早退，协商那边也一致。
-     * 规则声明"服务端装饰"（DECO_SERVER）不在这里强行加回 SSD——那条路径
-     * 会与 deco_csd 的真值打架，留给后续阶段在协商入口处理。
-     */
-    if (view->policy.decoration == WOODLAND_RULE_DECO_CLIENT) {
-        return false;
-    }
-    /*
+     * 规则与客户端请求的仲裁收口在 woodland_view_uses_csd()，不改写 deco_csd。
      * decoration = none 仍然要 SSD 对象：窗口四周的 resize 抓取区挂在它的命中测试上。
      * 可见部件（标题栏、边框）由 ssd.c 折成 0 / 关闭，协商仍回 SERVER_SIDE，
      * 让客户端也不画自己的装饰。
@@ -334,10 +327,11 @@ static bool view_wants_ssd(const struct woodland_view *view)
 /*
  * 服务端最终采用的装饰模式。
  *
- * 只看策略位 deco_csd，**不能**看 view->ssd 是否存在：SSD 对象在 map 时才创建，
- * 而 zxdg 协商发生在 initial commit（早于 map），那时 ssd 必为 NULL，
- * 拿它判断会给"请求 server-side"的客户端回一个 client-side configure，
- * 客户端于是自己再画一条标题栏 —— 叠加我们的 SSD 就是双标题栏（foot 即此例）。
+ * 只看策略位（deco_csd 与 policy.decoration，见 woodland_view_uses_csd()），
+ * **不能**看 view->ssd 是否存在：SSD 对象在 map 时才创建，而 zxdg 协商发生在
+ * initial commit（早于 map），那时 ssd 必为 NULL，拿它判断会给"请求 server-side"
+ * 的客户端回一个 client-side configure，客户端于是自己再画一条标题栏 ——
+ * 叠加我们的 SSD 就是双标题栏（foot 即此例）。
  *
  * 平铺窗口是例外：策略位是 CSD 也回 SERVER_SIDE（见 view_is_tiling）。
  */
@@ -347,8 +341,8 @@ view_decoration_mode(const struct woodland_view *view)
     if (view_is_tiling(view)) {
         return WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
     }
-    return view->deco_csd ? WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
-                          : WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
+    return woodland_view_uses_csd(view) ? WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+                                        : WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE;
 }
 
 enum wlr_xdg_toplevel_decoration_v1_mode
@@ -457,9 +451,9 @@ void woodland_view_map(struct woodland_view *view)
     if (view->workspace) {
         woodland_workspace_layout_arrange(view->workspace);
     }
-    /* 首次 map 时创建 SSD（未 map 前不显示空装饰，同 labwc handle_map） */
-    if (!view->ssd && view_wants_ssd(view)) {
-        woodland_ssd_create(view);
+    /* 首次 map 时对齐装饰（未设 layout.ops 的最小夹具不会经过 arrange，这里补调一次） */
+    if (!view->workspace || !view->workspace->layout.ops) {
+        woodland_view_sync_layout_decoration(view);
     }
     /*
      * 仅当窗口落在活动工作区时才主动聚焦，避免后台工作区预设窗抢切桌面。

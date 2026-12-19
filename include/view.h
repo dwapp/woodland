@@ -417,11 +417,38 @@ void woodland_view_sync_visuals(struct woodland_view *view);
  */
 void woodland_view_sync_layout_decoration(struct woodland_view *view);
 /**
+ * 综合客户端装饰请求（deco_csd）与窗口规则（policy.decoration）判定当前是否按 CSD 处理。
+ * 不改写 deco_csd，避免把规则意图伪造成客户端请求。
+ */
+static inline bool woodland_view_uses_csd(const struct woodland_view *view)
+{
+    if (!view) {
+        return false;
+    }
+    switch (view->policy.decoration) {
+    case WOODLAND_RULE_DECO_CLIENT:
+        return true;
+    case WOODLAND_RULE_DECO_SERVER:
+    case WOODLAND_RULE_DECO_NONE:
+        /*
+         * 客户端未请求 CSD（!deco_csd）或支持 zxdg-decoration 协商（view->deco）时，
+         * 合成器可采用 SERVER_SIDE（none 在 ssd.c 里把标题栏与边框折成 0，保留隐形
+         * resize 抓取区）；纯 CSD 客户端（无 view->deco）无法协商取消自绘标题栏，
+         * 仍按 CSD 处理，避免叠出双标题栏。
+         */
+        return view->deco_csd && !view->deco;
+    case WOODLAND_RULE_DECO_UNSET:
+    default:
+        return view->deco_csd;
+    }
+}
+/**
  * 实际回给客户端的 xdg-decoration 模式。
  *
  * 与策略位 deco_csd 不是一回事：平铺成员一律回 SERVER_SIDE（让客户端撤掉
- * 自绘标题栏），此时合成器自己并不画 SSD。诊断"客户端为什么还在画标题栏"
- * 要看这个值，而不是 csd。
+ * 自绘标题栏），此时合成器自己并不画 SSD；非平铺窗口同时考虑规则覆盖
+ * （policy.decoration，见 woodland_view_uses_csd()）。诊断"客户端为什么还在
+ * 画标题栏"要看这个值，而不是 csd。
  */
 enum wlr_xdg_toplevel_decoration_v1_mode
 woodland_view_decoration_mode(const struct woodland_view *view);
