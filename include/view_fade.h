@@ -4,6 +4,10 @@
 
 #include <stdbool.h>
 
+#include "view.h"
+
+struct wlr_scene_node;
+struct wlr_scene_tree;
 struct woodland_server;
 struct woodland_output;
 struct woodland_view;
@@ -31,5 +35,16 @@ bool woodland_fade_active(const struct woodland_server *server);
 
 /* output 释放前：清掉指向它的 driver。 */
 void woodland_fade_output_destroyed(struct woodland_server *server, struct woodland_output *output);
+
+/*
+ * 返回在 parent 内应当压在 target_node 之上的最低关闭快照节点（没有返回 NULL）。
+ * - 更高层级的快照（fade->layer > target_layer）总是构成上限；
+ * - 同层级快照（fade->layer == target_layer）仅在当前已位于 target_node 之上时
+ *   构成上限（如 monocle 关闭当前窗后的焦点接替），不把原本在后面的快照抬到前面。
+ */
+struct wlr_scene_node *woodland_fade_ceiling_for(struct woodland_server *server,
+                                                 struct wlr_scene_tree *parent,
+                                                 struct wlr_scene_node *target_node,
+                                                 enum woodland_view_layer target_layer);
 
 #endif /* WOODLAND_VIEW_FADE_H */

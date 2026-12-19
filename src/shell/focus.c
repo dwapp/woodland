@@ -30,6 +30,7 @@
 #include "session_lock.h"
 #include "trace.h"
 #include "view.h"
+#include "view_fade.h"
 #include "woodland.h"
 #include "workspace.h"
 
@@ -495,10 +496,32 @@ static void view_place_in_layer(struct woodland_view *view)
             break;
         }
     }
-    if (lowest_higher) {
-        wlr_scene_node_place_below(woodland_view_root_node(view), woodland_view_root_node(lowest_higher));
+    struct wlr_scene_node *root = woodland_view_root_node(view);
+    struct wlr_scene_tree *parent = root->parent;
+    struct wlr_scene_node *ceiling = lowest_higher ? woodland_view_root_node(lowest_higher) : NULL;
+    struct wlr_scene_node *fade_ceiling =
+        woodland_fade_ceiling_for(view->server, parent, root, target_layer);
+    if (fade_ceiling != NULL) {
+        if (!ceiling) {
+            ceiling = fade_ceiling;
+        } else if (parent) {
+            struct wlr_scene_node *n;
+            wl_list_for_each(n, &parent->children, link)
+            {
+                if (n == fade_ceiling) {
+                    ceiling = fade_ceiling;
+                    break;
+                }
+                if (n == ceiling) {
+                    break;
+                }
+            }
+        }
+    }
+    if (ceiling) {
+        wlr_scene_node_place_below(root, ceiling);
     } else {
-        wlr_scene_node_raise_to_top(woodland_view_root_node(view));
+        wlr_scene_node_raise_to_top(root);
     }
 }
 

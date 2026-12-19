@@ -1,11 +1,21 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "config.h"
+
+#include <drm_fourcc.h>
 #include <stdlib.h>
 #include <wayland-server-core.h>
+#include <wlr/render/allocator.h>
+#include <wlr/render/drm_format_set.h>
+#include <wlr/render/drm_syncobj.h>
+#include <wlr/render/pass.h>
+#include <wlr/render/wlr_renderer.h>
+#include <wlr/render/wlr_texture.h>
+#include <wlr/types/wlr_buffer.h>
+#include <wlr/types/wlr_linux_drm_syncobj_v1.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/util/log.h>
 
 #include "anim.h"
-#include "config.h"
 #include "output.h"
 #include "scene.h"
 #include "view.h"
@@ -20,6 +30,7 @@ struct woodland_fade {
     struct woodland_anim_tween opacity;
     float *bases; /* 每个复制 buffer 快照时的 opacity，与遍历顺序一一对应 */
     int nbases;
+    enum woodland_view_layer layer;
     struct woodland_output *driver;
 };
 
@@ -53,9 +64,106 @@ static bool node_effectively_enabled(const struct wlr_scene_node *node)
 
 /* 递归复制 buffer 节点；tree 节点保留层级与相对偏移。返回复制的 buffer 数。 */
 struct snap_ctx {
+    struct woodland_server *server;
     float *bases;
     int n, cap;
 };
+
+static const struct wlr_drm_format *fade_pick_render_format(struct wlr_renderer *renderer)
+{
+    const struct wlr_drm_format_set *formats =
+        wlr_renderer_get_texture_formats(renderer, renderer->render_buffer_caps);
+    if (!formats) {
+        return NULL;
+    }
+    static const uint32_t candidates[] = {
+        DRM_FORMAT_ARGB8888,
+        DRM_FORMAT_ABGR8888,
+        DRM_FORMAT_XRGB8888,
+        DRM_FORMAT_XBGR8888,
+    };
+    for (size_t i = 0; i < sizeof(candidates) / sizeof(candidates[0]); i++) {
+        const struct wlr_drm_format *fmt = wlr_drm_format_set_get(formats, candidates[i]);
+        if (fmt) {
+            return fmt;
+        }
+    }
+    return NULL;
+}
+
+static struct wlr_buffer *snapshot_copy_syncobj_buffer(
+    struct woodland_server *server, struct wlr_scene_buffer *sb, struct wlr_buffer *buf,
+    struct wlr_linux_drm_syncobj_surface_v1_state *syncobj,
+    struct wlr_drm_syncobj_timeline *wait_tl, uint64_t wait_pt,
+    struct wlr_drm_syncobj_timeline **out_signal_tl)
+{
+    if (!server || !server->renderer || !server->allocator || !server->display ||
+        !server->renderer->features.timeline || buf->width <= 0 || buf->height <= 0) {
+        return NULL;
+    }
+    int drm_fd = wlr_renderer_get_drm_fd(server->renderer);
+    if (drm_fd < 0) {
+        return NULL;
+    }
+    const struct wlr_drm_format *fmt = fade_pick_render_format(server->renderer);
+    if (!fmt) {
+        return NULL;
+    }
+    struct wlr_drm_syncobj_timeline *signal_tl = wlr_drm_syncobj_timeline_create(drm_fd);
+    if (!signal_tl) {
+        return NULL;
+    }
+    struct wlr_buffer *owned =
+        wlr_allocator_create_buffer(server->allocator, buf->width, buf->height, fmt);
+    if (!owned) {
+        wlr_drm_syncobj_timeline_unref(signal_tl);
+        return NULL;
+    }
+    struct wlr_texture *tex = wlr_texture_from_buffer(server->renderer, buf);
+    if (!tex) {
+        wlr_buffer_drop(owned);
+        wlr_drm_syncobj_timeline_unref(signal_tl);
+        return NULL;
+    }
+    struct wlr_render_pass *pass = wlr_renderer_begin_buffer_pass(
+        server->renderer, owned,
+        &(struct wlr_buffer_pass_options){
+            .signal_timeline = signal_tl,
+            .signal_point = 1,
+        });
+    if (!pass) {
+        wlr_texture_destroy(tex);
+        wlr_buffer_drop(owned);
+        wlr_drm_syncobj_timeline_unref(signal_tl);
+        return NULL;
+    }
+    wlr_render_pass_add_texture(pass, &(struct wlr_render_texture_options){
+        .texture = tex,
+        .dst_box = {0, 0, buf->width, buf->height},
+        .filter_mode = WLR_SCALE_FILTER_NEAREST,
+        .blend_mode = WLR_RENDER_BLEND_MODE_NONE,
+        .color_encoding = sb->color_encoding,
+        .color_range = sb->color_range,
+        .wait_timeline = wait_tl,
+        .wait_point = wait_pt,
+    });
+    bool ok = wlr_render_pass_submit(pass);
+    wlr_texture_destroy(tex);
+    if (!ok) {
+        wlr_buffer_drop(owned);
+        wlr_drm_syncobj_timeline_unref(signal_tl);
+        return NULL;
+    }
+    if (syncobj != NULL &&
+        !wlr_linux_drm_syncobj_v1_state_add_release_point(
+            syncobj, signal_tl, 1, wl_display_get_event_loop(server->display))) {
+        wlr_buffer_drop(owned);
+        wlr_drm_syncobj_timeline_unref(signal_tl);
+        return NULL;
+    }
+    *out_signal_tl = signal_tl;
+    return owned;
+}
 
 static int snapshot_node(struct wlr_scene_node *src, struct wlr_scene_tree *dst_parent,
                          struct snap_ctx *ctx)
@@ -87,19 +195,46 @@ static int snapshot_node(struct wlr_scene_node *src, struct wlr_scene_tree *dst_
     if (sb->opacity <= 0.0f) {
         return 0;
     }
+    struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(sb);
     struct wlr_buffer *buf = sb->buffer;
+    if (!buf && ss && ss->surface && ss->surface->buffer) {
+        buf = &ss->surface->buffer->base;
+    }
     if (!buf) {
-        struct wlr_scene_surface *ss = wlr_scene_surface_try_from_buffer(sb);
-        if (ss && ss->surface && ss->surface->buffer) {
-            buf = &ss->surface->buffer->base;
+        return 0;
+    }
+    struct wlr_linux_drm_syncobj_surface_v1_state *syncobj =
+        (ss && ss->surface) ? wlr_linux_drm_syncobj_v1_get_surface_state(ss->surface) : NULL;
+    struct wlr_drm_syncobj_timeline *wait_tl = syncobj ? syncobj->acquire_timeline : NULL;
+    uint64_t wait_pt = syncobj ? syncobj->acquire_point : 0;
+    struct wlr_scene_buffer *copy = NULL;
+    if (syncobj != NULL) {
+        /* 显式同步 buffer 不能直接零拷贝共享：先做同步离屏拷贝并挂上 release point */
+        struct wlr_drm_syncobj_timeline *signal_tl = NULL;
+        struct wlr_buffer *owned =
+            snapshot_copy_syncobj_buffer(ctx->server, sb, buf, syncobj, wait_tl, wait_pt, &signal_tl);
+        if (!owned) {
+            return 0;
         }
-    }
-    if (!buf) {
-        return 0;
-    }
-    struct wlr_scene_buffer *copy = wlr_scene_buffer_create(dst_parent, buf);
-    if (!copy) {
-        return 0;
+        copy = wlr_scene_buffer_create(dst_parent, NULL);
+        if (!copy) {
+            wlr_buffer_drop(owned);
+            wlr_drm_syncobj_timeline_unref(signal_tl);
+            return 0;
+        }
+        wlr_scene_buffer_set_buffer_with_options(
+            copy, owned,
+            &(struct wlr_scene_buffer_set_buffer_options){
+                .wait_timeline = signal_tl,
+                .wait_point = 1,
+            });
+        wlr_buffer_drop(owned);
+        wlr_drm_syncobj_timeline_unref(signal_tl);
+    } else {
+        copy = wlr_scene_buffer_create(dst_parent, buf);
+        if (!copy) {
+            return 0;
+        }
     }
     wlr_scene_node_set_position(&copy->node, src->x, src->y);
     wlr_scene_buffer_set_dest_size(copy, sb->dst_width, sb->dst_height);
@@ -195,7 +330,7 @@ void woodland_view_fade_close_begin(struct woodland_view *view)
     wlr_scene_node_place_above(&fade->tree->node, root);
     /* 父节点相对坐标，含此刻的动画渲染偏移 */
     wlr_scene_node_set_position(&fade->tree->node, root->x, root->y);
-    struct snap_ctx ctx = {0};
+    struct snap_ctx ctx = {.server = server};
     int copied = 0;
     struct wlr_scene_node *child;
     wl_list_for_each(child, &view->root_tree->children, link)
@@ -210,6 +345,7 @@ void woodland_view_fade_close_begin(struct woodland_view *view)
     }
     fade->bases = ctx.bases;
     fade->nbases = ctx.n;
+    fade->layer = woodland_view_get_layer(view);
     fade->destroy.notify = fade_handle_destroy;
     wl_signal_add(&fade->tree->node.events.destroy, &fade->destroy);
     wl_list_insert(&server->fadeouts, &fade->link);
@@ -278,4 +414,35 @@ void woodland_fade_output_destroyed(struct woodland_server *server, struct woodl
     if (orphaned) {
         schedule_all_outputs(server);
     }
+}
+
+struct wlr_scene_node *woodland_fade_ceiling_for(struct woodland_server *server,
+                                                 struct wlr_scene_tree *parent,
+                                                 struct wlr_scene_node *target_node,
+                                                 enum woodland_view_layer target_layer)
+{
+    if (!server || !parent || !server->fadeouts.next || wl_list_empty(&server->fadeouts)) {
+        return NULL;
+    }
+    bool seen_target = false;
+    struct wlr_scene_node *n;
+    wl_list_for_each(n, &parent->children, link)
+    {
+        if (n == target_node) {
+            seen_target = true;
+            continue;
+        }
+        struct woodland_fade *fade;
+        wl_list_for_each(fade, &server->fadeouts, link)
+        {
+            if (&fade->tree->node != n) {
+                continue;
+            }
+            if (fade->layer > target_layer || (fade->layer == target_layer && seen_target)) {
+                return n;
+            }
+            break;
+        }
+    }
+    return NULL;
 }
