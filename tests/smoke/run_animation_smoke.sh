@@ -63,12 +63,21 @@ echo "$MAP_RES" | jq -e '.ok == true and .matched == true' >/dev/null \
 TREE="$("$WCTL" -s "$SOCK" get_tree)" || smoke_fail "get_tree failed"
 content_x="$(echo "$TREE" | jq -r '.views[0].content[0]')"
 content_y="$(echo "$TREE" | jq -r '.views[0].content[1]')"
+outer_x="$(echo "$TREE" | jq -r '.views[0].outer[0]')"
+border_hex="$(echo "$TREE" | jq -r '.views[0].ssd.palette.border_active')"
 
-echo "== 2. right after map: client content not yet visible (fading in) =="
+echo "== 2. right after map: client content and SSD border not yet opaque (fading in) =="
 PX_EARLY="$("$WCTL" -s "$SOCK" pixel "$((content_x + 125))" "$((content_y + 125))")" \
     || smoke_fail "early pixel failed: ${PX_EARLY:-}"
 if [ "$(echo "$PX_EARLY" | jq -r '.hex')" = "#333333" ]; then
     smoke_fail "client already fully opaque right after map; fade-in not running: $PX_EARLY"
+fi
+if [ "$outer_x" -lt "$content_x" ]; then
+    PX_B_EARLY="$("$WCTL" -s "$SOCK" pixel "$outer_x" "$((content_y + 125))")" \
+        || smoke_fail "early border pixel failed: ${PX_B_EARLY:-}"
+    if [ "$(echo "$PX_B_EARLY" | jq -r '.hex')" = "$border_hex" ]; then
+        smoke_fail "SSD border already fully opaque right after map: $PX_B_EARLY"
+    fi
 fi
 
 echo "== 3. fade-in converges to the client colour =="
@@ -137,7 +146,8 @@ while :; do
     sleep 0.05
 done
 
-echo "== 6. minimize: window stays visible while fading out, then hides =="
+echo "== 6. minimize: window and SSD border fade out, then hide =="
+outer_x_r="$(echo "$TREE3" | jq -r '.views[0].outer[0]')"
 "$WCTL" -s "$SOCK" minimize "$ID" 1 | jq -e '.ok == true' >/dev/null || smoke_fail "minimize failed"
 _i=0
 while :; do
@@ -147,6 +157,12 @@ while :; do
     [ "$_i" -lt 100 ] || smoke_fail "minimized window never disappeared: $PX_M"
     sleep 0.05
 done
+if [ "$outer_x_r" -lt "$rx" ]; then
+    PX_BM="$("$WCTL" -s "$SOCK" pixel "$outer_x_r" "$((ry + 125))")" \
+        || smoke_fail "minimized border pixel failed: ${PX_BM:-}"
+    [ "$(echo "$PX_BM" | jq -r '.hex')" != "$border_hex" ] \
+        || smoke_fail "SSD border stayed opaque after minimize: $PX_BM"
+fi
 
 echo "== 7. restore: fades back in =="
 "$WCTL" -s "$SOCK" minimize "$ID" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "restore failed"
@@ -158,6 +174,16 @@ while :; do
     [ "$_i" -lt 100 ] || smoke_fail "restored window never became opaque: $PX_M"
     sleep 0.05
 done
+if [ "$outer_x_r" -lt "$rx" ]; then
+    _i=0
+    while :; do
+        PX_BR="$("$WCTL" -s "$SOCK" pixel "$outer_x_r" "$((ry + 125))" 2>&1 || true)"
+        [ "$(echo "$PX_BR" | jq -r '.hex // empty' 2>/dev/null)" = "$border_hex" ] && break
+        _i=$((_i + 1))
+        [ "$_i" -lt 100 ] || smoke_fail "SSD border never restored to $border_hex: $PX_BR"
+        sleep 0.05
+    done
+fi
 
 echo "== 8. show_desktop under a still pointer: no focus left on the hidden window =="
 "$WCTL" -s "$SOCK" pointer_move "$((rx + 125))" "$((ry + 125))" | jq -e '.ok == true' >/dev/null \

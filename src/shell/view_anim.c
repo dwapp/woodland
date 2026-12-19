@@ -5,8 +5,10 @@
 #include <wlr/util/log.h>
 
 #include "cursor.h"
+#include "effect.h"
 #include "output.h"
 #include "scene.h"
+#include "ssd.h"
 #include "view.h"
 #include "view_anim.h"
 #include "view_fade.h"
@@ -58,11 +60,14 @@ static void view_apply_opacity(struct woodland_view *view)
         return;
     }
     /* 缓动曲线允许过冲，但 wlr_scene_buffer_set_opacity 断言 [0,1]：在场景边界 clamp */
+    float alpha = view_base_alpha(view) *
+                  (float)woodland_anim_clamp(view->anim.opacity.current, 0.0, 1.0);
     struct opacity_ctx ctx = {
-        .alpha = view_base_alpha(view) *
-                 (float)woodland_anim_clamp(view->anim.opacity.current, 0.0, 1.0),
+        .alpha = alpha,
     };
     wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_buffer_opacity, &ctx);
+    woodland_ssd_set_opacity(view, alpha);
+    woodland_effect_set_opacity(view, alpha);
 }
 
 void woodland_view_anim_begin_open(struct woodland_view *view)
@@ -227,6 +232,11 @@ void woodland_view_anim_cancel(struct woodland_view *view)
     }
     view->anim.opacity.running = false;
     view->anim.hide_pending = false;
+    if (!view->destroying) {
+        /* 防止被取消的淡出在随后 remap（如 X11）时残留暗淡的边框/阴影/模糊 */
+        woodland_ssd_set_opacity(view, 1.0f);
+        woodland_effect_set_opacity(view, 1.0f);
+    }
     view->anim.geometry.running = false;
     if (view->anim.geo_dx || view->anim.geo_dy) {
         view_set_geo_offset(view, 0, 0);
