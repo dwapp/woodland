@@ -602,8 +602,11 @@ bool woodland_animation_tick(struct woodland_server *server, struct woodland_out
         any = true;
     }
     if (any && output->scene_output) {
-        /* 整屏 damage：局部化列入二期（见 docs/animation.md §4.5） */
-        wlr_damage_ring_add_whole(&output->scene_output->damage_ring);
+        /*
+         * 节点变更（set_position、dest_size、opacity、SSD、阴影、模糊及 scenefx
+         * 内置的 blur 外扩）都会由 scene 自动上报局部 damage；这里仅调度下一帧
+         * （与 mango request_fresh_all_monitors() 一致）。
+         */
         wlr_output_schedule_frame(output->wlr_output);
     }
     return any;

@@ -28,8 +28,8 @@ export XDG_RUNTIME_DIR="$(mktemp -d)"
 export XDG_CONFIG_HOME="$XDG_RUNTIME_DIR/config"
 export HOME="$XDG_RUNTIME_DIR"
 mkdir -p "$XDG_CONFIG_HOME/woodland"
-# 淡入拉到 600ms，给采样留出足够宽的窗口
-printf '[animation]\nenabled = true\n[animation.open]\nenabled = true\nduration_ms = 600\n[animation.geometry]\nenabled = true\nduration_ms = 600\n[animation.close]\nenabled = true\nduration_ms = 600\n' \
+# 淡入拉到 600ms，给采样留出足够宽的窗口；同时打开阴影以验证局部 damage 下无残影
+printf '[effects]\nshadow = true\n[animation]\nenabled = true\n[animation.open]\nenabled = true\nduration_ms = 600\n[animation.geometry]\nenabled = true\nduration_ms = 600\n[animation.close]\nenabled = true\nduration_ms = 600\n' \
     > "$XDG_CONFIG_HOME/woodland/config.toml"
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 
@@ -65,6 +65,7 @@ content_x="$(echo "$TREE" | jq -r '.views[0].content[0]')"
 content_y="$(echo "$TREE" | jq -r '.views[0].content[1]')"
 outer_x="$(echo "$TREE" | jq -r '.views[0].outer[0]')"
 border_hex="$(echo "$TREE" | jq -r '.views[0].ssd.palette.border_active')"
+BG_INIT="$("$WCTL" -s "$SOCK" pixel 5 5 | jq -r '.hex')" || smoke_fail "bg pixel failed"
 
 echo "== 2. right after map: client content and SSD border not yet opaque (fading in) =="
 PX_EARLY="$("$WCTL" -s "$SOCK" pixel "$((content_x + 125))" "$((content_y + 125))")" \
@@ -155,6 +156,15 @@ while :; do
     [ "$_i" -lt 100 ] || smoke_fail "restore tween never settled: $OFF"
     sleep 0.05
 done
+# 局部 damage 下旧最大化区域不能留下残影（等待 resize 补间也收尾）
+_i=0
+while :; do
+    PX_OLD="$("$WCTL" -s "$SOCK" pixel "$((mx + 5))" "$((my + 5))" 2>&1 || true)"
+    [ "$(echo "$PX_OLD" | jq -r '.hex // empty' 2>/dev/null)" = "$BG_INIT" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "stale pixels left after unmaximize: $PX_OLD (bg=$BG_INIT)"
+    sleep 0.05
+done
 
 echo "== 6. minimize: window and SSD border fade out, then hide =="
 outer_x_r="$(echo "$TREE3" | jq -r '.views[0].outer[0]')"
@@ -162,16 +172,30 @@ outer_x_r="$(echo "$TREE3" | jq -r '.views[0].outer[0]')"
 _i=0
 while :; do
     PX_M="$("$WCTL" -s "$SOCK" pixel "$((rx + 125))" "$((ry + 125))" 2>&1 || true)"
-    [ "$(echo "$PX_M" | jq -r '.hex // empty' 2>/dev/null)" != "#333333" ] && break
+    [ "$(echo "$PX_M" | jq -r '.hex // empty' 2>/dev/null)" = "$BG_INIT" ] && break
     _i=$((_i + 1))
-    [ "$_i" -lt 100 ] || smoke_fail "minimized window never disappeared: $PX_M"
+    [ "$_i" -lt 100 ] || smoke_fail "minimized window never cleared to $BG_INIT: $PX_M"
     sleep 0.05
 done
 if [ "$outer_x_r" -lt "$rx" ]; then
-    PX_BM="$("$WCTL" -s "$SOCK" pixel "$outer_x_r" "$((ry + 125))")" \
-        || smoke_fail "minimized border pixel failed: ${PX_BM:-}"
-    [ "$(echo "$PX_BM" | jq -r '.hex')" != "$border_hex" ] \
-        || smoke_fail "SSD border stayed opaque after minimize: $PX_BM"
+    _i=0
+    while :; do
+        PX_BM="$("$WCTL" -s "$SOCK" pixel "$outer_x_r" "$((ry + 125))" 2>&1 || true)"
+        [ "$(echo "$PX_BM" | jq -r '.hex // empty' 2>/dev/null)" = "$BG_INIT" ] && break
+        _i=$((_i + 1))
+        [ "$_i" -lt 100 ] || smoke_fail "SSD border residue after minimize: $PX_BM (bg=$BG_INIT)"
+        sleep 0.05
+    done
+fi
+if [ "$outer_x_r" -ge 8 ]; then
+    _i=0
+    while :; do
+        PX_SH="$("$WCTL" -s "$SOCK" pixel "$((outer_x_r - 8))" "$((ry + 125))" 2>&1 || true)"
+        [ "$(echo "$PX_SH" | jq -r '.hex // empty' 2>/dev/null)" = "$BG_INIT" ] && break
+        _i=$((_i + 1))
+        [ "$_i" -lt 100 ] || smoke_fail "shadow residue outside window after minimize: $PX_SH (bg=$BG_INIT)"
+        sleep 0.05
+    done
 fi
 
 echo "== 7. restore: fades back in =="

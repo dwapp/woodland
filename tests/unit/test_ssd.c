@@ -16,6 +16,8 @@
 #include <unistd.h>
 #include <wayland-server-core.h>
 #include "scene.h"
+#include <wlr/backend.h>
+#include <wlr/backend/headless.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/edges.h>
 #if WOODLAND_HAVE_XWAYLAND
@@ -663,6 +665,107 @@ int main(void)
 
     woodland_ssd_destroy(&view);
     assert(view.ssd == NULL);
+
+    /*
+     * 局部 damage：动画 tick 不再调 wlr_damage_ring_add_whole()，
+     * 只靠 scene 自动上报旧可见区 + 新边界（并由 scenefx 自动外扩阴影/实时模糊）。
+     */
+    {
+        struct wlr_backend *hb =
+            wlr_headless_backend_create(wl_display_get_event_loop(server.display));
+        assert(hb);
+        struct wlr_output *wlr_out = wlr_headless_add_output(hb, 1280, 720);
+        assert(wlr_out);
+        struct wlr_output_state out_state;
+        wlr_output_state_init(&out_state);
+        wlr_output_state_set_enabled(&out_state, true);
+        wlr_output_state_set_custom_mode(&out_state, 1280, 720, 0);
+        assert(wlr_output_commit_state(wlr_out, &out_state));
+        wlr_output_state_finish(&out_state);
+
+        struct wlr_scene_output *scene_out = wlr_scene_output_create(server.scene, wlr_out);
+        assert(scene_out);
+        struct woodland_output dmg_out = {
+            .server = &server,
+            .wlr_output = wlr_out,
+            .scene_output = scene_out,
+        };
+
+        struct woodland_config dmg_cfg = {0};
+        dmg_cfg.ssd.enabled = true;
+        dmg_cfg.ssd.titlebar_height = WOODLAND_SSD_TITLEBAR_H;
+        dmg_cfg.ssd.border_width = WOODLAND_SSD_BORDER_W;
+        dmg_cfg.ssd.button_width = WOODLAND_SSD_BUTTON_W;
+        dmg_cfg.animation.enabled = true;
+        dmg_cfg.animation.open = (struct woodland_config_animation_event){true, 200};
+        dmg_cfg.animation.geometry = (struct woodland_config_animation_event){true, 200};
+        dmg_cfg.animation.geometry_resize = (struct woodland_config_animation_event){true, 200};
+        dmg_cfg.animation.curve = (struct woodland_anim_curve){.kind = WOODLAND_ANIM_LINEAR};
+        dmg_cfg.animation.geometry_curve = dmg_cfg.animation.curve;
+        dmg_cfg.animation.geometry_resize_curve = dmg_cfg.animation.curve;
+        dmg_cfg.effects.enabled = true;
+        server.config = &dmg_cfg;
+
+        struct woodland_view dmg_view = {0};
+        dmg_view.server = &server;
+        dmg_view.xdg_toplevel = &fake_toplevel;
+        dmg_view.mapped = true;
+        dmg_view.root_tree = wlr_scene_tree_create(&server.scene->tree);
+        assert(dmg_view.root_tree);
+        dmg_view.scene_tree = wlr_scene_tree_create(dmg_view.root_tree);
+        assert(dmg_view.scene_tree);
+        wlr_scene_node_set_position(&dmg_view.scene_tree->node, 100, 100);
+        woodland_ssd_create(&dmg_view);
+        assert(dmg_view.ssd != NULL);
+#if WOODLAND_HAVE_EFFECTS
+        dmg_view.ssd_overrides.shadow_set = true;
+        dmg_view.ssd_overrides.shadow_radius = 12;
+        dmg_view.ssd_overrides.shadow_dx = 0;
+        dmg_view.ssd_overrides.shadow_dy = 4;
+        dmg_view.ssd_overrides.shadow_rgba = 0x00000080;
+        woodland_effect_update(&dmg_view);
+#endif
+        wl_list_insert(&server.views, &dmg_view.link);
+
+        /* 1. 透明度淡入 tick 只 damage 窗口及其 SSD/阴影周围，不能是整屏 1280x720 */
+        woodland_view_anim_begin_open(&dmg_view);
+        assert(dmg_view.anim.opacity.running);
+        pixman_region32_clear(&scene_out->damage_ring.current);
+        wlr_out->needs_frame = false;
+        dmg_view.anim.opacity.started_ms -= 100;
+        woodland_animation_tick(&server, &dmg_out);
+        assert(dmg_view.anim.opacity.running);
+        assert(wlr_out->needs_frame);
+        assert(!pixman_region32_empty(&scene_out->damage_ring.current));
+        assert(wlr_scene_output_needs_frame(scene_out));
+        pixman_box32_t *ext = pixman_region32_extents(&scene_out->damage_ring.current);
+        assert(ext->x1 >= 40 && ext->y1 >= 20 && ext->x2 < 650 && ext->y2 < 520);
+        dmg_view.anim.opacity.started_ms -= 300;
+        woodland_animation_tick(&server, &dmg_out);
+        assert(!dmg_view.anim.opacity.running);
+
+        /* 2. 位移 + 缩放 tick 只 damage 旧区与新区并集，不能是整屏 1280x720 */
+        struct wlr_box from_box = {200, 100, 400, 300};
+        struct wlr_box to_box = {100, 100, 400, 300};
+        woodland_view_anim_begin_geometry(&dmg_view, &from_box, &to_box);
+        woodland_view_anim_begin_resize(&dmg_view, 400, 300, 500, 350);
+        assert(dmg_view.anim.geometry.running && dmg_view.anim.geometry_resize.running);
+        pixman_region32_clear(&scene_out->damage_ring.current);
+        dmg_view.anim.geometry.started_ms -= 100;
+        dmg_view.anim.geometry_resize.started_ms -= 100;
+        woodland_animation_tick(&server, &dmg_out);
+        assert(!pixman_region32_empty(&scene_out->damage_ring.current));
+        ext = pixman_region32_extents(&scene_out->damage_ring.current);
+        assert(ext->x2 < 900 && ext->y2 < 650);
+
+        woodland_view_anim_cancel(&dmg_view);
+        wl_list_remove(&dmg_view.link);
+        woodland_ssd_destroy(&dmg_view);
+        wlr_scene_node_destroy(&dmg_view.root_tree->node);
+        wlr_scene_output_destroy(scene_out);
+        wlr_backend_destroy(hb);
+        server.config = NULL;
+    }
 
     /* .desktop 图标解析单测 */
     char tmp_desktop[] = "/tmp/woodland_test_desktop_XXXXXX";
