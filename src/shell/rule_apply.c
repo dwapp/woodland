@@ -205,6 +205,27 @@ static void apply_minimized(struct woodland_view *view, enum woodland_tri want)
     woodland_trace_add("rule", view->id, "minimized ->1");
 }
 
+/*
+ * 规则生效时窗口可能还没被摆到它该在的屏幕上（map 时这两个 apply_* 都排在
+ * place_initial 之前），woodland_output_for_view() 读的是窗口当前几何，此时
+ * 还停在创建时的默认坐标，多屏下会答非所问。workspace 在这一步已经确定
+ * （woodland_view_map 选工作区排在规则求值之前），用它绑定的输出才对得上
+ * "这个窗口最终会出现在哪个屏幕"（Devin review 抓到：光标在副屏开窗，
+ * fullscreen 规则却套用了主屏尺寸）。workspace 还没绑定输出时传 NULL，
+ * 退回现有的 output_for_view 兜底，不比现在更差。
+ */
+static struct wlr_output *rule_target_output(const struct woodland_view *view)
+{
+    /* output 挂在 workspace 所属的 group 上，不是 workspace 自己；
+     * group->wlr_output 是"绑定期间的 wlr 句柄"，正是这里要的类型，不必
+     * 再经 group->output 转一道。group 为 NULL（极端情况）或未绑定输出
+     * 时退回 NULL，交给 set_mode 走现有兜底。 */
+    if (view->workspace && view->workspace->group) {
+        return view->workspace->group->wlr_output;
+    }
+    return NULL;
+}
+
 static void apply_maximized(struct woodland_view *view, enum woodland_tri want)
 {
     struct woodland_tri_decode d = woodland_tri_decode(want);
@@ -215,7 +236,12 @@ static void apply_maximized(struct woodland_view *view, enum woodland_tri want)
     if (view->presentation.mode == WOODLAND_VIEW_MODE_MAXIMIZED) {
         return;
     }
-    if (woodland_view_transition_ok(woodland_view_set_maximized(view, true))) {
+    /*
+     * 不走 woodland_view_set_maximized()：它的公开签名不收 output，固定传 NULL，
+     * 绕不开上面说的"用窗口当前几何猜屏幕"。直接调 set_mode 拿到目标屏幕。
+     */
+    if (woodland_view_transition_ok(woodland_view_set_mode(
+            view, WOODLAND_VIEW_MODE_MAXIMIZED, rule_target_output(view)))) {
         woodland_trace_add("rule", view->id, "maximized ->1");
     }
 }
@@ -230,7 +256,7 @@ static void apply_fullscreen(struct woodland_view *view, enum woodland_tri want)
         return;
     }
     if (woodland_view_transition_ok(
-            woodland_view_set_fullscreen(view, true, NULL))) {
+            woodland_view_set_fullscreen(view, true, rule_target_output(view)))) {
         woodland_trace_add("rule", view->id, "fullscreen ->1");
     }
 }

@@ -215,10 +215,17 @@ void woodland_config_apply(struct woodland_server *server, struct woodland_confi
      * 已映射的窗口按新规则重求值。只有持续属性会被重新应用：一次性动作
      * （geometry / center / workspace / output）没有 apply 路径，已经摆好的窗口
      * 不会被热重载挪走。未映射的窗口 first_map 时自会求值，这里不碰。
+     *
+     * 必须用 _safe：重求值可能触发 always_on_top 变化，view_raise_node() 会把
+     * 当前节点从 server->views 摘下重插到别处。普通 wl_list_for_each 只在循环体
+     * 跑之前读一次 link.next，节点被移走后那个 next 可能已经不是"原本该访问的
+     * 下一个"——两个都 always-on-top 的窗口，reload 时一个会被跳过（Devin review
+     * 抓到）。_safe 版本同样是预先缓存，但缓存的是没被移动过的 tmp 节点本身的
+     * link，节点自己被挪到哪都不影响 tmp 指针的有效性。
      */
     {
-        struct woodland_view *rv;
-        wl_list_for_each(rv, &server->views, link)
+        struct woodland_view *rv, *rv_tmp;
+        wl_list_for_each_safe(rv, rv_tmp, &server->views, link)
         {
             if (rv->mapped) {
                 woodland_view_rules_reeval(rv);
