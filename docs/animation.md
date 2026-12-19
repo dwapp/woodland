@@ -347,10 +347,13 @@ X11 不适用本节：X11 的树由 `woodland_view_destroy()` 主动销毁。
 
 ### 4.5 damage 与 direct scanout
 
-- 动画每帧对涉及的 output 做 `wlr_damage_ring_add_whole()` +
-  `wlr_output_schedule_frame()`（照抄 `src/magnifier/magnifier.c` 的
-  `magnifier_apply()`）。局部化 damage（只 damaging 窗口外框）是二期优化：
-  窗口位移会连带背景模糊重算，局部化收益有限且易漏，先用整屏。
+- 动画 tick 不再调用 `wlr_damage_ring_add_whole()`，只调用
+  `wlr_output_schedule_frame()` 续帧（与 mango 一致）。节点属性变更
+  （位置、缩放 `dest_size`、透明度、SSD rect、阴影、模糊）统一由 wlroots/scenefx
+  的 `scene_node_update()` 自动合并旧可见区与新边界并上报局部 damage；实时模糊在
+  scenefx 的 `apply_blur_region()` 内自动按采样半径外扩，`output->optimized_blur`
+  仅绑定静态背景层，动画期间不受污染。若后续在真实 GPU 上发现圆角/阴影/模糊边缘残影，
+  再针对对应外扩区域补显式 damage，而非回退整屏。
 - **direct scanout 抑制**：全仓目前**没有任何抑制机制**，唯一相近手法在
   `src/ipc/inspect.c:270`（`wlr_output_lock_attach_render()` 包住
   `wlr_scene_output_build_state()`）。动画期必须照此在
