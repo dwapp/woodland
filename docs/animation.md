@@ -76,7 +76,11 @@
 `types/scene/surface.c` 在每次客户端提交时都会 `wlr_scene_buffer_set_dest_size()`，
 客户端收到 configure 后立即提交新 buffer，合成器设的拉伸值第一帧就被覆盖；且 `dest_size`
 只作用于 surface buffer，SSD 边框/标题栏、阴影、圆角描边不会跟着缩放，中途会错位。
-尺寸拉伸移到二期，与关窗快照共用快照能力（动画期显示旧画面快照并拉伸，结束换回真实内容）。
+尺寸拉伸移到二期；**默认路径不需要关窗快照**——直接每帧对实时 surface buffer 调
+`wlr_scene_buffer_set_dest_size()`，客户端提交新 buffer 后自然顶替（见下方二期草案第 2 点）。
+可选的 `wait_for_redraw`（冻结等重绘一次切换）路径例外：它复用的是
+`src/shell/view_fade.c` 关窗快照同一套捕获能力（持有快照，而非实时 buffer），
+只是生命周期不同——这条在下方草案第 4 点单独说明，不要和默认路径混为一谈。
 
 **锚点**：一期位置补间按外框**左上角**对齐（起始偏移 = 旧左上角 − 新左上角）。尺寸跳变时
 任何锚点都只是近似：左上角让最大化的标题栏连贯滑到顶部，代价是还原时小窗口先出现在工作区
@@ -110,30 +114,65 @@ Umbriel（`reference/umbriel`）的方案比 Hyprland/Mango 更完整，直接�
    反之也成立。落地时把 `woodland_view_anim_begin_geometry()` 拆成
    `anim_begin_position()` + `anim_begin_size()` 两个独立的 running/from/to/duration，
    而不是一个结构体里混着两套语义。
+   **配置 schema 要跟着拆**：当前只有单个事件表 `[animation.geometry]`
+   （`struct woodland_config_animation_event geometry` + 一次
+   `anim_parse_event(doc, "animation.geometry", ...)` 调用，`src/config/config.c:547`），
+   二期要拆成 `[animation.geometry_move]` / `[animation.geometry_resize]` 两个子表，
+   各自独立的 `enabled`/`duration_ms`/`curve`，对应两次 `anim_parse_event` 调用和
+   `struct woodland_config_animation` 里两个独立字段，而不是复用同一个 `geometry` 结构体。
 2. **尺寸补间 = 拉伸"最新一帧内容"，不等客户端重绘**："A layout-sized view is
    presented at its animated size by stretching its latest committed buffer into
-   the presented box. There is no second layer: the client's redraw at its
-   requested size replaces the stretched frame directly." 落地上就是每帧用
+   the presented box (…croppedSourceBox…). There is no second layer: the
+   client's redraw at its requested size replaces the stretched frame directly."
+   落地上就是每帧用
    `wlr_scene_buffer_set_dest_size()` 把当前 surface buffer（不管是不是最新尺寸）
    往动画插值出的目标框里塞，客户端提交新 buffer 后下一帧自然顶替，不需要额外快照层——
    这与关窗淡出已经做好的快照（`src/shell/view_fade.c`）是两套不同的机制，互不依赖，
    §9.2 "与关窗快照共用能力"这个前提可以去掉了。
-3. **装饰跟手**：SSD 边框/标题栏/阴影/圆角裁切框要在同一个 `factor` 下跟着重算，
-   不能只缩放 surface 内容——这是我们 P1 踩过的坑，二期必须显式处理，
-   不能重蹈覆辙（`client_draw_border`/`client_draw_shadow` 那一层逻辑，Mango 就是
-   这么做的，Woodland 对应到 SSD 绘制那层）。
+3. **装饰跟手**：SSD 边框/标题栏/阴影/圆角裁切框要跟着**尺寸时间线**的插值系数走
+   （位置和尺寸拆开后不存在统一的 factor，装饰只认尺寸那条），不能只缩放 surface 内容——
+   这是我们 P1 踩过的坑，二期必须显式处理。落点是 `ssd_layout()`（`src/ssd/ssd.c:697`），
+   它是当前唯一的 SSD 几何入口：标题栏/按钮/图标已经是预渲染好的 `scene_buffer`
+   （`wlr_scene_buffer_set_dest_size()` 固定像素大小，不是每帧用 Cairo/Pango 重新排版文字），
+   所以“跟手”要做的是在动画期间把 `ssd_layout()` 的输入外框换成当前插值值，
+   让这些既有 buffer 节点跟着重新定位/缩放，而不是重新渲染标题文字——
+   成本模型和 Umbriel 直接重画 chrome 不同，不要在实现时才发现文字每帧重排的开销。
 4. **可选的 `wait_for_redraw` 策略**：平铺重排这种多窗口场景，与其让每个窗口
-   各自拉伸、中途互相穿插错位，不如冻结全部相关窗口在起始帧（`View::captureHeldSnapshot`
-   等价物），等全部窗口都已按新尺寸提交后一帧切换到位，跳过过渡态。建议作为
-   `[animation.geometry]` 下的开关，不是默认行为，默认仍然拉伸。
+   各自拉伸、中途互相穿插错位，不如冻结全部相关窗口在起始帧，等全部窗口都已按新尺寸
+   提交后一帧切换到位，跳过过渡态。这个模式**和默认拉伸路径互斥、且需要持有的快照**，
+   不是默认拉伸之外平白多出的开关：
+   - Umbriel 里 `waitForRedraw` 只在对应的 `windows_resize` 动画**本身关闭**时生效
+     （`waitsForClient(enabled)` 本质是 `waitForRedraw && !(animationEnabled && resizeEnabled)`，
+     `src/config/config.h:898`）——它是“尺寸不插值时，怎么避免中间丑陋的裁切/拉伸旧帧”的
+     兜底方案，不能和逐帧拉伸同时打开。放进 `[animation.geometry_resize]` 子表而不是
+     顶层 `[animation.geometry]`。
+   - 冻结用的不是实时 buffer，而是**持有的快照**，与关窗淡出同一类型
+     （`captureHeldSnapshot()` 返回 `CloseSnapshotId`，`src/view/view_animation.cpp:1113`）——
+     这条路径要复用 `view_fade.c` 的 buffer 捕获能力，不是“两者完全独立”。
+   - **必须有超时上限**：Umbriel 用 `kRedrawWaitMs = 150.0`（`src/server/server.h:122`），
+     超时后强制切换，没来得及重绘的窗口继续用旧帧拉伸追上——否则遇到卡顿或无响应的
+     客户端会永久卡在起始帧。
+   - **判断“已重绘”不能要求精确等于请求尺寸**：接受客户端自选尺寸（终端按整字符格调整、
+     resize increment 对齐等），条件是“提交的 buffer 尺寸相对旧值发生了变化”或者
+     “完全等于请求值”，两者满足其一即可（对应 `settleTiledSizeRequest()` 的
+     `exact || changed` 判断，`src/view/view_animation.cpp:698`），而不是严格相等。
+   - **新建窗口要一并延后出现**：冻结期间新开的窗口不能先出现在冻结画面上，
+     需要对应 `deferTiledOpening()`（`src/view/view_animation.cpp:632`）的延后机制。
+   - Umbriel 里鼠标拖拽缩放平铺窗口也会走这条 held-switch 路径
+     （`Cursor::processResizeTile()`），这与第 5 点“Woodland 交互拖拽必须瞬时”
+     是**主动的分歧**，不是照搬 Umbriel：Woodland 二期不打算让鼠标缩放走冻结模式。
 5. **交互式拖拽缩放排除在外**：`View::presentsCommittedSize` 生效时（抓取过程中，
    或浮动窗口等待客户端应答时）完全不做拉伸，直接按真实提交内容的尺寸裁切显示，
    只有最大化/还原/平铺重排这类程序化变化才走拉伸动画——这和我们现有 P1
-   "拖动过程中必须瞬时"的边界是一致的，二期不应该打破它。
+   "拖动过程中必须瞬时"的边界是一致的，二期不应该打破它。Umbriel 自己在鼠标拖拽
+   缩放平铺窗口时会走第 4 点的 held-switch（见上），Woodland **不跟进这一条**，
+   保持拖拽缩放全程瞬时，是相对 Umbriel 的主动简化，不是遗漏。
 6. **收尾保证**：动画名义上结束时，如果客户端还没真正提交新尺寸的 buffer，
    继续拉伸旧内容直到真实 buffer 到位，而不是无条件在 duration 结束的那一刻
-   切换显示——避免"动画走完但窗口内容还是旧的"的空窗（对应 Umbriel
-   `completeLayoutMotion` 持有端点直到 configure serial 确认 + 新 buffer 提交）。
+   切换显示——避免"动画走完但窗口内容还是旧的"的空窗。判断“到位”同样不要求精确
+   等于目标尺寸，而是 configure serial 已确认 + buffer 尺寸相对旧值已变化（同第 4 点
+   `settleTiledSizeRequest` 的 `exact || changed` 标准），接受终端这类自选尺寸的客户端
+   （对应 Umbriel `completeLayoutMotion` 持有端点直到该条件满足）。
 
 这六点里，1/2/3 是尺寸拉伸本身要做的，4/5/6 是容易漏掉、决定观感是否稳的边界情况。
 建议落地顺序：先做 1+2+3（基本尺寸拉伸能跑），再补 6（收尾保证，避免 flaky），
@@ -569,7 +608,11 @@ X11 在 `woodland_view_unmap()` 开头（先于 `woodland_view_anim_cancel()` �
   装饰跟手重算；交互式拖拽缩放保持瞬时，不接入拉伸动画；动画结束时若客户端尚未
   提交新尺寸 buffer，继续拉伸直到真实内容到位。`wait_for_redraw`（冻结等重绘、
   一次切换）作为可选项，不是默认行为。
-- 尺寸拉伸落地后，把位置补间的锚点由左上角改为中心（或标题栏），见 §3 P1 的锚点讨论。
+- **锚点结论（替代原"落地后改中心"待办）**：位置和尺寸拆成独立时间线后，各自仍以
+  左上角为插值原点（`dest_size` 本来就是从 buffer 左上角拉伸），角点对齐继续是
+  两条时间线插值的自然结果——不单独引入中心/标题栏锚点，避免位置按中心走、
+  尺寸按左上角走导致中途角点对不齐（见 §3 P1 的锚点讨论与二期草案第 1 点）。
+  这条待办到此结清，不再是"尺寸拉伸之后再决定"的开放问题。
 - damage 局部化（按窗口外框 + 模糊影响域）。
 - 快照目前不含 shadow/blur/rect，淡出时阴影与纯色边框会先消失；需要时再评估克隆。
 - P3 工作区位移过渡转正（让 `[animation.workspace]` 有消费方）。
