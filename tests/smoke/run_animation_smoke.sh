@@ -176,6 +176,14 @@ while :; do
     sleep 0.05
 done
 "$WCTL" -s "$SOCK" show_desktop off | jq -e '.ok == true' >/dev/null || smoke_fail "show_desktop off failed"
+_i=0
+while :; do
+    PX_M="$("$WCTL" -s "$SOCK" pixel "$((rx + 125))" "$((ry + 125))" 2>&1 || true)"
+    [ "$(echo "$PX_M" | jq -r '.hex // empty' 2>/dev/null)" = "#333333" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "show_desktop restored window never became opaque: $PX_M"
+    sleep 0.05
+done
 
 echo "== 9. close: snapshot fades out after the view is gone =="
 "$WCTL" -s "$SOCK" close "$ID" | jq -e '.ok == true' >/dev/null || smoke_fail "close failed"

@@ -569,11 +569,15 @@ void woodland_view_unmap(struct woodland_view *view)
     woodland_trace_add("unmap", view->id, "mapped=%d", view->mapped ? 1 : 0);
     /* 先告诉协议层窗口要消失了：此时 view 还完整，属性都还读得到 */
     woodland_signal_emit(&server->view_unmapped, view);
-    woodland_view_anim_cancel(view);
-    /* xdg 的快照在 pre_unmap 里已拍；X11 的场景树 unmap 时仍完整，这里拍 */
+    /*
+     * xdg 的快照在 pre_unmap 里已拍；X11 的场景树 unmap 时仍完整，在这里拍。
+     * 必须先于 anim_cancel：cancel 会把几何补间的渲染偏移清零，
+     * 快照要从屏幕上此刻看到的位置起步。
+     */
     if (view->type == WOODLAND_VIEW_XWAYLAND) {
         woodland_view_fade_close_begin(view);
     }
+    woodland_view_anim_cancel(view);
     bool was_focused = view_detach_from_desktop(view);
     /* Xwayland 视图在 unmap 时销毁任务栏句柄，避免未映射时残留 */
     if (view->type == WOODLAND_VIEW_XWAYLAND) {

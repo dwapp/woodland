@@ -495,10 +495,12 @@ render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主�
 
 已完成：**关闭淡出（快照）**。`src/shell/view_fade.c`：xdg 在 `pre_unmap`（先于
 `wlr_scene_xdg_surface_create` 注册，因此早于 wlroots `subsurface_tree` 关掉内容）、
-X11 在 `woodland_view_unmap()` 开头，遍历 `root_tree` 复制 buffer 节点（共享 `wlr_buffer`，
-含 SSD 标题栏 buffer；不带 shadow/blur/rect），挂到 `server->fade_tree`
-（工作区之上、面板之下）做 1→0 淡出。快照 buffer 的 `point_accepts_input` 恒假，
-不截获输入；淡出项只持树指针，不反查 view。`[animation.close]` 控制开关与时长。
+X11 在 `woodland_view_unmap()` 开头（先于 `woodland_view_anim_cancel()` 以保留滑移偏移），
+遍历 `root_tree` 复制非全透明 buffer 节点（共享 `wlr_buffer`，含 SSD 标题栏 buffer；
+不带 shadow/blur/rect），紧挨源 `root_tree` 上方挂在同一父节点（`root->parent`）下
+保留既有层级顺序（如置顶窗口），每个 buffer 从快照时捕获的 `sb->opacity` 按淡出系数
+递减到 0。快照 buffer 的 `point_accepts_input` 恒假，不截获输入；淡出项只持树指针，
+不反查 view。`[animation.close]` 控制开关与时长。
 冒烟：`simple_ssd --close-on-request` 触发真实 unmap。
 
 仍待做：

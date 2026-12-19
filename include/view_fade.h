@@ -12,9 +12,9 @@ struct woodland_view;
  * 关闭淡出（docs/animation.md §4.4 / §9.2）。
  *
  * 窗口 unmap 时内容节点会先被 wlroots 关掉，所以必须在那之前给窗口拍一张
- * “快照”：遍历 root_tree 下所有 buffer 节点，在专用的淡出图层里新建
- * wlr_scene_buffer 并共享同一个 wlr_buffer（不拷像素）。淡出项只持有自己的
- * 场景树，绝不反查 view——view 在 unmap/destroy 后照样会被释放。
+ * “快照”：遍历 root_tree 下所有 buffer 节点，紧挨源 root_tree 上方挂在同一
+ * 父节点（root->parent）下新建 wlr_scene_buffer 并共享同一个 wlr_buffer（不拷像素），
+ * 以保留置顶窗口等既有层级顺序。淡出项只持有自己的场景树，绝不反查 view——view 在 unmap/destroy 后照样会被释放。
  *
  * 只复制 buffer 节点：shadow / blur / rect 的克隆都不可靠，淡出里不带。
  * 快照节点不接收输入（point_accepts_input 恒假），不会截获点击。
