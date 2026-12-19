@@ -10,6 +10,7 @@
 #include <wlr/types/wlr_input_device.h>
 #include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_pointer_constraints_v1.h>
+#include <wlr/types/wlr_virtual_pointer_v1.h>
 #include <wlr/util/log.h>
 #include "scene.h"
 #include <xkbcommon/xkbcommon.h>
@@ -423,6 +424,20 @@ static void server_new_pointer(struct woodland_server *server, struct wlr_input_
     woodland_protocol_attach_input(server, device);
 }
 
+static void handle_new_virtual_pointer(struct wl_listener *listener, void *data)
+{
+    struct woodland_server *server = wl_container_of(listener, server, new_virtual_pointer);
+    struct wlr_virtual_pointer_v1_new_pointer_event *event = data;
+    struct wlr_virtual_pointer_v1 *pointer = event->new_pointer;
+    struct wlr_input_device *device = &pointer->pointer.base;
+
+    server_new_pointer(server, device);
+    if (event->suggested_output) {
+        wlr_cursor_map_input_to_output(server->cursor, device, event->suggested_output);
+    }
+    woodland_seat_update_capabilities(server);
+}
+
 static void server_new_input(struct wl_listener *listener, void *data)
 {
     struct woodland_server *server = wl_container_of(listener, server, new_input);
@@ -506,6 +521,14 @@ bool woodland_seat_init(struct woodland_server *server)
     woodland_listener_connect(&server->new_input, &server->backend->events.new_input,
                               server_new_input, "seat.new_input");
 
+    server->virtual_pointer_manager = wlr_virtual_pointer_manager_v1_create(server->display);
+    if (!server->virtual_pointer_manager) {
+        return false;
+    }
+    woodland_listener_connect(&server->new_virtual_pointer,
+                              &server->virtual_pointer_manager->events.new_virtual_pointer,
+                              handle_new_virtual_pointer, "seat.new_virtual_pointer");
+
     woodland_listener_connect(&server->request_cursor, &server->seat->events.request_set_cursor,
                               seat_request_cursor, "seat.request_set_cursor");
 
@@ -537,6 +560,11 @@ void woodland_seat_finish(struct woodland_server *server)
     if (server->seat) {
         /* 拖拽监听器挂在 seat 上（图标树挂在 scene 上），成对摘除 */
         woodland_dnd_finish(server);
+        if (server->new_virtual_pointer.link.prev) {
+            wl_list_remove(&server->new_virtual_pointer.link);
+            server->new_virtual_pointer.link.prev = NULL;
+        }
+        server->virtual_pointer_manager = NULL;
         wl_list_remove(&server->new_input.link);
         wl_list_remove(&server->request_cursor.link);
         wl_list_remove(&server->request_set_selection.link);

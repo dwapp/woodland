@@ -114,6 +114,7 @@ static const char *const privileged_protocols[] = {
     "zwlr_output_power_manager_v1",
     "zwp_input_method_manager_v2",
     "zwp_virtual_keyboard_manager_v1",
+    "zwlr_virtual_pointer_manager_v1",
     "zwlr_screencopy_manager_v1",
     "ext_image_copy_capture_manager_v1",
     "ext_output_image_capture_source_manager_v1",
