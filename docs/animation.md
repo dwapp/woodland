@@ -459,12 +459,13 @@ render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主�
    `woodland_animation_tick()` 经 `server->hooks.animation` 挂到 `handle_frame()`
    （位于 `woodland_output_commit()` 之前），动画期加 `lock_attach_render` 抑制 scanout。
 4. **P1 位置补间**：`root_tree` 承载渲染偏移，逻辑几何（`scene_tree`）立即到位；尺寸不拉伸（见 §3 P1 修正）。
-5. `tests/unit/test_animation.c` + `tests/smoke/run_animation_smoke.sh`（淡入端点断言）。
+5. **P2 最小化/还原淡出淡入**：`view_sync_scene_visibility()` 最小化时先跑 1→0，结束后才 `set_enabled(false)`
+   （`hide_pending`）；还原时 0→1，淡出中途还原从当前值接着淡入。配置 `[animation.minimize]`。
+6. `tests/unit/test_animation.c` + `tests/smoke/run_animation_smoke.sh`（淡入端点断言）。
 
 **未做**（原计划在一期，已推迟）：
 
 - **关闭淡出**：见 §4.4 实测结论，需要快照，移到二期。
-- **P2 最小化/还原**的消失与出现。
 - `[animation.geometry]` / `[animation.workspace]` 配置项已能解析，但目前没有消费方。
 
 验收口径：`--suite quick` 含新用例通过；`-Deffects=false` 下淡入照常；

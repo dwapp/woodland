@@ -146,6 +146,7 @@ static void test_config_defaults(void)
     assert(cfg.animation.curve.kind == WOODLAND_ANIM_EASE_OUT_CUBIC);
     assert(cfg.animation.open.enabled && cfg.animation.open.duration_ms == 120);
     assert(cfg.animation.close.enabled && cfg.animation.close.duration_ms == 140);
+    assert(cfg.animation.minimize.enabled && cfg.animation.minimize.duration_ms == 140);
     assert(cfg.animation.geometry.enabled && cfg.animation.geometry.duration_ms == 180);
     /* P3 默认关 */
     assert(!cfg.animation.workspace.enabled);

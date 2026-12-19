@@ -169,6 +169,7 @@ struct woodland_config_animation {
     struct woodland_anim_curve curve;
     struct woodland_config_animation_event open;      /* P0:淡入 */
     struct woodland_config_animation_event close;     /* P0:淡出 */
+    struct woodland_config_animation_event minimize;  /* P2:最小化/还原淡出淡入 */
     struct woodland_config_animation_event geometry;  /* P1:最大化/还原/重排 */
     struct woodland_config_animation_event workspace; /* P3:默认关 */
     struct woodland_anim_curve geometry_curve;

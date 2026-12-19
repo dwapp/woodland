@@ -29,6 +29,8 @@ struct woodland_view_anim {
     int geo_dx, geo_dy; /* 当前已写入 root_tree 的偏移 */
     /* 松手贴边是“提交”而非拖动中的实时更新：此时 grabbed_view 仍是它，但要补间 */
     bool grab_commit;
+    /* 最小化淡出进行中：淡出结束后才真正 disable root 节点 */
+    bool hide_pending;
     struct woodland_output *driver;
 };
 
@@ -52,6 +54,18 @@ void woodland_view_anim_begin_geometry(struct woodland_view *view, const struct 
  * 否则残留的渲染偏移会让命中测试与逻辑位置错开。
  */
 void woodland_view_anim_settle_geometry(struct woodland_view *view);
+
+/*
+ * 最小化：开始 1→0 淡出，结束后才隐藏 root 节点。返回 true 表示已接管
+ * （调用方不要立刻 disable）；动画关闭/节点本就不可见时返回 false。
+ */
+bool woodland_view_anim_begin_hide(struct woodland_view *view);
+
+/*
+ * 还原：调用方已 enable root 节点，was_enabled 是 enable 之前的状态。
+ * 从不可见还原则 0→1 淡入；淡出中途还原则从当前值接着淡入（不跳变）。
+ */
+void woodland_view_anim_begin_show(struct woodland_view *view, bool was_enabled);
 
 /* 视图销毁/卸载时清状态（driver 置 NULL，tween 停止）。 */
 void woodland_view_anim_cancel(struct woodland_view *view);

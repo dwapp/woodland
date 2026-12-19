@@ -1,6 +1,6 @@
 #!/usr/bin/env sh
 # SPDX-License-Identifier: GPL-2.0-only
-# 窗口动画冒烟：开窗淡入。
+# 窗口动画冒烟：开窗淡入、位置补间、最小化/还原淡出淡入。
 #   1. [animation] 开启、淡入拉长到 600ms：map 之后立刻采样，客户端画面还没出现
 #      （alpha≈0，读到的是背景色）
 #   2. 轮询等待：像素最终收敛为客户端颜色（淡入结束，alpha 回到 1）
@@ -131,7 +131,29 @@ while :; do
     sleep 0.05
 done
 
-echo "== 6. invariants =="
+echo "== 6. minimize: window stays visible while fading out, then hides =="
+"$WCTL" -s "$SOCK" minimize "$ID" 1 | jq -e '.ok == true' >/dev/null || smoke_fail "minimize failed"
+_i=0
+while :; do
+    PX_M="$("$WCTL" -s "$SOCK" pixel "$((rx + 125))" "$((ry + 125))" 2>&1 || true)"
+    [ "$(echo "$PX_M" | jq -r '.hex // empty' 2>/dev/null)" != "#333333" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "minimized window never disappeared: $PX_M"
+    sleep 0.05
+done
+
+echo "== 7. restore: fades back in =="
+"$WCTL" -s "$SOCK" minimize "$ID" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "restore failed"
+_i=0
+while :; do
+    PX_M="$("$WCTL" -s "$SOCK" pixel "$((rx + 125))" "$((ry + 125))" 2>&1 || true)"
+    [ "$(echo "$PX_M" | jq -r '.hex // empty' 2>/dev/null)" = "#333333" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "restored window never became opaque: $PX_M"
+    sleep 0.05
+done
+
+echo "== 8. invariants =="
 "$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
     || smoke_fail "self_check failed after fade-in"
 "$WCTL" -s "$SOCK" ping | jq -e '.ok == true' >/dev/null \

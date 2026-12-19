@@ -179,6 +179,7 @@ void woodland_config_default_init(struct woodland_config *config)
     config->animation.curve = (struct woodland_anim_curve){.kind = WOODLAND_ANIM_EASE_OUT_CUBIC};
     config->animation.open = (struct woodland_config_animation_event){true, 120};
     config->animation.close = (struct woodland_config_animation_event){true, 140};
+    config->animation.minimize = (struct woodland_config_animation_event){true, 140};
     config->animation.geometry = (struct woodland_config_animation_event){true, 180};
     config->animation.workspace = (struct woodland_config_animation_event){false, 200};
     config->animation.geometry_curve = config->animation.curve;
@@ -533,6 +534,7 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
             cfg->animation.duration_ms = g;
             cfg->animation.open.duration_ms = g;
             cfg->animation.close.duration_ms = g;
+            cfg->animation.minimize.duration_ms = g;
             cfg->animation.geometry.duration_ms = g;
             cfg->animation.workspace.duration_ms = g;
         }
@@ -541,6 +543,7 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
     }
     anim_parse_event(doc, "animation.open", &cfg->animation.open);
     anim_parse_event(doc, "animation.close", &cfg->animation.close);
+    anim_parse_event(doc, "animation.minimize", &cfg->animation.minimize);
     anim_parse_event(doc, "animation.geometry", &cfg->animation.geometry);
     anim_parse_event(doc, "animation.workspace", &cfg->animation.workspace);
     {
