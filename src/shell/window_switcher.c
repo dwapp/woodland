@@ -802,6 +802,10 @@ static void switcher_restore_preview(struct woodland_window_switcher *sw)
         if (dummy && dummy->parent == woodland_view_root_node(view)->parent) {
             wlr_scene_node_place_above(woodland_view_root_node(view), dummy);
         }
+        /* 预览期间淡出已结束：交还时按当前最小化状态对账，而不是预览开始时的快照 */
+        if (woodland_view_is_minimized(view) && !view->anim.hide_pending) {
+            was_enabled = false;
+        }
         wlr_scene_node_set_enabled(woodland_view_root_node(view), was_enabled);
     }
     if (dummy) {
