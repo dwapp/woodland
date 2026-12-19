@@ -424,6 +424,36 @@ static void server_new_pointer(struct woodland_server *server, struct wlr_input_
     woodland_protocol_attach_input(server, device);
 }
 
+struct woodland_virtual_pointer {
+    struct woodland_server *server;
+    struct wlr_input_device *device;
+    struct wl_listener device_destroy;
+    struct wl_listener output_destroy;
+};
+
+static void virtual_pointer_handle_output_destroy(struct wl_listener *listener, void *data)
+{
+    struct woodland_virtual_pointer *vp = wl_container_of(listener, vp, output_destroy);
+    if (vp->server->cursor) {
+        wlr_cursor_map_input_to_output(vp->server->cursor, vp->device, NULL);
+    }
+    wl_list_remove(&vp->output_destroy.link);
+    vp->output_destroy.link.prev = NULL;
+    (void)data;
+}
+
+static void virtual_pointer_handle_device_destroy(struct wl_listener *listener, void *data)
+{
+    struct woodland_virtual_pointer *vp = wl_container_of(listener, vp, device_destroy);
+    wl_list_remove(&vp->device_destroy.link);
+    if (vp->output_destroy.link.prev) {
+        wl_list_remove(&vp->output_destroy.link);
+        vp->output_destroy.link.prev = NULL;
+    }
+    free(vp);
+    (void)data;
+}
+
 static void handle_new_virtual_pointer(struct wl_listener *listener, void *data)
 {
     struct woodland_server *server = wl_container_of(listener, server, new_virtual_pointer);
@@ -433,7 +463,20 @@ static void handle_new_virtual_pointer(struct wl_listener *listener, void *data)
 
     server_new_pointer(server, device);
     if (event->suggested_output) {
-        wlr_cursor_map_input_to_output(server->cursor, device, event->suggested_output);
+        struct woodland_virtual_pointer *vp = calloc(1, sizeof(*vp));
+        if (vp) {
+            vp->server = server;
+            vp->device = device;
+            woodland_listener_connect(&vp->device_destroy, &device->events.destroy,
+                                      virtual_pointer_handle_device_destroy,
+                                      "virtual_pointer.device_destroy");
+            woodland_listener_connect(&vp->output_destroy, &event->suggested_output->events.destroy,
+                                      virtual_pointer_handle_output_destroy,
+                                      "virtual_pointer.output_destroy");
+            wlr_cursor_map_input_to_output(server->cursor, device, event->suggested_output);
+        } else {
+            wlr_log(WLR_ERROR, "failed to allocate virtual pointer tracker");
+        }
     }
     woodland_seat_update_capabilities(server);
 }
@@ -565,10 +608,22 @@ void woodland_seat_finish(struct woodland_server *server)
             server->new_virtual_pointer.link.prev = NULL;
         }
         server->virtual_pointer_manager = NULL;
-        wl_list_remove(&server->new_input.link);
-        wl_list_remove(&server->request_cursor.link);
-        wl_list_remove(&server->request_set_selection.link);
-        wl_list_remove(&server->pointer_focus_change.link);
+        if (server->new_input.link.prev) {
+            wl_list_remove(&server->new_input.link);
+            server->new_input.link.prev = NULL;
+        }
+        if (server->request_cursor.link.prev) {
+            wl_list_remove(&server->request_cursor.link);
+            server->request_cursor.link.prev = NULL;
+        }
+        if (server->request_set_selection.link.prev) {
+            wl_list_remove(&server->request_set_selection.link);
+            server->request_set_selection.link.prev = NULL;
+        }
+        if (server->pointer_focus_change.link.prev) {
+            wl_list_remove(&server->pointer_focus_change.link);
+            server->pointer_focus_change.link.prev = NULL;
+        }
         if (server->keyboard_focus_change.link.prev) {
             wl_list_remove(&server->keyboard_focus_change.link);
             server->keyboard_focus_change.link.prev = NULL;
