@@ -51,6 +51,7 @@ void woodland_rule_info_from_view(struct woodland_rule_view_info *info,
         const struct wlr_xwayland_surface *xs = view->xwayland_surface;
         info->x11_class = xs->class;
         info->x11_instance = xs->instance;
+        info->x11_role = xs->role; /* WM_WINDOW_ROLE，wlroots 已读取缓存在 xsurface 上 */
     }
 #endif
 

@@ -248,6 +248,7 @@ struct woodland_view {
     struct wl_listener request_activate;
     struct wl_listener request_close;
     struct wl_listener set_class;
+    struct wl_listener set_role; /* WM_WINDOW_ROLE，晚到属性，见 xwl_set_role */
     struct wl_listener set_geometry;
     struct wl_listener set_override_redirect;
     struct wl_listener set_window_type;

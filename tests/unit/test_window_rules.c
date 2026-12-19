@@ -138,6 +138,7 @@ static void test_match_case_folding(void)
     info.is_xwayland = true;
     info.x11_class = "Steam";
     info.x11_instance = "steam";
+    info.x11_role = "PopupMenu";
 
     struct woodland_window_rule r = WOODLAND_RULE_DEFAULT;
     r.match.tag = is("org.deepin.treeland.snap-mask");
@@ -151,10 +152,21 @@ static void test_match_case_folding(void)
     xi.match.x11_instance = is("STEAM");
     assert(woodland_rule_match_one(&xi, &info));
 
+    /* x11_role 与 class/instance 同理：WM_WINDOW_ROLE 的大小写不受合成器保证 */
+    struct woodland_window_rule xr = WOODLAND_RULE_DEFAULT;
+    xr.match.x11_role = is("popupmenu");
+    assert(woodland_rule_match_one(&xr, &info));
+
     /* app_id 不走这条折叠：同一个 view 上 app_id 仍大小写敏感 */
     struct woodland_window_rule a = WOODLAND_RULE_DEFAULT;
     a.match.app_id = is("ORG.EXAMPLE.APP");
     assert(!woodland_rule_match_one(&a, &info));
+
+    /* Wayland 窗口没有 x11_role（NULL），条件非 NONE 时必须判不匹配，而不是跳过 */
+    struct woodland_rule_view_info wl_info = base_info();
+    struct woodland_window_rule xr2 = WOODLAND_RULE_DEFAULT;
+    xr2.match.x11_role = is("popupmenu");
+    assert(!woodland_rule_match_one(&xr2, &wl_info));
 }
 
 static void test_match_type_and_parent(void)
@@ -788,6 +800,12 @@ static void test_validate(void)
     assert(woodland_rule_validate(&no_op, &field) ==
            WOODLAND_RULE_ERROR_MATCH_VALUE_NO_OP);
     assert(strcmp(field, "match.x11_class") == 0);
+
+    struct woodland_window_rule no_op_role = WOODLAND_RULE_DEFAULT;
+    no_op_role.match.x11_role = (struct woodland_rule_match_string){ .value = "PopupMenu" };
+    assert(woodland_rule_validate(&no_op_role, &field) ==
+           WOODLAND_RULE_ERROR_MATCH_VALUE_NO_OP);
+    assert(strcmp(field, "match.x11_role") == 0);
 
     /*
      * xdg-toplevel-tag 是通用协议：第三方 tag 与 glob 都合法。只有"精确匹配

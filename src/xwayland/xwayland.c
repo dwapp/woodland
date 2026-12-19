@@ -608,6 +608,7 @@ static void xwl_destroy(struct wl_listener *listener, void *data) {
     wl_list_remove(&view->request_close.link);
     wl_list_remove(&view->set_title.link);
     wl_list_remove(&view->set_class.link);
+    wl_list_remove(&view->set_role.link);
     wl_list_remove(&view->set_parent.link);
     wl_list_remove(&view->set_geometry.link);
     wl_list_remove(&view->set_override_redirect.link);
@@ -865,6 +866,17 @@ static void xwl_set_class(struct wl_listener *listener, void *data) {
     (void)data;
 }
 
+/*
+ * WM_WINDOW_ROLE 常常晚于 map 到达，与 WM_CLASS 同理（见 xwl_set_class）。
+ * 这里不更新任何 view 字段——role 本身就在 xsurface->role 上，
+ * woodland_rule_info_from_view() 直接读；只需要触发重求值。
+ */
+static void xwl_set_role(struct wl_listener *listener, void *data) {
+    struct woodland_view *view = wl_container_of(listener, view, set_role);
+    woodland_view_rules_reeval(view);
+    (void)data;
+}
+
 static void xwl_set_parent(struct wl_listener *listener, void *data) {
     struct woodland_view *view = wl_container_of(listener, view, set_parent);
     struct wlr_xwayland_surface *parent = view->xwayland_surface->parent;
@@ -1024,6 +1036,8 @@ static void xwl_new_view(struct woodland_server *server,
                           xwl_set_title, "xwayland.set_title");
     woodland_listener_connect(&view->set_class, &xsurface->events.set_class,
                           xwl_set_class, "xwayland.set_class");
+    woodland_listener_connect(&view->set_role, &xsurface->events.set_role,
+                          xwl_set_role, "xwayland.set_role");
     woodland_listener_connect(&view->set_parent, &xsurface->events.set_parent,
                           xwl_set_parent, "xwayland.set_parent");
     woodland_listener_connect(&view->set_geometry, &xsurface->events.set_geometry,

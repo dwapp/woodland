@@ -196,6 +196,7 @@ static const char *const known_keys[] = {
     "match_tag", "match_tag_op", "match_tag_glob",
     "match_x11_class", "match_x11_class_op", "match_x11_class_glob",
     "match_x11_instance", "match_x11_instance_op", "match_x11_instance_glob",
+    "match_x11_role", "match_x11_role_op", "match_x11_role_glob",
     "match_parent_app_id", "match_parent_app_id_op", "match_parent_app_id_glob",
     "match_type", "match_parent", "match_floating", "match_maximized",
     "match_fullscreen", "match_minimized", "match_workspace",
@@ -271,6 +272,7 @@ static void parse_one(struct rule_ctx *c)
     parse_match_string(c, "match_tag", &m->tag);
     parse_match_string(c, "match_x11_class", &m->x11_class);
     parse_match_string(c, "match_x11_instance", &m->x11_instance);
+    parse_match_string(c, "match_x11_role", &m->x11_role);
     parse_match_string(c, "match_parent_app_id", &m->parent_app_id);
     /* 匹配父窗口 app_id 隐含"必须有父"（文档 §6.3） */
     static const char *const types[] = {"any", "xdg", "xwayland"};

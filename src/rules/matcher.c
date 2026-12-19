@@ -222,6 +222,9 @@ bool woodland_rule_match_one(const struct woodland_window_rule *rule,
     if (!match_string_ci(&m->x11_instance, info->x11_instance, true)) {
         return false;
     }
+    if (!match_string_ci(&m->x11_role, info->x11_role, true)) {
+        return false;
+    }
 
     /* 父子关系 */
     if (m->parent == WOODLAND_RULE_PARENT_REQUIRED && !info->has_parent) {

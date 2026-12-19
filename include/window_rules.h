@@ -89,6 +89,7 @@ struct woodland_rule_match {
     struct woodland_rule_match_string tag;          /* xdg-toplevel-tag */
     struct woodland_rule_match_string x11_class;    /* 仅 X11 */
     struct woodland_rule_match_string x11_instance; /* 仅 X11 */
+    struct woodland_rule_match_string x11_role;      /* 仅 X11，WM_WINDOW_ROLE */
     struct woodland_rule_match_string parent_app_id;
 
     enum woodland_rule_type type;
@@ -206,6 +207,7 @@ struct woodland_rule_view_info {
     const char *tag;
     const char *x11_class;    /* X11 only */
     const char *x11_instance; /* X11 only */
+    const char *x11_role;     /* X11 only, WM_WINDOW_ROLE */
 
     /* 关系 */
     bool has_parent;
