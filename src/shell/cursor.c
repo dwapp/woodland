@@ -383,7 +383,18 @@ static void server_cursor_motion_absolute(struct wl_listener *listener, void *da
             return;
         }
     }
-    wlr_cursor_warp_absolute(server->cursor, &event->pointer->base, event->x, event->y);
+    if (server->current_constraint &&
+        server->current_constraint->type == WLR_POINTER_CONSTRAINT_V1_CONFINED) {
+        double lx, ly;
+        wlr_cursor_absolute_to_layout_coords(server->cursor, &event->pointer->base,
+                                             event->x, event->y, &lx, &ly);
+        double dx = lx - server->cursor->x;
+        double dy = ly - server->cursor->y;
+        woodland_pointer_constraint_apply(server, &dx, &dy);
+        wlr_cursor_move(server->cursor, &event->pointer->base, dx, dy);
+    } else {
+        wlr_cursor_warp_absolute(server->cursor, &event->pointer->base, event->x, event->y);
+    }
     woodland_cursor_process_motion(server, event->time_msec);
 }
 
@@ -655,10 +666,18 @@ void woodland_cursor_init_events(struct woodland_server *server)
 void woodland_cursor_finish_events(struct woodland_server *server)
 {
     if (server->cursor) {
-        wl_list_remove(&server->cursor_motion.link);
-        wl_list_remove(&server->cursor_motion_absolute.link);
-        wl_list_remove(&server->cursor_button.link);
-        wl_list_remove(&server->cursor_axis.link);
-        wl_list_remove(&server->cursor_frame.link);
+        struct wl_listener *listeners[] = {
+            &server->cursor_motion,
+            &server->cursor_motion_absolute,
+            &server->cursor_button,
+            &server->cursor_axis,
+            &server->cursor_frame,
+        };
+        for (size_t i = 0; i < sizeof(listeners) / sizeof(listeners[0]); i++) {
+            if (listeners[i]->link.prev) {
+                wl_list_remove(&listeners[i]->link);
+                listeners[i]->link.prev = NULL;
+            }
+        }
     }
 }

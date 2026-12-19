@@ -14,6 +14,7 @@
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_pointer_constraints_v1.h>
 #include "scene.h"
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_virtual_pointer_v1.h>
@@ -39,7 +40,7 @@ static void registry_handle_global(void *data, struct wl_registry *registry, uin
                                          &zwlr_virtual_pointer_manager_v1_interface, v);
     } else if (strcmp(interface, wl_seat_interface.name) == 0) {
         state->seat = wl_registry_bind(registry, name, &wl_seat_interface, 5);
-    } else if (strcmp(interface, wl_output_interface.name) == 0) {
+    } else if (strcmp(interface, wl_output_interface.name) == 0 && !state->output) {
         state->output = wl_registry_bind(registry, name, &wl_output_interface, 1);
     }
 }
@@ -118,6 +119,16 @@ int main(void)
     wlr_output_state_finish(&out_state);
     wlr_output_layout_add_auto(server.output_layout, output);
 
+    struct wlr_output *output2 = wlr_headless_add_output(server.backend, 800, 600);
+    assert(output2 != NULL);
+    assert(wlr_output_init_render(output2, server.allocator, server.renderer));
+    struct wlr_output_state out_state2;
+    wlr_output_state_init(&out_state2);
+    wlr_output_state_set_enabled(&out_state2, true);
+    assert(wlr_output_commit_state(output2, &out_state2));
+    wlr_output_state_finish(&out_state2);
+    wlr_output_layout_add_auto(server.output_layout, output2);
+
     assert(woodland_seat_init(&server));
     assert(server.seat != NULL);
     assert(server.virtual_pointer_manager != NULL);
@@ -154,7 +165,7 @@ int main(void)
     zwlr_virtual_pointer_v1_motion_absolute(vp1, 1, 400, 300, 800, 600);
     zwlr_virtual_pointer_v1_frame(vp1);
     pump_roundtrip(&server, client_disp);
-    assert(fabs(server.cursor->x - 400.0) < 1.0);
+    assert(fabs(server.cursor->x - 800.0) < 1.0);
     assert(fabs(server.cursor->y - 300.0) < 1.0);
 
     zwlr_virtual_pointer_v1_motion(vp1, 2, wl_fixed_from_int(25), wl_fixed_from_int(-50));
@@ -163,21 +174,67 @@ int main(void)
     zwlr_virtual_pointer_v1_axis(vp1, 5, WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(15));
     zwlr_virtual_pointer_v1_frame(vp1);
     pump_roundtrip(&server, client_disp);
-    assert(fabs(server.cursor->x - 425.0) < 1.0);
+    assert(fabs(server.cursor->x - 825.0) < 1.0);
     assert(fabs(server.cursor->y - 250.0) < 1.0);
 
-    /* 2. 创建绑定输出（suggested_output）的虚拟指针，验证映射与绝对移动 */
+    /* 2. CONFINED 约束下，绝对坐标移动不得越出约束区域 */
+    struct wlr_surface surface = {0};
+    wl_signal_init(&surface.events.destroy);
+    wl_signal_init(&surface.events.commit);
+    wlr_cursor_warp(server.cursor, NULL, 100, 100);
+    server.seat->pointer_state.focused_surface = &surface;
+    server.seat->pointer_state.sx = 10;
+    server.seat->pointer_state.sy = 10;
+    server.seat->keyboard_state.focused_surface = &surface;
+
+    struct wlr_pointer_constraint_v1 constraint = {0};
+    constraint.type = WLR_POINTER_CONSTRAINT_V1_CONFINED;
+    constraint.surface = &surface;
+    constraint.seat = server.seat;
+    wl_signal_init(&constraint.events.destroy);
+    pixman_region32_init_rect(&constraint.region, 0, 0, 50, 50);
+    woodland_pointer_constraint_set(&server, &constraint);
+
+    zwlr_virtual_pointer_v1_motion_absolute(vp1, 6, 800, 600, 1600, 600);
+    zwlr_virtual_pointer_v1_frame(vp1);
+    pump_roundtrip(&server, client_disp);
+    assert(server.cursor->x < 150.0);
+    assert(server.cursor->y < 150.0);
+
+    wl_signal_emit_mutable(&constraint.events.destroy, NULL);
+    pixman_region32_fini(&constraint.region);
+    server.seat->pointer_state.focused_surface = NULL;
+    server.seat->keyboard_state.focused_surface = NULL;
+
+    /* 3. 创建绑定输出（suggested_output）的虚拟指针，并在输出销毁后验证不悬空崩溃 */
     struct zwlr_virtual_pointer_v1 *vp2 =
         zwlr_virtual_pointer_manager_v1_create_virtual_pointer_with_output(
             state.vp_mgr, state.seat, state.output);
     assert(vp2 != NULL);
     pump_roundtrip(&server, client_disp);
 
-    zwlr_virtual_pointer_v1_motion_absolute(vp2, 6, 100, 200, 800, 600);
+    zwlr_virtual_pointer_v1_motion_absolute(vp2, 7, 100, 200, 800, 600);
     zwlr_virtual_pointer_v1_frame(vp2);
     pump_roundtrip(&server, client_disp);
     assert(fabs(server.cursor->x - 100.0) < 1.0);
     assert(fabs(server.cursor->y - 200.0) < 1.0);
+
+    wlr_output_destroy(output);
+    output = NULL;
+    pump_roundtrip(&server, client_disp);
+
+    zwlr_virtual_pointer_v1_motion_absolute(vp2, 8, 200, 150, 800, 600);
+    zwlr_virtual_pointer_v1_frame(vp2);
+    pump_roundtrip(&server, client_disp);
+    assert(server.cursor->x >= 0.0);
+
+    /* 4. 部分初始化场景下调用 finish 不崩溃（幂等保护） */
+    struct woodland_server partial = {0};
+    partial.cursor = server.cursor;
+    woodland_cursor_finish_events(&partial);
+    woodland_cursor_finish_events(&partial);
+    partial.seat = server.seat;
+    woodland_seat_finish(&partial);
 
     zwlr_virtual_pointer_v1_destroy(vp2);
     zwlr_virtual_pointer_v1_destroy(vp1);
