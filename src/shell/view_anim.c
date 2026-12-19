@@ -194,14 +194,33 @@ static void view_apply_geo_size(struct woodland_view *view)
         woodland_effect_update(view);
         return;
     }
-    struct wlr_box content;
-    woodland_view_content_box(view, &content);
-    if (main_surface && content.width > 0 && content.height > 0) {
+    int base_w = 0, base_h = 0;
+    if (main_surface) {
+#if WOODLAND_HAVE_XWAYLAND
+        if (view->type == WOODLAND_VIEW_XWAYLAND) {
+            /*
+             * X11 的 xwl_set_geometry 与 Wayland xwl_commit 异步到达：
+             * woodland_view_content_box() 在非全屏时读 xsurface->width/height，
+             * 而 apply_client_surface_scale() 缩放的是 main_surface->current。
+             * 两者错拍期间用 content_box 作分母会把尚未重绘的旧 buffer 压扁，
+             * 因此 XWayland 直接以已提交 surface 的布局尺寸作分母。
+             */
+            view_main_surface_normal_size(view, main_surface, &base_w, &base_h);
+        } else
+#endif
+        {
+            struct wlr_box content;
+            woodland_view_content_box(view, &content);
+            base_w = content.width;
+            base_h = content.height;
+        }
+    }
+    if (main_surface && base_w > 0 && base_h > 0) {
         struct geo_size_ctx ctx = {
             .view = view,
             .main_surface = main_surface,
-            .scale_x = (double)view->anim.geo_w / (double)content.width,
-            .scale_y = (double)view->anim.geo_h / (double)content.height,
+            .scale_x = (double)view->anim.geo_w / (double)base_w,
+            .scale_y = (double)view->anim.geo_h / (double)base_h,
             .restore = false,
         };
         wlr_scene_node_for_each_buffer(&view->scene_tree->node, apply_client_surface_scale, &ctx);
@@ -568,7 +587,7 @@ bool woodland_animation_tick(struct woodland_server *server, struct woodland_out
                 view_set_geo_size(view, 0, 0);
             } else {
                 /* 目标使用显式记录的请求内容尺寸，而非异步滞后的 content_box() */
-                double t = view->anim.geometry_resize.current;
+                double t = woodland_anim_clamp(view->anim.geometry_resize.current, 0.0, 1.0);
                 int w = view->anim.geo_w0 +
                         (int)lround((view->anim.geo_w_target - view->anim.geo_w0) * t);
                 int h = view->anim.geo_h0 +
