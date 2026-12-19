@@ -6,6 +6,7 @@
 #include "ssd.h"
 #include "text_buffer.h"
 #include "view.h"
+#include "view_anim.h"
 #include "woodland.h"
 #include "woodland_config.h"
 #include <assert.h>
@@ -448,6 +449,56 @@ int main(void)
     server.config = NULL;
     woodland_effect_update(&view);
 #endif
+
+    /*
+     * 回归：appearance.window_opacity < 1.0 时，淡入结束后的静息透明度仍必须为 1.0
+     * （对齐上游 treeland，仅广播给客户端；否则客户端重绘后内容回 1.0 而 SSD/阴影
+     * 仍停留在 window_opacity）。
+     */
+    struct woodland_config anim_cfg = {0};
+    anim_cfg.appearance.opacity_set = true;
+    anim_cfg.appearance.window_opacity = 0.5;
+    anim_cfg.animation.enabled = true;
+    anim_cfg.animation.open = (struct woodland_config_animation_event){true, 100};
+    anim_cfg.effects.enabled = true;
+    server.config = &anim_cfg;
+    wl_list_init(&server.views);
+    wl_list_init(&server.outputs);
+    wl_list_insert(&server.views, &view.link);
+    bool prev_mapped_anim = view.mapped;
+    view.mapped = true;
+#if WOODLAND_HAVE_EFFECTS
+    view.ssd_overrides.shadow_set = true;
+    view.ssd_overrides.shadow_radius = 12;
+    view.ssd_overrides.shadow_dx = 0;
+    view.ssd_overrides.shadow_dy = 4;
+    view.ssd_overrides.shadow_rgba = 0x00000080;
+    woodland_effect_update(&view);
+    struct woodland_effect_shadow sp_anim = {0};
+    assert(woodland_effect_shadow_params(&view, &sp_anim));
+    struct wlr_scene_shadow *shadow_anim = find_view_shadow(view.scene_tree);
+    assert(shadow_anim && shadow_anim->node.enabled);
+#endif
+    woodland_view_anim_begin_open(&view);
+    assert(view.anim.opacity.running);
+    rect_count = 0;
+    scan_enabled_rects(&view.scene_tree->node, 0.0f, &rect_count);
+    assert(rect_count >= 2);
+    struct woodland_output dummy_out = {0};
+    view.anim.opacity.started_ms -= 200;
+    woodland_animation_tick(&server, &dummy_out);
+    assert(!view.anim.opacity.running);
+    rect_count = 0;
+    scan_enabled_rects(&view.scene_tree->node, 1.0f, &rect_count);
+    assert(rect_count >= 2);
+#if WOODLAND_HAVE_EFFECTS
+    assert(fabsf(shadow_anim->color[3] - sp_anim.color[3]) < 0.01f);
+    view.ssd_overrides.shadow_set = false;
+#endif
+    wl_list_remove(&view.link);
+    view.mapped = prev_mapped_anim;
+    server.config = NULL;
+    woodland_effect_update(&view);
 
     woodland_ssd_destroy(&view);
     assert(view.ssd == NULL);
