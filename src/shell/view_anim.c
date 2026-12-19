@@ -8,6 +8,7 @@
 #include "scene.h"
 #include "view.h"
 #include "view_anim.h"
+#include "window_switcher.h"
 #include "woodland.h"
 #include "woodland_config.h"
 
@@ -90,6 +91,65 @@ void woodland_view_anim_begin_open(struct woodland_view *view)
     }
 }
 
+static void schedule_all_outputs(struct woodland_server *server);
+
+bool woodland_view_anim_begin_hide(struct woodland_view *view)
+{
+    if (!view || !view->server || !view->server->config || !view->scene_tree) {
+        return false;
+    }
+    if (view->anim.hide_pending) {
+        return true;
+    }
+    const struct woodland_config_animation *a = &view->server->config->animation;
+    if (!a->enabled || !a->minimize.enabled || a->minimize.duration_ms == 0 || !view->mapped ||
+        !woodland_view_root_node(view)->enabled) {
+        return false;
+    }
+    if (!view->anim.opacity.running) {
+        woodland_anim_tween_init(&view->anim.opacity, 1.0);
+    }
+    woodland_anim_tween_begin(&view->anim.opacity, 0.0, a->minimize.duration_ms,
+                              woodland_anim_now_ms());
+    view->anim.hide_pending = true;
+    view->anim.driver = NULL;
+    schedule_all_outputs(view->server);
+    return true;
+}
+
+void woodland_view_anim_begin_show(struct woodland_view *view, bool was_enabled)
+{
+    if (!view || !view->server || !view->server->config || !view->scene_tree) {
+        return;
+    }
+    bool hiding = view->anim.hide_pending;
+    view->anim.hide_pending = false;
+    if (was_enabled && !hiding) {
+        return;
+    }
+    const struct woodland_config_animation *a = &view->server->config->animation;
+    if (!a->enabled || !a->minimize.enabled || a->minimize.duration_ms == 0 || !view->mapped) {
+        /* 瞬间完成：只在撤销残留淡出时恢复满 alpha，否则不碰场景 */
+        if (hiding) {
+            view->anim.opacity.running = false;
+            woodland_anim_tween_init(&view->anim.opacity, 1.0);
+            view_apply_opacity(view);
+        }
+        return;
+    }
+    if (!was_enabled || !view->anim.opacity.running) {
+        /* 从不可见还原：0 起步；淡出中途还原则沿用 current，不跳变 */
+        if (!hiding) {
+            woodland_anim_tween_init(&view->anim.opacity, 0.0);
+        }
+    }
+    woodland_anim_tween_begin(&view->anim.opacity, 1.0, a->minimize.duration_ms,
+                              woodland_anim_now_ms());
+    view->anim.driver = NULL;
+    view_apply_opacity(view);
+    schedule_all_outputs(view->server);
+}
+
 static void view_set_geo_offset(struct woodland_view *view, int dx, int dy)
 {
     view->anim.geo_dx = dx;
@@ -158,6 +218,7 @@ void woodland_view_anim_cancel(struct woodland_view *view)
         return;
     }
     view->anim.opacity.running = false;
+    view->anim.hide_pending = false;
     view->anim.geometry.running = false;
     if (view->anim.geo_dx || view->anim.geo_dy) {
         view_set_geo_offset(view, 0, 0);
@@ -233,6 +294,15 @@ bool woodland_animation_tick(struct woodland_server *server, struct woodland_out
         if (view->anim.opacity.running) {
             woodland_anim_tween_tick(&view->anim.opacity, &a->curve, now);
             view_apply_opacity(view);
+            if (!view->anim.opacity.running && view->anim.hide_pending) {
+                /* 淡出结束：真正隐藏，并把 alpha 复位，下次显示/关闭动画时不残留 */
+                view->anim.hide_pending = false;
+                if (woodland_window_switcher_preview_view(server, NULL) != view) {
+                    wlr_scene_node_set_enabled(woodland_view_root_node(view), false);
+                }
+                woodland_anim_tween_init(&view->anim.opacity, 1.0);
+                view_apply_opacity(view);
+            }
         }
         if (view->anim.geometry.running) {
             woodland_anim_tween_tick(&view->anim.geometry, &a->geometry_curve, now);

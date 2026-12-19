@@ -205,7 +205,17 @@ static void view_sync_scene_visibility(struct woodland_view *view)
     if (view->server && woodland_window_switcher_preview_view(view->server, NULL) == view) {
         return;
     }
-    wlr_scene_node_set_enabled(woodland_view_root_node(view), !woodland_view_is_minimized(view));
+    struct wlr_scene_node *root = woodland_view_root_node(view);
+    if (woodland_view_is_minimized(view)) {
+        /* 淡出由动画接管，结束后才 disable；动画关闭时立即隐藏（与今天一致） */
+        if (!woodland_view_anim_begin_hide(view)) {
+            wlr_scene_node_set_enabled(root, false);
+        }
+        return;
+    }
+    bool was_enabled = root->enabled;
+    wlr_scene_node_set_enabled(root, true);
+    woodland_view_anim_begin_show(view, was_enabled);
 }
 
 static void view_sync_protocol_presentation(struct woodland_view *view,
