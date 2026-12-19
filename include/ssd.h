@@ -155,6 +155,14 @@ void woodland_ssd_deco_changed(struct woodland_view *view);
 void woodland_ssd_set_active(struct woodland_view *view, bool active);
 
 /**
+ * 缩放所有 SSD 矩形节点（标题栏、边框/外框、按钮底色）的透明度，opacity ∈ [0, 1]。
+ *
+ * 值保存在 SSD 内部：动画中途触发 set_active / update / hover / pressed 时会保留
+ * 该缩放系数，不会被复位回 1.0。
+ */
+void woodland_ssd_set_opacity(struct woodland_view *view, float opacity);
+
+/**
  * 设置按钮悬停态（part 为 WOODLAND_SSD_BUTTON_* 或 WOODLAND_SSD_NONE）。
  *
  * 非按钮区域（标题栏/边框）一律传 NONE：悬停高亮只作用于按钮。

@@ -53,6 +53,8 @@ struct woodland_effect_shadow {
 struct woodland_effect_state {
     bool blur;               /* 已提交的 blur region 非空 */
     struct wlr_box blur_region; /* surface 局部坐标下的包围盒（已裁到 surface 尺寸） */
+    bool opacity_set;        /* 是否由动画覆盖过透明度（false 等价于 1.0） */
+    float opacity;           /* 动画透明度系数 [0, 1] */
 };
 
 /**
@@ -174,6 +176,13 @@ void woodland_effect_set_blur_region(struct woodland_view *view, const pixman_re
  * 值照样记录在 view 上，由 get_tree 如实暴露。
  */
 void woodland_effect_update(struct woodland_view *view);
+
+/**
+ * 缩放视图阴影与模糊节点的透明度系数，opacity ∈ [0, 1]。
+ *
+ * 值保存在 view->effect 中（零初始化即 1.0），woodland_effect_update() 会保留它。
+ */
+void woodland_effect_set_opacity(struct woodland_view *view, float opacity);
 
 /** 将配置中的模糊参数同步到 server->scene，并更新所有输出的预模糊缓存节点。 */
 void woodland_effect_apply_scene_config(struct woodland_server *server);

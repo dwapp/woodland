@@ -484,6 +484,11 @@ static bool blur_apply_internal(struct wlr_scene_tree *tree,
     return true;
 }
 
+static float effect_view_opacity(const struct woodland_view *view)
+{
+    return (view && view->effect.opacity_set) ? view->effect.opacity : 1.0f;
+}
+
 static void update_blur(struct woodland_view *view)
 {
     if (!view->scene_tree) {
@@ -515,9 +520,14 @@ static void update_blur(struct woodland_view *view)
     bool opt = view->server && view->server->config &&
                view->server->config->effects.blur_optimized;
 
-    blur_apply_internal(view->scene_tree, buf, origin_x, origin_y,
-                        surface->current.width, surface->current.height,
-                        &view->effect.blur_region, &corners, opt);
+    if (blur_apply_internal(view->scene_tree, buf, origin_x, origin_y,
+                            surface->current.width, surface->current.height,
+                            &view->effect.blur_region, &corners, opt)) {
+        struct wlr_scene_blur *blur = find_blur_node(view->scene_tree);
+        if (blur) {
+            wlr_scene_blur_set_alpha(blur, effect_view_opacity(view));
+        }
+    }
 }
 
 static void update_shadow(struct woodland_view *view)
@@ -533,6 +543,8 @@ static void update_shadow(struct woodland_view *view)
         }
         return;
     }
+    /* shadow color 是非预乘 RGBA：只缩放 alpha 通道 */
+    params.color[3] *= effect_view_opacity(view);
 
     struct woodland_ssd_margins m;
     woodland_ssd_get_margins(view, &m);
@@ -1001,6 +1013,36 @@ void woodland_effect_outputs_update(struct woodland_server *server)
     }
 }
 
+void woodland_effect_set_opacity(struct woodland_view *view, float opacity)
+{
+    if (!view) {
+        return;
+    }
+    if (!(opacity > 0.0f)) {
+        opacity = 0.0f;
+    } else if (opacity > 1.0f) {
+        opacity = 1.0f;
+    }
+    float prev = effect_view_opacity(view);
+    view->effect.opacity = opacity;
+    view->effect.opacity_set = (opacity < 1.0f);
+    if (prev == opacity || !view->scene_tree) {
+        return;
+    }
+    struct wlr_scene_shadow *shadow = find_shadow_node(view->scene_tree);
+    if (shadow && shadow->node.enabled) {
+        struct woodland_effect_shadow params;
+        if (woodland_effect_shadow_params(view, &params)) {
+            params.color[3] *= opacity;
+            wlr_scene_shadow_set_color(shadow, params.color);
+        }
+    }
+    struct wlr_scene_blur *blur = find_blur_node(view->scene_tree);
+    if (blur && blur->node.enabled) {
+        wlr_scene_blur_set_alpha(blur, opacity);
+    }
+}
+
 void woodland_effect_mark_blur_dirty(struct woodland_server *server)
 {
     if (!server || !server->outputs.next) {
@@ -1020,6 +1062,12 @@ void woodland_effect_mark_blur_dirty(struct woodland_server *server)
 void woodland_effect_update(struct woodland_view *view)
 {
     (void)view;
+}
+
+void woodland_effect_set_opacity(struct woodland_view *view, float opacity)
+{
+    (void)view;
+    (void)opacity;
 }
 
 void woodland_effect_blur_clear(struct wlr_scene_tree *tree)

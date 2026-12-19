@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "config.h"
+#include "effect.h"
 #include "icon.h"
 #include "output.h"
 #include "ssd.h"
@@ -7,6 +9,7 @@
 #include "woodland.h"
 #include "woodland_config.h"
 #include <assert.h>
+#include <math.h>
 #include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
@@ -53,6 +56,39 @@ static void scan_glyphs(struct wlr_scene_buffer *buffer, int x, int y, void *dat
         scan->spill++;
     }
 }
+
+static void scan_enabled_rects(struct wlr_scene_node *node, float expected_alpha, int *count)
+{
+    if (!node->enabled) {
+        return;
+    }
+    if (node->type == WLR_SCENE_NODE_RECT) {
+        struct wlr_scene_rect *rect = wlr_scene_rect_from_node(node);
+        assert(fabsf(woodland_scene_rect_color(rect)[3] - expected_alpha) < 0.01f);
+        (*count)++;
+    } else if (node->type == WLR_SCENE_NODE_TREE) {
+        struct wlr_scene_tree *tree = wlr_scene_tree_from_node(node);
+        struct wlr_scene_node *child;
+        wl_list_for_each(child, &tree->children, link)
+        {
+            scan_enabled_rects(child, expected_alpha, count);
+        }
+    }
+}
+
+#if WOODLAND_HAVE_EFFECTS
+static struct wlr_scene_shadow *find_view_shadow(struct wlr_scene_tree *tree)
+{
+    struct wlr_scene_node *child;
+    wl_list_for_each(child, &tree->children, link)
+    {
+        if (child->type == WLR_SCENE_NODE_SHADOW) {
+            return wlr_scene_shadow_from_node(child);
+        }
+    }
+    return NULL;
+}
+#endif
 
 int main(void)
 {
@@ -359,6 +395,60 @@ int main(void)
     wlr_scene_node_destroy(&narrow.scene_tree->node);
 
     /* destroy：view->ssd 置空，scene 树级联释放 */
+    /*
+     * 动画透明度缩放：SSD 矩形（标题栏/边框）随 opacity 缩放，并在
+     * woodland_ssd_set_active() 切换激活态（模拟最小化失焦）后保持不变。
+     */
+    view.presentation.mode = WOODLAND_VIEW_MODE_NORMAL;
+    woodland_ssd_update(&view);
+    woodland_ssd_set_active(&view, true);
+    int rect_count = 0;
+    woodland_ssd_set_opacity(&view, 0.5f);
+    scan_enabled_rects(&view.scene_tree->node, 0.5f, &rect_count);
+    assert(rect_count >= 2);
+    rect_count = 0;
+    woodland_ssd_set_active(&view, false);
+    scan_enabled_rects(&view.scene_tree->node, 0.5f, &rect_count);
+    assert(rect_count >= 2);
+    rect_count = 0;
+    woodland_ssd_set_opacity(&view, 0.0f);
+    scan_enabled_rects(&view.scene_tree->node, 0.0f, &rect_count);
+    assert(rect_count >= 2);
+    rect_count = 0;
+    woodland_ssd_set_opacity(&view, 1.0f);
+    scan_enabled_rects(&view.scene_tree->node, 1.0f, &rect_count);
+    assert(rect_count >= 2);
+
+#if WOODLAND_HAVE_EFFECTS
+    /* 阴影 alpha（非预乘 RGBA）同样随 opacity 缩放，并在 effect_update 后保留 */
+    struct woodland_config eff_cfg = {0};
+    eff_cfg.effects.enabled = true;
+    server.config = &eff_cfg;
+    bool prev_mapped = view.mapped;
+    view.mapped = true;
+    view.ssd_overrides.shadow_set = true;
+    view.ssd_overrides.shadow_radius = 12;
+    view.ssd_overrides.shadow_dx = 0;
+    view.ssd_overrides.shadow_dy = 4;
+    view.ssd_overrides.shadow_rgba = 0x00000080;
+    woodland_effect_update(&view);
+    struct woodland_effect_shadow sp = {0};
+    assert(woodland_effect_shadow_params(&view, &sp));
+    struct wlr_scene_shadow *shadow = find_view_shadow(view.scene_tree);
+    assert(shadow && shadow->node.enabled);
+    assert(fabsf(shadow->color[3] - sp.color[3]) < 0.01f);
+    woodland_effect_set_opacity(&view, 0.5f);
+    assert(fabsf(shadow->color[3] - sp.color[3] * 0.5f) < 0.01f);
+    woodland_effect_update(&view);
+    assert(fabsf(shadow->color[3] - sp.color[3] * 0.5f) < 0.01f);
+    woodland_effect_set_opacity(&view, 1.0f);
+    assert(fabsf(shadow->color[3] - sp.color[3]) < 0.01f);
+    view.ssd_overrides.shadow_set = false;
+    view.mapped = prev_mapped;
+    server.config = NULL;
+    woodland_effect_update(&view);
+#endif
+
     woodland_ssd_destroy(&view);
     assert(view.ssd == NULL);
 

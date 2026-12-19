@@ -81,6 +81,7 @@ struct woodland_ssd {
     bool maximized;                      /* 缓存的最大化状态 */
     bool buttons_hidden;                 /* 窗口太窄，三个按钮整组收起（见 ssd_layout） */
     float scale;                         /* 渲染当前使用的输出缩放 */
+    float opacity;                       /* 动画透明度系数 [0, 1]，默认 1.0 */
 };
 
 /* 内容尺寸来源：走 view 的双后端访问器（xdg base geometry / X11 窗口尺寸） */
@@ -599,8 +600,36 @@ static int button_index(enum woodland_ssd_part part)
     }
 }
 
-/* 按 hover/pressed 状态刷新按钮底色（图标不动，只叠一层半透明覆盖） */
-static void ssd_update_buttons(struct woodland_ssd *ssd)
+/* 按 opacity ∈ [0,1] 缩放 premultiplied RGBA 四个分量。 */
+static void ssd_scale_color(float c[4], float opacity)
+{
+    c[0] *= opacity;
+    c[1] *= opacity;
+    c[2] *= opacity;
+    c[3] *= opacity;
+}
+
+static void ssd_apply_frame_colors(struct woodland_ssd *ssd)
+{
+    struct woodland_view *view = ssd->view;
+    float tc[4];
+    ssd_get_titlebar_color(view, ssd->active, tc);
+    ssd_scale_color(tc, ssd->opacity);
+    wlr_scene_rect_set_color(ssd->titlebar, tc);
+    float bc[4];
+    ssd_get_border_color(view, ssd->active, bc);
+    ssd_scale_color(bc, ssd->opacity);
+#if WOODLAND_HAVE_EFFECTS
+    wlr_scene_rect_set_color(ssd->frame, bc);
+#else
+    for (int i = 0; i < BORDER_COUNT; i++) {
+        wlr_scene_rect_set_color(ssd->border[i], bc);
+    }
+#endif
+}
+
+/* 只刷新按钮底色矩形（不在动画每帧里重新栅格化 cairo 图标）。 */
+static void ssd_apply_button_bg_colors(struct woodland_ssd *ssd)
 {
     int hovered = button_index(ssd->hover_part);
     int pressed = button_index(ssd->pressed_part);
@@ -625,9 +654,24 @@ static void ssd_update_buttons(struct woodland_ssd *ssd)
             }
         }
         if (color) {
-            wlr_scene_rect_set_color(ssd->button_bg[i], color);
+            float scaled[4];
+            memcpy(scaled, color, sizeof(scaled));
+            ssd_scale_color(scaled, ssd->opacity);
+            wlr_scene_rect_set_color(ssd->button_bg[i], scaled);
         }
         wlr_scene_node_set_enabled(&ssd->button_bg[i]->node, color != NULL);
+    }
+}
+
+/* 按 hover/pressed 状态刷新按钮底色（图标不动，只叠一层半透明覆盖） */
+static void ssd_update_buttons(struct woodland_ssd *ssd)
+{
+    ssd_apply_button_bg_colors(ssd);
+    int hovered = button_index(ssd->hover_part);
+    int pressed = button_index(ssd->pressed_part);
+    if (ssd_titlebar_height(ssd->view) <= 0 || ssd->buttons_hidden) {
+        hovered = -1;
+        pressed = -1;
     }
 
     /* 关闭按钮悬停/按压时切换为鲜明的白色图标 */
@@ -805,6 +849,7 @@ void woodland_ssd_create(struct woodland_view *view)
     ssd->width = w;
     ssd->height = h;
     ssd->active = view->activated;
+    ssd->opacity = 1.0f;
     ssd->hover_part = WOODLAND_SSD_NONE;
     ssd->pressed_part = WOODLAND_SSD_NONE;
 
@@ -1034,23 +1079,31 @@ void woodland_ssd_set_active(struct woodland_view *view, bool active)
     }
     bool changed = (ssd->active != active);
     ssd->active = active;
-    float tc[4];
-    ssd_get_titlebar_color(view, active, tc);
-    wlr_scene_rect_set_color(ssd->titlebar, tc);
-    float bc[4];
-    ssd_get_border_color(view, active, bc);
-#if WOODLAND_HAVE_EFFECTS
-    wlr_scene_rect_set_color(ssd->frame, bc);
-#else
-    for (int i = 0; i < BORDER_COUNT; i++) {
-        wlr_scene_rect_set_color(ssd->border[i], bc);
-    }
-#endif
+    ssd_apply_frame_colors(ssd);
     /* 激活态改变时，刷新标题栏排版及文本前景色 */
     if (changed) {
         ssd_layout(ssd);
         woodland_effect_update(view);
     }
+}
+
+void woodland_ssd_set_opacity(struct woodland_view *view, float opacity)
+{
+    struct woodland_ssd *ssd = view ? view->ssd : NULL;
+    if (!ssd) {
+        return;
+    }
+    if (!(opacity > 0.0f)) {
+        opacity = 0.0f;
+    } else if (opacity > 1.0f) {
+        opacity = 1.0f;
+    }
+    if (ssd->opacity == opacity) {
+        return;
+    }
+    ssd->opacity = opacity;
+    ssd_apply_frame_colors(ssd);
+    ssd_apply_button_bg_colors(ssd);
 }
 
 void woodland_ssd_set_hover(struct woodland_view *view, enum woodland_ssd_part part)
