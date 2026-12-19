@@ -201,19 +201,32 @@ int main(void)
     assert(server.cursor->x < 150.0);
     assert(server.cursor->y < 150.0);
 
-    wl_signal_emit_mutable(&constraint.events.destroy, NULL);
-    pixman_region32_fini(&constraint.region);
-    server.seat->pointer_state.focused_surface = NULL;
-    server.seat->keyboard_state.focused_surface = NULL;
-
-    /* 3. 创建绑定输出（suggested_output）的虚拟指针，并在输出销毁后验证不悬空崩溃 */
+    /* 创建绑定 output1 的 vp2，但将 output2 上的焦点表面设为 CONFINED，
+     * 验证 output1 映射的虚拟指针在跨输出移动时也不会把光标拽出 output2 的约束区域 */
     struct zwlr_virtual_pointer_v1 *vp2 =
         zwlr_virtual_pointer_manager_v1_create_virtual_pointer_with_output(
             state.vp_mgr, state.seat, state.output);
     assert(vp2 != NULL);
     pump_roundtrip(&server, client_disp);
 
+    wlr_cursor_warp(server.cursor, NULL, 900, 100);
+    server.seat->pointer_state.focused_surface = &surface;
+    server.seat->pointer_state.sx = 10;
+    server.seat->pointer_state.sy = 10;
+    woodland_pointer_constraint_set(&server, &constraint);
     zwlr_virtual_pointer_v1_motion_absolute(vp2, 7, 100, 200, 800, 600);
+    zwlr_virtual_pointer_v1_frame(vp2);
+    pump_roundtrip(&server, client_disp);
+    assert(server.cursor->x >= 890.0 && server.cursor->x < 950.0);
+    assert(server.cursor->y >= 90.0 && server.cursor->y < 150.0);
+
+    wl_signal_emit_mutable(&constraint.events.destroy, NULL);
+    pixman_region32_fini(&constraint.region);
+    server.seat->pointer_state.focused_surface = NULL;
+    server.seat->keyboard_state.focused_surface = NULL;
+
+    /* 3. 解除约束后，验证绑定输出（suggested_output）的绝对移动，以及输出销毁后不悬空崩溃 */
+    zwlr_virtual_pointer_v1_motion_absolute(vp2, 8, 100, 200, 800, 600);
     zwlr_virtual_pointer_v1_frame(vp2);
     pump_roundtrip(&server, client_disp);
     assert(fabs(server.cursor->x - 100.0) < 1.0);
@@ -223,7 +236,7 @@ int main(void)
     output = NULL;
     pump_roundtrip(&server, client_disp);
 
-    zwlr_virtual_pointer_v1_motion_absolute(vp2, 8, 200, 150, 800, 600);
+    zwlr_virtual_pointer_v1_motion_absolute(vp2, 9, 200, 150, 800, 600);
     zwlr_virtual_pointer_v1_frame(vp2);
     pump_roundtrip(&server, client_disp);
     assert(server.cursor->x >= 0.0);

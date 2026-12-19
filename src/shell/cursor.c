@@ -355,12 +355,15 @@ static void server_cursor_motion(struct wl_listener *listener, void *data)
 
     double dx = event->delta_x;
     double dy = event->delta_y;
+    struct wlr_input_device *move_dev = &event->pointer->base;
     if (server->current_constraint &&
         server->current_constraint->type == WLR_POINTER_CONSTRAINT_V1_CONFINED) {
         woodland_pointer_constraint_apply(server, &dx, &dy);
+        /* Pass NULL so an output-mapped virtual pointer cannot snap out of confinement */
+        move_dev = NULL;
     }
 
-    wlr_cursor_move(server->cursor, &event->pointer->base, dx, dy);
+    wlr_cursor_move(server->cursor, move_dev, dx, dy);
     woodland_cursor_process_motion(server, event->time_msec);
 }
 
@@ -391,7 +394,8 @@ static void server_cursor_motion_absolute(struct wl_listener *listener, void *da
         double dx = lx - server->cursor->x;
         double dy = ly - server->cursor->y;
         woodland_pointer_constraint_apply(server, &dx, &dy);
-        wlr_cursor_move(server->cursor, &event->pointer->base, dx, dy);
+        /* Pass NULL so an output-mapped virtual pointer cannot snap out of confinement */
+        wlr_cursor_move(server->cursor, NULL, dx, dy);
     } else {
         wlr_cursor_warp_absolute(server->cursor, &event->pointer->base, event->x, event->y);
     }
