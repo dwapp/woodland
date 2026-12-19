@@ -56,9 +56,9 @@
   全部 buffer，`wlr_scene_buffer_set_opacity()`（`:850`）逐 buffer 设值。仓库里
   `view_card.c:746`、`window_switcher.c:632` 已在用同款接口，不需要新依赖。
 - 不需要快照：map 时从 0→1；unmap 时先不销毁场景树，1→0 结束后再走既有清理。
-- 顺带解决一个历史遗留：`[appearance] window_opacity`（`include/woodland_config.h`
-  的 `opacity_set`/`window_opacity`）至今**没有渲染消费方**（`wctl` 标 `recorded_only`）。
-  本设计把它作为窗口的基础 alpha，动画在其上乘算，于是该字段自然有了消费者。
+- 不叠乘 `[appearance] window_opacity`：上游 `treeland` 仅落盘并经 `treeland-appearance-v1`
+  广播给客户端，不在合成器侧强行压低窗口 alpha；若只在动画期间叠乘，客户端重绘后内容会
+  回到 1.0 而 SSD/特效仍停在低透明度。
 
 ### P1：几何补间（最大化/还原/平铺重排/贴边）
 
@@ -345,9 +345,9 @@ duration_ms = 200
 | `[animation.geometry]`（含 `curve`） | `woodland_view_anim_begin_geometry()` | 已生效（仅位置） |
 | `[animation.workspace]` | 无 | **暂未生效**（P3 未做） |
 
-`[appearance] window_opacity` 目前只作为动画的基础 alpha，**仅在动画运行期间写入场景**；
-动画关闭或之后再改它，已有窗口不会即时更新，wctl 仍把它标为 `recorded_only`。
-让它即时生效是独立的后续项（见 §9.2）。
+`[appearance] window_opacity` 对齐上游 `treeland` 语义，仅落盘并经 `treeland-appearance-v1`
+广播给客户端（wctl 标 `recorded_only`），**不**参与窗口动画；静息态窗口内容、SSD 与特效
+统一为 `1.0`。
 
 结构体 `struct woodland_config_animation` 放进 `include/woodland_config.h`，
 与 `woodland_config_effects` 并列。`enabled=false` 必须在**每一个** `begin_*`
@@ -475,7 +475,7 @@ render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主�
 
 1. `src/anim/` 骨架：`ease.c`（曲线）+ `anim.c`（标量补间），从 magnifier 提取公共时钟与缓动。
 2. `[animation]` 配置段 + `enabled=false` / `duration_ms=0` 的瞬间完成语义。
-3. **开窗淡入**（P0 的一半）：map 后 0→1，叠乘 `[appearance] window_opacity`；
+3. **开窗淡入**（P0 的一半）：map 后 0→1（静息态统一 `1.0`，不叠乘 `window_opacity`）；
    `woodland_animation_tick()` 经 `server->hooks.animation` 挂到 `handle_frame()`
    （位于 `woodland_output_commit()` 之前），动画期加 `lock_attach_render` 抑制 scanout。
 4. **P1 位置补间**：`root_tree` 承载渲染偏移，逻辑几何（`scene_tree`）立即到位；尺寸不拉伸（见 §3 P1 修正）。
@@ -511,8 +511,6 @@ X11 在 `woodland_view_unmap()` 开头（先于 `woodland_view_anim_cancel()` �
 - damage 局部化（按窗口外框 + 模糊影响域）。
 - 快照目前不含 shadow/blur/rect，淡出时阴影与纯色边框会先消失；需要时再评估克隆。
 - 尺寸拉伸之后，位置补间的锚点由左上角改为中心（或标题栏）。
-- `window_opacity` 即时生效（动画关闭/运行期外改值时更新已有窗口），并同步 wctl
-  的 `recorded_only` 标注。
 - P3 工作区位移过渡转正（让 `[animation.workspace]` 有消费方）。
 
 ### 9.3 三期（不承诺）

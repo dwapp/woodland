@@ -16,18 +16,8 @@
 #include "woodland.h"
 #include "woodland_config.h"
 
-/* 基础 alpha：协议设过窗口不透明度就用它，否则 1（动画在其上相乘）。 */
-static float view_base_alpha(const struct woodland_view *view)
-{
-    const struct woodland_config *cfg = view->server ? view->server->config : NULL;
-    if (cfg && cfg->appearance.opacity_set) {
-        return (float)woodland_anim_clamp(cfg->appearance.window_opacity, 0.0, 1.0);
-    }
-    return 1.0f;
-}
-
 struct opacity_ctx {
-    float alpha; /* 窗口基础 alpha × 动画系数，已 clamp 到 [0,1] */
+    float alpha; /* 动画系数，已 clamp 到 [0,1] */
 };
 
 /*
@@ -60,14 +50,21 @@ static void view_apply_opacity(struct woodland_view *view)
         return;
     }
     /* 缓动曲线允许过冲，但 wlr_scene_buffer_set_opacity 断言 [0,1]：在场景边界 clamp */
-    float alpha = view_base_alpha(view) *
-                  (float)woodland_anim_clamp(view->anim.opacity.current, 0.0, 1.0);
+    float alpha = (float)woodland_anim_clamp(view->anim.opacity.current, 0.0, 1.0);
     struct opacity_ctx ctx = {
         .alpha = alpha,
     };
     wlr_scene_node_for_each_buffer(&view->scene_tree->node, set_buffer_opacity, &ctx);
     woodland_ssd_set_opacity(view, alpha);
     woodland_effect_set_opacity(view, alpha);
+}
+
+void woodland_view_anim_sync_opacity(struct woodland_view *view)
+{
+    if (!view || !view->anim.opacity.running) {
+        return;
+    }
+    view_apply_opacity(view);
 }
 
 void woodland_view_anim_begin_open(struct woodland_view *view)

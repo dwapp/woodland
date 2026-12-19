@@ -181,6 +181,8 @@ void woodland_view_sync_visuals(struct woodland_view *view)
     } else {
         woodland_effect_update(view);
     }
+    /* 客户端 commit 会让 wlroots 重写 buffer opacity：淡入/淡出中途补写一次 */
+    woodland_view_anim_sync_opacity(view);
 }
 
 void shell_view_sync_foreign_toplevel_presentation(struct woodland_view *view)

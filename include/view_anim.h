@@ -13,8 +13,9 @@ struct woodland_view;
 /*
  * 视图动画状态（按值内嵌在 woodland_view）。
  *
- * opacity.current 是动画系数 [0,1]；写进场景的最终 alpha 是
- * base_alpha（[appearance] window_opacity，未设为 1）× 系数。
+ * opacity.current 是动画系数 [0,1]，直接写入场景（静息态恒为 1.0）。
+ * [appearance] window_opacity 对齐上游 treeland 语义，仅记录并广播给客户端，
+ * 不由合成器强行叠乘到窗口内容/装饰上。
  * driver 是推进 tween 的那个输出：一个 tween 只能被一个 output 的
  * frame 推进（照放大镜的多输出守卫）。
  */
@@ -69,6 +70,12 @@ void woodland_view_anim_begin_show(struct woodland_view *view, bool was_enabled)
 
 /* 视图销毁/卸载时清状态（driver 置 NULL，tween 停止）。 */
 void woodland_view_anim_cancel(struct woodland_view *view);
+
+/*
+ * 客户端 commit 后调用：若透明度动画仍在运行，把当前补间系数重新写回场景
+ * （wlroots surface_reconfigure 每次 commit 会把 buffer 覆写回客户端 alpha）。
+ */
+void woodland_view_anim_sync_opacity(struct woodland_view *view);
 
 /* output frame 入口（经 server->hooks.animation 调用）：推进该输出认领的 tween。 */
 bool woodland_animation_tick(struct woodland_server *server, struct woodland_output *output);
