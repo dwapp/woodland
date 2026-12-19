@@ -1379,6 +1379,7 @@ effect_floating = true
 | `match_tag` / `_op`              | 同上        |                       | `.match.tag`                     |                                          |
 | `match_x11_class` / `_op`        | 同上        |                       | `.match.x11_class`               | Wayland 窗口上判不匹配                          |
 | `match_x11_instance` / `_op`     | 同上        |                       | `.match.x11_instance`            |                                          |
+| `match_x11_role` / `_op`         | 同上        |                       | `.match.x11_role`                | Wayland 窗口上判不匹配；`WM_WINDOW_ROLE`，晚到属性同 class |
 | `match_parent_app_id` / `_op`    | 同上        |                       | `.match.parent_app_id`           | 隐含 `parent = required`                   |
 | `match_type`                     | string    | 可选                    | `.match.type`                    | `any`/`xdg`/`xwayland`                   |
 | `match_parent`                   | string    | 可选                    | `.match.parent`                  | `any`/`required`/`forbidden`             |
@@ -1897,7 +1898,15 @@ const char *woodland_rule_match_first_failure(const struct woodland_window_rule 
    抓取区取 `max(边框, grab_width)`，所以仍是 `grab_width`。协商仍回 SERVER_SIDE，客户端也不画。
    `test_ssd.c` 覆盖边距、标题栏不可拖、四边抓取区、取消规则后恢复。
 4. **`regex`**：`parse` 阶段 `regcomp`，`regexec` 匹配。加 `enum` 值即可，接口不变。
-5. **`match.x11_role`**：自行 `xcb_get_property` 读 `WM_WINDOW_ROLE`，只在 `xwl_new_view` 时读一次缓存到 view。
+5. ~~**`match.x11_role`**：自行 `xcb_get_property` 读 `WM_WINDOW_ROLE`，只在 `xwl_new_view` 时读一次缓存到 view。~~
+   **已实现，且比预想的省事**：wlroots 自己在 `xwm.c` 里读 `WM_WINDOW_ROLE` 并缓存到
+   `wlr_xwayland_surface->role`，还有 `events.set_role` 信号（晚到属性，WM_CLASS 同理）。
+   不需要合成器自己查 xcb property。接入方式与 `x11_class`/`x11_instance` 完全对称：
+   `woodland_rule_info_from_view()` 直接读 `xs->role`；新增 `view->set_role` 监听器接到
+   `woodland_view_rules_reeval()`（别忘了在 `xwl_destroy` 里 `wl_list_remove` 它——
+   第一版漏掉这步，`xwayland_surface_destroy()` 的
+   `assert(wl_list_empty(&xsurface->events.set_role.listener_list))` 会直接把合成器带崩，
+   冒烟测试当场抓到）。
 6. **`DYNAMIC` 模式**：需要"用户已接管"标记集 + 写入口检查。
 
 ---

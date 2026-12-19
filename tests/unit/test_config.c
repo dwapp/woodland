@@ -819,6 +819,7 @@ static void test_window_rules_parse(void)
         "match_tag = \"org.deepin.treeland.snap-mask\"\n"
         "match_app_id = \"*nautilus*\"\n"
         "match_app_id_op = \"glob\"\n"
+        "match_x11_role = \"PopupMenu\"\n"
         "match_title = \"Save*\"\n"
         "match_title_glob = true\n"
         "match_type = \"xwayland\"\n"
@@ -845,6 +846,9 @@ static void test_window_rules_parse(void)
     assert(r->match.app_id.op == WOODLAND_MATCH_GLOB);
     assert(r->match.title.op == WOODLAND_MATCH_GLOB); /* _glob = true 语法糖 */
     assert(r->match.x11_class.op == WOODLAND_MATCH_NONE);
+    /* 只写 value 不写 op：x11_role 同样默认 is */
+    assert(r->match.x11_role.op == WOODLAND_MATCH_IS);
+    assert(strcmp(r->match.x11_role.value, "PopupMenu") == 0);
     assert(r->match.type == WOODLAND_RULE_TYPE_XWAYLAND);
     assert(r->match.parent == WOODLAND_RULE_PARENT_FORBIDDEN);
     /* 三态：写了 false 与没写必须不同 */
@@ -919,6 +923,18 @@ static void test_window_rules_parse(void)
     c = parse_rules("[[window_rule]]\nmatch_app_id = \"x\"\neffect_floatng = true\neffect_floating = true\n");
     assert(c->nwindow_rules == 1);
     assert(c->flat_rules[0].effects.floating == WOODLAND_TRI_TRUE);
+    woodland_config_destroy(c);
+
+    /* match_x11_role 的 _op / _glob 语法糖与其他 match_* 字段一致 */
+    c = parse_rules(
+        "[[window_rule]]\nmatch_x11_role = \"*Menu*\"\nmatch_x11_role_glob = true\n");
+    assert(c->nwindow_rules == 1);
+    assert(c->flat_rules[0].match.x11_role.op == WOODLAND_MATCH_GLOB);
+    woodland_config_destroy(c);
+    /* 不认识的枚举值（op 写错）：整条丢弃 */
+    c = parse_rules(
+        "[[window_rule]]\nmatch_x11_role = \"PopupMenu\"\nmatch_x11_role_op = \"regex\"\n");
+    assert(c->nwindow_rules == 0);
     woodland_config_destroy(c);
 
     /* 摊平数组里的字符串指针指向池，规则集能直接求值 */

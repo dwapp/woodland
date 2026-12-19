@@ -429,6 +429,7 @@ enum woodland_rule_error woodland_rule_validate(const struct woodland_window_rul
         {&rule->match.tag, "match.tag"},
         {&rule->match.x11_class, "match.x11_class"},
         {&rule->match.x11_instance, "match.x11_instance"},
+        {&rule->match.x11_role, "match.x11_role"},
         {&rule->match.parent_app_id, "match.parent_app_id"},
     };
     for (size_t i = 0; i < sizeof(slots) / sizeof(slots[0]); i++) {
