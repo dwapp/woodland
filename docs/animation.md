@@ -100,6 +100,45 @@
   直接套用，不需要新设计锚点字段——把现在只插值 x/y 扩展为同时插值 w/h 即可；
   真正的锚点需求只出现在类似开窗弹出的缩放效果上。
 
+**二期设计草案（基于 Umbriel 的生产级实现，未落地）**：
+
+Umbriel（`reference/umbriel`）的方案比 Hyprland/Mango 更完整，直接给出可落地的结构：
+
+1. **位置与尺寸拆成两条独立时间线**：对应它的 `[animation.windows_move]` /
+   `[animation.windows_resize]`。两者可以不同曲线、不同开关，互不依赖——
+   `windows_resize` 关闭时位置仍可补间，尺寸直接跳变（就是我们现在的 P1 状态）；
+   反之也成立。落地时把 `woodland_view_anim_begin_geometry()` 拆成
+   `anim_begin_position()` + `anim_begin_size()` 两个独立的 running/from/to/duration，
+   而不是一个结构体里混着两套语义。
+2. **尺寸补间 = 拉伸"最新一帧内容"，不等客户端重绘**："A layout-sized view is
+   presented at its animated size by stretching its latest committed buffer into
+   the presented box. There is no second layer: the client's redraw at its
+   requested size replaces the stretched frame directly." 落地上就是每帧用
+   `wlr_scene_buffer_set_dest_size()` 把当前 surface buffer（不管是不是最新尺寸）
+   往动画插值出的目标框里塞，客户端提交新 buffer 后下一帧自然顶替，不需要额外快照层——
+   这与关窗淡出已经做好的快照（`src/shell/view_fade.c`）是两套不同的机制，互不依赖，
+   §9.2 "与关窗快照共用能力"这个前提可以去掉了。
+3. **装饰跟手**：SSD 边框/标题栏/阴影/圆角裁切框要在同一个 `factor` 下跟着重算，
+   不能只缩放 surface 内容——这是我们 P1 踩过的坑，二期必须显式处理，
+   不能重蹈覆辙（`client_draw_border`/`client_draw_shadow` 那一层逻辑，Mango 就是
+   这么做的，Woodland 对应到 SSD 绘制那层）。
+4. **可选的 `wait_for_redraw` 策略**：平铺重排这种多窗口场景，与其让每个窗口
+   各自拉伸、中途互相穿插错位，不如冻结全部相关窗口在起始帧（`View::captureHeldSnapshot`
+   等价物），等全部窗口都已按新尺寸提交后一帧切换到位，跳过过渡态。建议作为
+   `[animation.geometry]` 下的开关，不是默认行为，默认仍然拉伸。
+5. **交互式拖拽缩放排除在外**：`View::presentsCommittedSize` 生效时（抓取过程中，
+   或浮动窗口等待客户端应答时）完全不做拉伸，直接按真实提交内容的尺寸裁切显示，
+   只有最大化/还原/平铺重排这类程序化变化才走拉伸动画——这和我们现有 P1
+   "拖动过程中必须瞬时"的边界是一致的，二期不应该打破它。
+6. **收尾保证**：动画名义上结束时，如果客户端还没真正提交新尺寸的 buffer，
+   继续拉伸旧内容直到真实 buffer 到位，而不是无条件在 duration 结束的那一刻
+   切换显示——避免"动画走完但窗口内容还是旧的"的空窗（对应 Umbriel
+   `completeLayoutMotion` 持有端点直到 configure serial 确认 + 新 buffer 提交）。
+
+这六点里，1/2/3 是尺寸拉伸本身要做的，4/5/6 是容易漏掉、决定观感是否稳的边界情况。
+建议落地顺序：先做 1+2+3（基本尺寸拉伸能跑），再补 6（收尾保证，避免 flaky），
+4 和 5 可以放到验收打磨阶段。
+
 ### P2：最小化/还原的消失与出现
 
 - 与 P0 同一条路径（`view_sync_scene_visibility` 控制 `set_enabled`），只是在
@@ -525,13 +564,14 @@ X11 在 `woodland_view_unmap()` 开头（先于 `woodland_view_anim_cancel()` �
 
 仍待做：
 
-- P1 尺寸拉伸：基于快照，与关窗快照一起做（见 §3 P1 修正）。
-- 尺寸拉伸实现时参考 Hyprland（位置/尺寸双变量独立插值 + popin 中心锚定）
-  与 Mango（四元组统一插值 + ANIM_TYPE_ZOOM 中心锚定）的具体做法，见 §3 P1 修正后的参考实现；
-  落地后把位置补间的锚点由左上角改为中心（或标题栏）。
+- **P1 尺寸拉伸**：不再依赖关窗快照（两者是独立机制）。按 §3 P1 修正后的
+  "二期设计草案"落地：拆分位置/尺寸两条时间线 + 逐帧 `dest_size` 拉伸最新 buffer +
+  装饰跟手重算；交互式拖拽缩放保持瞬时，不接入拉伸动画；动画结束时若客户端尚未
+  提交新尺寸 buffer，继续拉伸直到真实内容到位。`wait_for_redraw`（冻结等重绘、
+  一次切换）作为可选项，不是默认行为。
+- 尺寸拉伸落地后，把位置补间的锚点由左上角改为中心（或标题栏），见 §3 P1 的锚点讨论。
 - damage 局部化（按窗口外框 + 模糊影响域）。
 - 快照目前不含 shadow/blur/rect，淡出时阴影与纯色边框会先消失；需要时再评估克隆。
-- 尺寸拉伸之后，位置补间的锚点由左上角改为中心（或标题栏）。
 - P3 工作区位移过渡转正（让 `[animation.workspace]` 有消费方）。
 
 ### 9.3 三期（不承诺）
