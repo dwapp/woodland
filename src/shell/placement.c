@@ -945,6 +945,7 @@ void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct
     woodland_view_request_size(view, content_w, content_h);
     woodland_view_update_outputs(view);
     woodland_view_anim_begin_geometry(view, &from, box);
+    woodland_view_anim_begin_resize(view, &from, box);
 }
 
 void woodland_view_set_tiled(struct woodland_view *view, uint32_t edges)

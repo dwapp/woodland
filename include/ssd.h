@@ -142,6 +142,19 @@ void woodland_ssd_destroy(struct woodland_view *view);
 /** 重建/更新 SSD 几何（内容尺寸或状态变化后调用）。 */
 void woodland_ssd_update(struct woodland_view *view);
 
+/*
+ * 尺寸补间期间调用：把 SSD 按当前插值出的 (w, h) 重新布局，
+ * 而不是像 woodland_ssd_update() 那样重新读真实内容尺寸。标题栏/按钮/
+ * 图标都是预渲染好的 scene_buffer，这里只重新定位/缩放这些节点，
+ * 不重新排版标题文字（成本模型与 Umbriel 每帧重画 chrome 不同，
+ * 见 docs/animation.md §3 二期草案第 3 点）。
+ * 只写 ssd->layout_w/layout_h（ssd_layout() 用于布局计算的展示宽高），
+ * 绝不碰 ssd->width/height 这两个逻辑真值字段——self_check 等代码
+ * 读 width/height 时必须始终等于真实内容尺寸，不能看到动画中间值。
+ * view 未 map 或无 SSD 时什么都不做。
+ */
+void woodland_ssd_update_geometry(struct woodland_view *view, int w, int h);
+
 /**
  * 装饰覆盖值变了一次，重排并刷新颜色。
  *

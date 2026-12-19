@@ -245,6 +245,7 @@ static bool ctl_view_cmd(struct woodland_server *server, const char *cmd, const 
             struct woodland_ssd_margins m = {0};
             woodland_ssd_get_margins(view, &m);
             woodland_view_anim_settle_geometry(view);
+            woodland_view_anim_settle_resize(view);
             wlr_scene_node_set_position(&view->scene_tree->node, (int)v[1] + m.left,
                                         (int)v[2] + m.top);
             woodland_view_update_outputs(view);
