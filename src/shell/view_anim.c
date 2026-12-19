@@ -4,6 +4,7 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/util/log.h>
 
+#include "cursor.h"
 #include "output.h"
 #include "scene.h"
 #include "view.h"
@@ -111,6 +112,12 @@ bool woodland_view_anim_begin_hide(struct woodland_view *view)
     }
     woodland_anim_tween_begin(&view->anim.opacity, 0.0, a->minimize.duration_ms,
                               woodland_anim_now_ms());
+    if (!view->anim.opacity.running) {
+        /* 起止同值（如 0→0）同步完成：不会有 tick 来收尾，交给调用方立即隐藏 */
+        woodland_anim_tween_init(&view->anim.opacity, 1.0);
+        view_apply_opacity(view);
+        return false;
+    }
     view->anim.hide_pending = true;
     view->anim.driver = NULL;
     schedule_all_outputs(view->server);
@@ -302,6 +309,10 @@ bool woodland_animation_tick(struct woodland_server *server, struct woodland_out
                 }
                 woodland_anim_tween_init(&view->anim.opacity, 1.0);
                 view_apply_opacity(view);
+                /* 静止光标下窗口刚消失：重算指针焦点，避免点击透给已藏窗口 */
+                if (server->cursor && server->seat && server->scene) {
+                    woodland_cursor_process_motion(server, 0);
+                }
             }
         }
         if (view->anim.geometry.running) {
