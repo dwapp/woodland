@@ -263,6 +263,24 @@ test_ime = executable('test_ime', test_ime_srcs,
   link_with: [ime_lib, seat_lib, session_lock_lib, cursor_lib, output_lib, shell_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, protocol_lib, util_lib])
 test('ime', test_ime, suite: ['unit', 'quick'])
 
+if wayland_client_dep.found() and wayland_scanner.found()
+  vp_xml = meson.project_source_root() + '/subprojects/wlroots/protocol/wlr-virtual-pointer-unstable-v1.xml'
+  test_vp_srcs = [
+    'test_virtual_pointer.c',
+    custom_target('wlr-virtual-pointer-unstable-v1-client-header',
+      output: 'wlr-virtual-pointer-unstable-v1-client-protocol.h',
+      command: [wayland_scanner, 'client-header', vp_xml, '@OUTPUT@']),
+    custom_target('wlr-virtual-pointer-unstable-v1-client-code',
+      output: 'wlr-virtual-pointer-unstable-v1-protocol.c',
+      command: [wayland_scanner, 'private-code', vp_xml, '@OUTPUT@']),
+  ]
+  test_virtual_pointer = executable('test_virtual_pointer', test_vp_srcs,
+    dependencies: [scene_deps, wayland_server, wayland_client_dep],
+    include_directories: woodland_inc,
+    link_with: [seat_lib, cursor_lib, output_lib, shell_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, protocol_lib, ime_lib, session_lock_lib, util_lib])
+  test('virtual_pointer', test_virtual_pointer, suite: ['unit', 'quick'])
+endif
+
 if wayland_client_dep.found() and wayland_scanner.found() and wp_datadir != ''
   session_lock_xml = wp_datadir / 'staging' / 'ext-session-lock' / 'ext-session-lock-v1.xml'
   if fs.exists(session_lock_xml)

@@ -47,6 +47,7 @@ struct woodland_ime_relay;
 struct woodland_session_lock;
 struct wlr_pointer_constraints_v1;
 struct wlr_pointer_constraint_v1;
+struct wlr_virtual_pointer_manager_v1;
 struct woodland_window_menu;
 struct woodland_multitask_view;
 
@@ -246,6 +247,8 @@ struct woodland_server {
 
     /* seat 与输入 */
     struct wlr_seat *seat;
+    struct wlr_virtual_pointer_manager_v1 *virtual_pointer_manager;
+    struct wl_listener new_virtual_pointer;     // virtual_pointer_manager->events.new_virtual_pointer
     struct wl_list keyboards;                   // struct woodland_keyboard.link 链表头
     struct wlr_keyboard *debug_keyboard;        // --debug-ctl 虚拟键盘
     struct wl_listener new_input;               // backend->events.new_input 监听器

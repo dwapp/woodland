@@ -169,6 +169,7 @@ for iface in zwlr_screencopy_manager_v1 \
              xdg_toplevel_tag_manager_v1 \
              wp_tearing_control_manager_v1 \
              wp_security_context_manager_v1 \
+             zwlr_virtual_pointer_manager_v1 \
              treeland_remote_subsurface_manager_v1; do
     echo "$output" | grep -q "$iface" || {
         echo "$iface global missing from output:" >&2
