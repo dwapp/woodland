@@ -207,6 +207,7 @@ static const struct ipc_field_doc get_focus_fields_doc[] = {
     {"recorded_view", "int|null", "id the compositor tracks as focused"},
     {"keyboard_view", "int|null", "view holding real keyboard focus"},
     {"keyboard_focused", "bool", "some surface has keyboard focus"},
+    {"pointer_view", "int|null", "view holding real pointer focus"},
     {"layer", "str|null", "namespace of focused layer-shell surface"},
     {"seat", "bool", "a seat exists"},
     {"title", "str|null", "title of the focused view"},
@@ -1086,6 +1087,9 @@ static void write_focus_fields(struct woodland_server *server, struct woodland_j
     obj_view_id(obj, "view", focused);
     obj_view_id(obj, "recorded_view", server->focused_view);
     obj_view_id(obj, "keyboard_view", keyboard_view);
+    obj_view_id(obj, "pointer_view",
+                server->seat ? woodland_view_from_surface(server->seat->pointer_state.focused_surface)
+                             : NULL);
     woodland_json_obj_bool(obj, "keyboard_focused",
                            server->seat && server->seat->keyboard_state.focused_surface);
     woodland_json_obj_str(obj, "layer",

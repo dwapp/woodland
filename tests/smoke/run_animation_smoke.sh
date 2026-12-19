@@ -153,7 +153,31 @@ while :; do
     sleep 0.05
 done
 
-echo "== 8. invariants =="
+echo "== 8. show_desktop under a still pointer: no focus left on the hidden window =="
+"$WCTL" -s "$SOCK" pointer_move "$((rx + 125))" "$((ry + 125))" | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "pointer_move failed"
+"$WCTL" -s "$SOCK" get_focus | jq -e --argjson id "$ID" '.pointer_view == $id' >/dev/null \
+    || smoke_fail "pointer focus did not land on the window"
+"$WCTL" -s "$SOCK" show_desktop on | jq -e '.ok == true' >/dev/null || smoke_fail "show_desktop on failed"
+_i=0
+while :; do
+    PX_M="$("$WCTL" -s "$SOCK" pixel "$((rx + 125))" "$((ry + 125))" 2>&1 || true)"
+    [ "$(echo "$PX_M" | jq -r '.hex // empty' 2>/dev/null)" != "#333333" ] && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "show_desktop window never disappeared: $PX_M"
+    sleep 0.05
+done
+# 淡出结束后窗口已隐藏：静止光标下不能还把指针焦点留给它
+_i=0
+while :; do
+    "$WCTL" -s "$SOCK" get_focus | jq -e '.pointer_view == null' >/dev/null && break
+    _i=$((_i + 1))
+    [ "$_i" -lt 100 ] || smoke_fail "pointer focus stuck on hidden window"
+    sleep 0.05
+done
+"$WCTL" -s "$SOCK" show_desktop off | jq -e '.ok == true' >/dev/null || smoke_fail "show_desktop off failed"
+
+echo "== 9. invariants =="
 "$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
     || smoke_fail "self_check failed after fade-in"
 "$WCTL" -s "$SOCK" ping | jq -e '.ok == true' >/dev/null \
