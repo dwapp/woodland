@@ -89,6 +89,7 @@ struct woodland_rule_match {
     struct woodland_rule_match_string tag;          /* xdg-toplevel-tag */
     struct woodland_rule_match_string x11_class;    /* 仅 X11 */
     struct woodland_rule_match_string x11_instance; /* 仅 X11 */
+    struct woodland_rule_match_string x11_role;      /* 仅 X11，WM_WINDOW_ROLE */
     struct woodland_rule_match_string parent_app_id;
 
     enum woodland_rule_type type;
@@ -109,6 +110,12 @@ enum woodland_rule_decoration {
     WOODLAND_RULE_DECO_UNSET = 0,
     WOODLAND_RULE_DECO_SERVER = 1, /* 强制 SSD */
     WOODLAND_RULE_DECO_CLIENT = 2, /* 强制 CSD */
+    /*
+     * 不画服务端装饰（无标题栏、无可见边框），但保留四周的 resize 抓取区。
+     * 和 CLIENT 的区别：CLIENT 把绘制交给客户端，NONE 是合成器自己不画也不要
+     * 客户端画，常用于自己绘制整窗的壳体窗口。
+     */
+    WOODLAND_RULE_DECO_NONE = 3,
 };
 
 /*
@@ -200,6 +207,7 @@ struct woodland_rule_view_info {
     const char *tag;
     const char *x11_class;    /* X11 only */
     const char *x11_instance; /* X11 only */
+    const char *x11_role;     /* X11 only, WM_WINDOW_ROLE */
 
     /* 关系 */
     bool has_parent;

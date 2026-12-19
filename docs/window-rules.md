@@ -21,14 +21,26 @@
 | 策略消费者 | `src/layout/layout.c`、`src/shell/shell.c`、`src/shell/toplevel_state.c` | `wants_tiling` / `view_wants_ssd` / `set_maximized` / `set_fullscreen` / `set_minimized` / `set_always_on_top` |
 | 可观测 | `src/ipc/commands.c` | views 导出 `policy_*`（三态字符串）、`rules_matched`、`rules_matched_count` |
 
-未做（见正文各节）：TOML 解析器、`remember` / `dynamic` / `force` 模式、
+未做（见正文各节）：`remember` / `dynamic` / `force` 模式、
 `skip_taskbar` 的实际生效路径（xdg-shell 无此请求，正确接缝是
 `wants_foreign_toplevel()`，属 P1）、`geometry` 一次性动作的应用。
 
+TOML 来源（`[[window_rule]]`）已接入：
+
+| 组件 | 文件 | 说明 |
+| --- | --- | --- |
+| 行号 | `src/config/toml.{c,h}` | `toml_node.line` / `toml_table.line`；按行切分改用 `next_line()`（`strtok_r` 吞空行会让行号偏小），顺带修了 CRLF 文件被拒绝 |
+| 解析 | `src/config/rules_parse.c` | 绕开 `toml_get_*`，直接查 `type`；类型/枚举/越界错误带行号，**整条丢弃**；未知键只打 INFO；校验复用 `woodland_rule_set_validate` |
+| 存储 | `include/woodland_config.h` | `window_rules`（`woodland_rule_owned`，字符串池）+ 摊平数组 `flat_rules` |
+| 切换 | `src/config/apply.c` | 先 `server->config = new`，再重建 `rule_set`，最后销毁旧 config（顺序反了会悬空）；已映射窗口重求值，一次性动作不重放 |
+
+未做：`[general] window_rules_source` 的 A/B 开关、`window_rules_version`、内联表写法（`match_app_id = { glob = ... }`）、`tools/check-rules.sh`。
+
 待办（评审遗留，按优先级）：
 
-- [ ] **TOML 加载路径必须调用 `woodland_rule_set_validate()`**：`server->rule_set` 目前没有任何
-  来源，校验函数现在没有调用点；规则来源接入时在加载处调用一次，有问题就 `wlr_log(WLR_ERROR, ...)`。
+- [x] **TOML 加载路径调用 `woodland_rule_set_validate()`**：已在 `rules_parse.c` 逐条校验。
+  跨条检查（目前只有重名）还没有接：现在是逐条各校验一次，重名要在整份规则收齐后再对
+  `flat_rules` 整体校验一次。
 - [ ] **晚到重求值 vs `apply = INITIAL`**：用户手动改过的状态（如取消最大化）不应被晚到的 tag /
   WM_CLASS 变化重新应用。方案：view 上加 `uint32_t rule_overridden` 位掩码（按
   `WOODLAND_POLICY_PROP_*` 编号），在 action 层置位（规则自己的 apply 直接调 setter，不经过
@@ -1367,6 +1379,7 @@ effect_floating = true
 | `match_tag` / `_op`              | 同上        |                       | `.match.tag`                     |                                          |
 | `match_x11_class` / `_op`        | 同上        |                       | `.match.x11_class`               | Wayland 窗口上判不匹配                          |
 | `match_x11_instance` / `_op`     | 同上        |                       | `.match.x11_instance`            |                                          |
+| `match_x11_role` / `_op`         | 同上        |                       | `.match.x11_role`                | Wayland 窗口上判不匹配；`WM_WINDOW_ROLE`，晚到属性同 class |
 | `match_parent_app_id` / `_op`    | 同上        |                       | `.match.parent_app_id`           | 隐含 `parent = required`                   |
 | `match_type`                     | string    | 可选                    | `.match.type`                    | `any`/`xdg`/`xwayland`                   |
 | `match_parent`                   | string    | 可选                    | `.match.parent`                  | `any`/`required`/`forbidden`             |
@@ -1873,10 +1886,27 @@ const char *woodland_rule_match_first_failure(const struct woodland_window_rule 
 ### P2：扩展（按价值排序）
 
 1. **`effects.skip_taskbar` 真正落地**：`woodland_view_wants_foreign_toplevel()` 加一条 `if (policy.skip_taskbar == TRI_TRUE) return false;`。这是 DDE 面板类应用最需要的，且代码只有一行。
-2. **规则强制平铺（`floating = FALSE` 主动入表）**：在 `arrange` 之后对 policy 为 FALSE 且未在成员表的窗口调 `woodland_layout_add()`。需要处理 in-flight configure 竞态。
-3. **`decoration = none`**：需要在 `woodland_ssd` 层支持"无装饰但保留 resize grab"。
+2. **规则强制平铺（`floating = FALSE`）**：~~主动入表~~ 已核实**不需要新代码**。布局里没有"默认浮动"判据，
+   `wants_tiling` 对任何普通窗口都为真；`arrange` 按 z 序补进所有想平铺的窗口，map 与晚到重求值
+   （`woodland_view_rules_reeval`）之后都会 arrange，所以 FALSE 与 UNSET 行为一致，TRUE 才是特殊的。
+   FALSE 不能绕过全屏/最大化/最小化/贴边/子窗口/override-redirect 这些各自有几何归属的状态。
+   语义由 `test_layout.c::test_member_exclusions` 钉住。若以后要"强制平铺一个本来被
+   `parent != NULL` 排除的对话框"，那是另一个需求，需要显式的 force 语义。
+3. **`decoration = none`**：**已实现**。新增 `WOODLAND_RULE_DECO_NONE`，合并载体从 `enum woodland_tri`
+   换成 `int`（0 = 未设置），四个取值走同一条通道。SSD 层不是"没有 SSD"——命中测试挂在 SSD 对象上，
+   没有对象就没有 resize 抓取区——而是把标题栏高度与边框宽度都折成 0：边距归零、标题栏与边框节点关闭，
+   抓取区取 `max(边框, grab_width)`，所以仍是 `grab_width`。协商仍回 SERVER_SIDE，客户端也不画。
+   `test_ssd.c` 覆盖边距、标题栏不可拖、四边抓取区、取消规则后恢复。
 4. **`regex`**：`parse` 阶段 `regcomp`，`regexec` 匹配。加 `enum` 值即可，接口不变。
-5. **`match.x11_role`**：自行 `xcb_get_property` 读 `WM_WINDOW_ROLE`，只在 `xwl_new_view` 时读一次缓存到 view。
+5. ~~**`match.x11_role`**：自行 `xcb_get_property` 读 `WM_WINDOW_ROLE`，只在 `xwl_new_view` 时读一次缓存到 view。~~
+   **已实现，且比预想的省事**：wlroots 自己在 `xwm.c` 里读 `WM_WINDOW_ROLE` 并缓存到
+   `wlr_xwayland_surface->role`，还有 `events.set_role` 信号（晚到属性，WM_CLASS 同理）。
+   不需要合成器自己查 xcb property。接入方式与 `x11_class`/`x11_instance` 完全对称：
+   `woodland_rule_info_from_view()` 直接读 `xs->role`；新增 `view->set_role` 监听器接到
+   `woodland_view_rules_reeval()`（别忘了在 `xwl_destroy` 里 `wl_list_remove` 它——
+   第一版漏掉这步，`xwayland_surface_destroy()` 的
+   `assert(wl_list_empty(&xsurface->events.set_role.listener_list))` 会直接把合成器带崩，
+   冒烟测试当场抓到）。
 6. **`DYNAMIC` 模式**：需要"用户已接管"标记集 + 写入口检查。
 
 ---

@@ -85,7 +85,7 @@ void toml_free(struct toml_doc *doc)
     free(doc);
 }
 
-static struct toml_table *toml_create_table(const char *name, bool is_array_elem)
+static struct toml_table *toml_create_table(const char *name, bool is_array_elem, int line)
 {
     struct toml_table *t = calloc(1, sizeof(*t));
     if (!t) {
@@ -95,6 +95,7 @@ static struct toml_table *toml_create_table(const char *name, bool is_array_elem
         t->name = strdup(name);
     }
     t->is_array_elem = is_array_elem;
+    t->line = line;
     return t;
 }
 
@@ -439,6 +440,33 @@ static bool parse_value(const char *src, struct toml_value *out, const char **en
     return false;
 }
 
+/*
+ * 取下一行：按单个 '\n' 切分，**空行也返回**（空串）。
+ *
+ * 不用 strtok_r：它把连续的分隔符当成一个，空行不产生 token，调用方数出来的
+ * 行号就比文件里的实际行号小，而规则解析要靠行号在语义错误里定位到具体一行。
+ * 原地把 '\n' 改成 '\0'，和 strtok_r 一样会修改 buffer。
+ */
+static char *next_line(char **cursor)
+{
+    char *start = *cursor;
+    if (!start) {
+        return NULL;
+    }
+    char *nl = strchr(start, '\n');
+    if (nl) {
+        /* CRLF：行尾的 '\r' 不属于内容，留着会让 `a = 1\r` 报"值后有多余字符" */
+        if (nl > start && nl[-1] == '\r') {
+            nl[-1] = '\0';
+        }
+        *nl = '\0';
+        *cursor = nl + 1;
+    } else {
+        *cursor = NULL; /* 最后一行（没有结尾换行）；之后再取就是 NULL */
+    }
+    return start;
+}
+
 struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
 {
     if (!src) {
@@ -451,7 +479,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
         set_err(errbuf, errbuf_len, NULL, 0, "out of memory");
         return NULL;
     }
-    doc->root = toml_create_table(NULL, false);
+    doc->root = toml_create_table(NULL, false, 0);
     if (!doc->root) {
         toml_free(doc);
         return NULL;
@@ -466,8 +494,8 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
         return NULL;
     }
 
-    char *saveptr = NULL;
-    char *line = strtok_r(content, "\n", &saveptr);
+    char *cursor = content;
+    char *line = next_line(&cursor);
     int line_no = 0;
 
     while (line) {
@@ -476,7 +504,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
 
         /* 忽略注释和空行 */
         if (!*p || *p == '#') {
-            line = strtok_r(NULL, "\n", &saveptr);
+            line = next_line(&cursor);
             continue;
         }
 
@@ -508,7 +536,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
                 return NULL;
             }
 
-            struct toml_table *new_tbl = toml_create_table(tbl_name, true);
+            struct toml_table *new_tbl = toml_create_table(tbl_name, true, line_no);
             if (!new_tbl) {
                 free(content);
                 toml_free(doc);
@@ -525,7 +553,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
                 tail->next = new_tbl;
             }
             current_tbl = new_tbl;
-            line = strtok_r(NULL, "\n", &saveptr);
+            line = next_line(&cursor);
             continue;
         }
 
@@ -561,7 +589,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
             if (existing && !existing->is_array_elem) {
                 current_tbl = existing;
             } else {
-                struct toml_table *new_tbl = toml_create_table(tbl_name, false);
+                struct toml_table *new_tbl = toml_create_table(tbl_name, false, line_no);
                 if (!new_tbl) {
                     free(content);
                     toml_free(doc);
@@ -578,7 +606,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
                 }
                 current_tbl = new_tbl;
             }
-            line = strtok_r(NULL, "\n", &saveptr);
+            line = next_line(&cursor);
             continue;
         }
 
@@ -633,6 +661,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
         }
         node->key = strdup(key);
         node->val = val;
+        node->line = line_no;
 
         /* 追加到 current_tbl->nodes 链表 */
         if (!current_tbl->nodes) {
@@ -645,7 +674,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
             tail->next = node;
         }
 
-        line = strtok_r(NULL, "\n", &saveptr);
+        line = next_line(&cursor);
     }
 
     free(content);

@@ -138,6 +138,7 @@ static void test_match_case_folding(void)
     info.is_xwayland = true;
     info.x11_class = "Steam";
     info.x11_instance = "steam";
+    info.x11_role = "PopupMenu";
 
     struct woodland_window_rule r = WOODLAND_RULE_DEFAULT;
     r.match.tag = is("org.deepin.treeland.snap-mask");
@@ -151,10 +152,21 @@ static void test_match_case_folding(void)
     xi.match.x11_instance = is("STEAM");
     assert(woodland_rule_match_one(&xi, &info));
 
+    /* x11_role 与 class/instance 同理：WM_WINDOW_ROLE 的大小写不受合成器保证 */
+    struct woodland_window_rule xr = WOODLAND_RULE_DEFAULT;
+    xr.match.x11_role = is("popupmenu");
+    assert(woodland_rule_match_one(&xr, &info));
+
     /* app_id 不走这条折叠：同一个 view 上 app_id 仍大小写敏感 */
     struct woodland_window_rule a = WOODLAND_RULE_DEFAULT;
     a.match.app_id = is("ORG.EXAMPLE.APP");
     assert(!woodland_rule_match_one(&a, &info));
+
+    /* Wayland 窗口没有 x11_role（NULL），条件非 NONE 时必须判不匹配，而不是跳过 */
+    struct woodland_rule_view_info wl_info = base_info();
+    struct woodland_window_rule xr2 = WOODLAND_RULE_DEFAULT;
+    xr2.match.x11_role = is("popupmenu");
+    assert(!woodland_rule_match_one(&xr2, &wl_info));
 }
 
 static void test_match_type_and_parent(void)
@@ -377,8 +389,8 @@ static void test_priority_overrides(void)
 static void test_decoration_roundtrip(void)
 {
     /*
-     * decoration 不是三态，但走同一个"逐属性合并"通道，实现上把它编码成
-     * SERVER → TRI_FALSE（"不要 CSD"）、CLIENT → TRI_TRUE。这里断言往返无损。
+     * decoration 不是三态，但走同一个"逐属性合并"通道（int 载体，0 = 未设置）。
+     * 这里断言四个取值往返无损。
      */
     struct woodland_window_rule rules[1] = {0};
     rules[0] = (struct woodland_window_rule)WOODLAND_RULE_DEFAULT;
@@ -396,6 +408,16 @@ static void test_decoration_roundtrip(void)
     rules[0].effects.decoration = WOODLAND_RULE_DECO_SERVER;
     woodland_rule_evaluate(&set, &info, &p);
     assert(p.decoration == WOODLAND_RULE_DECO_SERVER);
+
+    /* NONE 与前三个值走同一条合并通道，往返无损 */
+    rules[0].effects.decoration = WOODLAND_RULE_DECO_NONE;
+    woodland_rule_evaluate(&set, &info, &p);
+    assert(p.decoration == WOODLAND_RULE_DECO_NONE);
+    assert(p.source[WOODLAND_POLICY_PROP_DECORATION].rule_index == 0);
+    /* explain 带 view 快照头和每个属性一行，512 字节会把 decoration 行截掉 */
+    char buf[2048];
+    woodland_rule_explain(&set, &info, &p, buf, sizeof(buf));
+    assert(strstr(buf, "decoration") != NULL && strstr(buf, "none") != NULL);
 
     /* UNSET 的 decoration 不参与竞争 */
     rules[0].effects.decoration = WOODLAND_RULE_DECO_UNSET;
@@ -778,6 +800,12 @@ static void test_validate(void)
     assert(woodland_rule_validate(&no_op, &field) ==
            WOODLAND_RULE_ERROR_MATCH_VALUE_NO_OP);
     assert(strcmp(field, "match.x11_class") == 0);
+
+    struct woodland_window_rule no_op_role = WOODLAND_RULE_DEFAULT;
+    no_op_role.match.x11_role = (struct woodland_rule_match_string){ .value = "PopupMenu" };
+    assert(woodland_rule_validate(&no_op_role, &field) ==
+           WOODLAND_RULE_ERROR_MATCH_VALUE_NO_OP);
+    assert(strcmp(field, "match.x11_role") == 0);
 
     /*
      * xdg-toplevel-tag 是通用协议：第三方 tag 与 glob 都合法。只有"精确匹配

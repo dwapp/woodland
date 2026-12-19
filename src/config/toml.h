@@ -35,12 +35,14 @@ struct toml_value {
 struct toml_node {
     char *key;
     struct toml_value val;
+    int line; /* 键所在的源文件行号（1 起）；语义错误要靠它定位 */
     struct toml_node *next;
 };
 
 struct toml_table {
     char *name;         /* 表名，如 "general"、"decorations" */
     bool is_array_elem; /* 是否由 [[table]] 产生 */
+    int line;           /* 表头所在的源文件行号（1 起）；root 为 0 */
     struct toml_node *nodes;
     struct toml_table *next;
 };

@@ -725,6 +725,39 @@ static void test_member_exclusions(struct woodland_server *server,
     assert(woodland_layout_member_count(&ws->layout) == 1);
     assert(woodland_layout_member_of(&ws->layout, &plain)->weight == 3.0);
 
+    /*
+     * 规则 floating 三态：TRUE 永不进成员表；FALSE 与 UNSET 一样走常规判定，
+     * 窗口不被特殊对待，但也**不能**借 FALSE 绕过其他排除条件（全屏、最大化、
+     * 最小化、贴边、子窗口、override-redirect 各自有几何归属）。
+     * 没有"默认浮动"的判据，所以 FALSE 的"强制平铺"在现有架构里天然成立：
+     * arrange 按 z 序补进所有 wants_tiling 的窗口，map 与晚到重求值后都会 arrange。
+     */
+    plain.policy.floating = WOODLAND_TRI_TRUE;
+    woodland_layout_arrange(&ws->layout);
+    assert(woodland_layout_member_count(&ws->layout) == 0);
+    plain.policy.floating = WOODLAND_TRI_FALSE;
+    woodland_layout_arrange(&ws->layout);
+    assert(woodland_layout_member_count(&ws->layout) == 1);
+    /* 规则变回 TRUE（晚到的 tag 改了结果）：已在表里的窗口被摘掉 */
+    plain.policy.floating = WOODLAND_TRI_TRUE;
+    woodland_layout_arrange(&ws->layout);
+    assert(woodland_layout_member_count(&ws->layout) == 0);
+    plain.policy.floating = WOODLAND_TRI_FALSE;
+    woodland_layout_arrange(&ws->layout);
+    assert(woodland_layout_member_count(&ws->layout) == 1);
+    /* FALSE 不绕过其他排除条件 */
+    mini.policy.floating = WOODLAND_TRI_FALSE;
+    full.policy.floating = WOODLAND_TRI_FALSE;
+    snapped.policy.floating = WOODLAND_TRI_FALSE;
+    child.policy.floating = WOODLAND_TRI_FALSE;
+    orr.policy.floating = WOODLAND_TRI_FALSE;
+    assert(!woodland_layout_view_wants_tiling(&mini, ws));
+    assert(!woodland_layout_view_wants_tiling(&full, ws));
+    assert(!woodland_layout_view_wants_tiling(&snapped, ws));
+    assert(!woodland_layout_view_wants_tiling(&child, ws));
+    assert(!woodland_layout_view_wants_tiling(&orr, ws));
+    plain.policy.floating = WOODLAND_TRI_UNSET;
+
     /* remove 之后成员表干净。 */
     woodland_layout_remove(&ws->layout, &plain);
     assert(woodland_layout_member_count(&ws->layout) == 0);
