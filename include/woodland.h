@@ -370,6 +370,8 @@ struct woodland_server {
      */
     struct woodland_rule_set rule_set;
     struct wl_list views;              // struct woodland_view.link 链表头（z 序，最上在前）
+    struct wl_list fadeouts;           // 关闭淡出项（view_fade.c），与 views 无关联
+    struct wlr_scene_tree *fade_tree;  // 淡出快照图层：工作区之上、面板之下
     /*
      * 当前焦点视图。
      *

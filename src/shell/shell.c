@@ -47,6 +47,7 @@
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
+#include "view_fade.h"
 #include "woodland.h"
 #include "layout.h"
 #include "woodland_config.h"
@@ -569,6 +570,10 @@ void woodland_view_unmap(struct woodland_view *view)
     /* 先告诉协议层窗口要消失了：此时 view 还完整，属性都还读得到 */
     woodland_signal_emit(&server->view_unmapped, view);
     woodland_view_anim_cancel(view);
+    /* xdg 的快照在 pre_unmap 里已拍；X11 的场景树 unmap 时仍完整，这里拍 */
+    if (view->type == WOODLAND_VIEW_XWAYLAND) {
+        woodland_view_fade_close_begin(view);
+    }
     bool was_focused = view_detach_from_desktop(view);
     /* Xwayland 视图在 unmap 时销毁任务栏句柄，避免未映射时残留 */
     if (view->type == WOODLAND_VIEW_XWAYLAND) {
@@ -679,10 +684,18 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
     (void)data;
 }
 
+static void xdg_toplevel_pre_unmap(struct wl_listener *listener, void *data)
+{
+    (void)data;
+    struct woodland_view *view = wl_container_of(listener, view, pre_unmap);
+    woodland_view_fade_close_begin(view);
+}
+
 static void xdg_toplevel_destroy(struct wl_listener *listener, void *data)
 {
     struct woodland_view *view = wl_container_of(listener, view, destroy);
     wl_list_remove(&view->map.link);
+    wl_list_remove(&view->pre_unmap.link);
     wl_list_remove(&view->unmap.link);
     wl_list_remove(&view->commit.link);
     wl_list_remove(&view->destroy.link);
@@ -727,6 +740,12 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data)
     view->deco_csd = true;
     view->root_tree = wlr_scene_tree_create(&server->scene->tree);
     view->root_tree->node.data = view;
+    /*
+     * 必须先于 wlr_scene_xdg_surface_create 注册：scene 的 subsurface_tree 在
+     * surface unmap 时会把内容节点关掉，监听器按注册顺序调用，快照要赶在它前面。
+     */
+    woodland_listener_connect(&view->pre_unmap, &xdg_toplevel->base->surface->events.unmap,
+                              xdg_toplevel_pre_unmap, "shell.pre_unmap");
     view->scene_tree = wlr_scene_xdg_surface_create(view->root_tree, xdg_toplevel->base);
     view->scene_tree->node.data = view;
     xdg_toplevel->base->data = view->scene_tree;
@@ -1086,6 +1105,7 @@ static const struct woodland_shell_ops shell_ops = {
 bool woodland_shell_init(struct woodland_server *server)
 {
     wl_list_init(&server->views);
+    wl_list_init(&server->fadeouts);
     if (!server->popup_tree && server->scene) {
         server->popup_tree = wlr_scene_tree_create(&server->scene->tree);
         if (!server->popup_tree) {

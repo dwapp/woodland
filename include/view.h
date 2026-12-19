@@ -224,6 +224,7 @@ struct woodland_view {
     struct wl_listener capture_source_destroy;
     struct wl_listener map;
     struct wl_listener unmap;
+    struct wl_listener pre_unmap; /* xdg：先于 wlroots 关掉内容节点，给关闭淡出拍快照 */
     struct wl_listener commit;
     struct wl_listener destroy;
     struct wl_listener request_move;

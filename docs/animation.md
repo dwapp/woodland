@@ -465,13 +465,22 @@ render pass；关闭动画先走"淡出"而非"快照"，这是唯一一处主�
 
 **未做**（原计划在一期，已推迟）：
 
-- **关闭淡出**：见 §4.4 实测结论，需要快照，移到二期。
 - `[animation.geometry]` / `[animation.workspace]` 配置项已能解析，但目前没有消费方。
 
 验收口径：`--suite quick` 含新用例通过；`-Deffects=false` 下淡入照常；
 `[animation] enabled=false` 下行为与未引入动画系统时一致（`smoke-assert` 即以此配置运行）。
 
 ### 9.2 二期
+
+已完成：**关闭淡出（快照）**。`src/shell/view_fade.c`：xdg 在 `pre_unmap`（先于
+`wlr_scene_xdg_surface_create` 注册，因此早于 wlroots `subsurface_tree` 关掉内容）、
+X11 在 `woodland_view_unmap()` 开头，遍历 `root_tree` 复制 buffer 节点（共享 `wlr_buffer`，
+含 SSD 标题栏 buffer；不带 shadow/blur/rect），挂到 `server->fade_tree`
+（工作区之上、面板之下）做 1→0 淡出。快照 buffer 的 `point_accepts_input` 恒假，
+不截获输入；淡出项只持树指针，不反查 view。`[animation.close]` 控制开关与时长。
+冒烟：`simple_ssd --close-on-request` 触发真实 unmap。
+
+仍待做：
 
 - P1 尺寸拉伸：基于快照，与关窗快照一起做（见 §3 P1 修正）。
 - damage 局部化（按窗口外框 + 模糊影响域）。

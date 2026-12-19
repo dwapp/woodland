@@ -69,10 +69,19 @@ static void toplevel_configure(void *data, struct xdg_toplevel *toplevel_, int32
     (void)states;
 }
 
+static bool opt_close_on_request;
+
 static void toplevel_close(void *data, struct xdg_toplevel *toplevel_)
 {
     (void)data;
     (void)toplevel_;
+    if (opt_close_on_request) {
+        /* 真实的 unmap：附 NULL buffer 再提交，随后退出 */
+        wl_surface_attach(surface, NULL, 0, 0);
+        wl_surface_commit(surface);
+        wl_display_roundtrip(display);
+        exit(0);
+    }
 }
 
 static const struct xdg_toplevel_listener toplevel_listener = {
@@ -255,6 +264,8 @@ int main(int argc, char *argv[])
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--log-keys") == 0) {
             opt_log_keys = true;
+        } else if (strcmp(argv[i], "--close-on-request") == 0) {
+            opt_close_on_request = true;
         } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
             opt_title = argv[++i];
         } else if (strcmp(argv[i], "--app-id") == 0 && i + 1 < argc) {
