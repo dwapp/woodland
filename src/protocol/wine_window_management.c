@@ -159,6 +159,26 @@ static void control_handle_set_position(struct wl_client *client,
     treeland_wine_window_control_v1_send_configure_position(resource, x, y, serial);
 }
 
+static uint32_t effective_topmost(const struct woodland_view *view)
+{
+    return (woodland_view_get_layer(view) == WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP) ? 1 : 0;
+}
+
+static bool view_is_descendant_of(const struct woodland_view *view,
+                                  const struct woodland_view *ancestor)
+{
+    if (!view || !ancestor) {
+        return false;
+    }
+    const struct woodland_view *p = view->parent;
+    for (int i = 0; i < 64 && p && p != view; i++, p = p->parent) {
+        if (p == ancestor) {
+            return true;
+        }
+    }
+    return false;
+}
+
 static void wine_set_always_on_top(struct woodland_view *view, bool enable)
 {
     struct woodland_action_request req = {
@@ -200,7 +220,7 @@ static void control_handle_set_z_order(struct wl_client *client,
         /* hwnd_top 不改变 tier，不发射 configure_stacking */
         break;
 
-    case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_BOTTOM:
+    case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_BOTTOM: {
         if (view->always_on_top) {
             wine_set_always_on_top(view, false);
         }
@@ -212,24 +232,30 @@ static void control_handle_set_z_order(struct wl_client *client,
         if (view->server->hooks.xwayland && view->server->hooks.xwayland->restack_view) {
             view->server->hooks.xwayland->restack_view(view);
         }
-        control->last_reported_topmost = 0;
-        wm->last_topmost = 0;
-        treeland_wine_window_control_v1_send_configure_stacking(resource, 0);
+        uint32_t topmost = effective_topmost(view);
+        control->last_reported_topmost = topmost;
+        wm->last_topmost = topmost;
+        treeland_wine_window_control_v1_send_configure_stacking(resource, topmost);
         break;
+    }
 
-    case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_TOPMOST:
+    case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_TOPMOST: {
         wine_set_always_on_top(view, true);
-        control->last_reported_topmost = 1;
-        wm->last_topmost = 1;
-        treeland_wine_window_control_v1_send_configure_stacking(resource, 1);
+        uint32_t topmost = effective_topmost(view);
+        control->last_reported_topmost = topmost;
+        wm->last_topmost = topmost;
+        treeland_wine_window_control_v1_send_configure_stacking(resource, topmost);
         break;
+    }
 
-    case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_NOTOPMOST:
+    case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_NOTOPMOST: {
         wine_set_always_on_top(view, false);
-        control->last_reported_topmost = 0;
-        wm->last_topmost = 0;
-        treeland_wine_window_control_v1_send_configure_stacking(resource, 0);
+        uint32_t topmost = effective_topmost(view);
+        control->last_reported_topmost = topmost;
+        wm->last_topmost = topmost;
+        treeland_wine_window_control_v1_send_configure_stacking(resource, topmost);
         break;
+    }
 
     case TREELAND_WINE_WINDOW_CONTROL_V1_Z_ORDER_OP_HWND_INSERT_AFTER: {
         struct woodland_wine_window_control *sib = NULL;
@@ -472,11 +498,15 @@ static void handle_view_changed(struct wl_listener *listener, void *data)
     struct woodland_wine_window_control *c;
     wl_list_for_each(s, &wm->sessions, link) {
         wl_list_for_each(c, &s->controls, link) {
-            if (c->view != view || !c->resource) {
+            if (!c->view || !c->resource) {
+                continue;
+            }
+            bool is_self = (c->view == view);
+            if (!is_self && !view_is_descendant_of(c->view, view)) {
                 continue;
             }
 
-            if (!c->suppress_position_event && view->scene_tree) {
+            if (is_self && !c->suppress_position_event && view->scene_tree) {
                 int32_t cur_x = (int32_t)view->scene_tree->node.x;
                 int32_t cur_y = (int32_t)view->scene_tree->node.y;
                 if (cur_x != c->last_reported_x || cur_y != c->last_reported_y) {
@@ -487,7 +517,7 @@ static void handle_view_changed(struct wl_listener *listener, void *data)
                 }
             }
 
-            uint32_t topmost = (woodland_view_get_layer(view) == WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP) ? 1 : 0;
+            uint32_t topmost = effective_topmost(c->view);
             if (topmost != c->last_reported_topmost) {
                 c->last_reported_topmost = topmost;
                 treeland_wine_window_control_v1_send_configure_stacking(c->resource, topmost);
