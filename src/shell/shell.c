@@ -848,11 +848,14 @@ struct woodland_popup {
 
 /*
  * 计算 popup 的约束后候选几何：先按 positioner rules 算未约束几何
- * （而非已被上一轮约束改写的 scheduled.geometry），逐输出试约束，
- * 以约束后几何与该输出约束盒的相交面积选优、面积相同取离未约束
- * 候选最近的输出。只取最近输出在错落排布（staggered）下会选错：
- * 候选离错落屏最近，但其允许的调整（如 flip_y）无法把 popup 带进
- * 该屏（相交面积为 0），而原屏 slide 后完全可见。约束盒：普通视图
+ * （而非已被上一轮约束改写的 scheduled.geometry），逐输出试约束
+ * 选优：先比是否仍与直接父表面相交/相邻（协议要求），再比约束后
+ * 几何与该输出约束盒的相交面积，面积相同取离未约束候选最近的
+ * 输出。只取最近输出在错落排布（staggered）下会选错：候选离错落
+ * 屏最近，但其允许的调整（如 flip_y）无法把 popup 带进该屏（相交
+ * 面积为 0），而原屏 slide 后完全可见；只比面积则会把高菜单 slide
+ * 到更高的邻屏上与父窗口脱离。无布局盒的输出（已禁用）先排除：
+ * 其 workarea 仍回填缓存尺寸，会以满面积胜出。约束盒：普通视图
  * 取输出工作区，全屏视图与 layer 表面取输出完整盒（全屏时面板
  * 隐藏，layer 弹窗惯例约束到整屏）。找不到根表面/服务器/输出时
  * 返回 false。
@@ -884,6 +887,7 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
     bool is_fullscreen = false;
 
     struct woodland_view *view = woodland_view_from_surface(root_surface);
+    struct woodland_layer_surface *layer = NULL;
     if (view) {
         server = view->server;
         is_fullscreen = woodland_view_is_fullscreen(view);
@@ -895,7 +899,7 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
             surface_ly -= view->xdg_toplevel->base->geometry.y;
         }
     } else {
-        struct woodland_layer_surface *layer = woodland_layer_surface_from_wlr_surface(root_surface);
+        layer = woodland_layer_surface_from_wlr_surface(root_surface);
         if (layer) {
             server = layer->server;
             if (layer->scene_layer_surface && layer->scene_layer_surface->tree) {
@@ -919,9 +923,46 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
     int toplevel_sx = 0, toplevel_sy = 0;
     wlr_xdg_popup_get_toplevel_coords(popup, 0, 0, &toplevel_sx, &toplevel_sy);
 
+    /* 直接父表面的布局几何：协议要求 popup 与父表面相交或至少部分相邻，
+     * 选优时贴附父表面的候选优先于脱离的候选（哪怕可见面积更小）。 */
+    struct wlr_box parent_layout = {0};
+    bool have_parent = false;
+    struct wlr_xdg_surface *parent_xdg = wlr_xdg_surface_try_from_wlr_surface(popup->parent);
+    if (parent_xdg && parent_xdg->role == WLR_XDG_SURFACE_ROLE_POPUP && parent_xdg->popup) {
+        struct wlr_box *g = &parent_xdg->popup->current.geometry;
+        int px = 0, py = 0;
+        wlr_xdg_popup_get_toplevel_coords(parent_xdg->popup, g->x, g->y, &px, &py);
+        parent_layout = (struct wlr_box){
+            .x = surface_lx + px,
+            .y = surface_ly + py,
+            .width = g->width,
+            .height = g->height,
+        };
+        have_parent = g->width > 0 && g->height > 0;
+    } else if (view && view->xdg_toplevel && view->xdg_toplevel->base) {
+        struct wlr_box *g = &view->xdg_toplevel->base->geometry;
+        parent_layout = (struct wlr_box){
+            .x = surface_lx + g->x,
+            .y = surface_ly + g->y,
+            .width = g->width,
+            .height = g->height,
+        };
+        have_parent = g->width > 0 && g->height > 0;
+    } else if (layer && layer->scene_layer_surface && layer->scene_layer_surface->layer_surface) {
+        struct wlr_layer_surface_v1 *ls = layer->scene_layer_surface->layer_surface;
+        parent_layout = (struct wlr_box){
+            .x = surface_lx,
+            .y = surface_ly,
+            .width = (int32_t)ls->current.actual_width,
+            .height = (int32_t)ls->current.actual_height,
+        };
+        have_parent = ls->current.actual_width > 0 && ls->current.actual_height > 0;
+    }
+
     struct wlr_box best_candidate = {0};
     int64_t best_area = -1;
     double best_dist = 0;
+    bool best_attached = false;
     bool have_best = false;
 
     struct woodland_output *wo;
@@ -934,6 +975,12 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
         struct wlr_box full_box = {0};
         if (server->output_layout) {
             wlr_output_layout_get_box(server->output_layout, wo->wlr_output, &full_box);
+        }
+        /* 已禁用/已摘除布局的输出没有布局盒，但 workarea 仍会回填缓存的
+         * usable_area 尺寸（落在原点），必须先排除，否则其试约束会以
+         * 满面积 + 零距离胜出，把菜单放到不存在的显示器上。 */
+        if (full_box.width <= 0 || full_box.height <= 0) {
+            continue;
         }
 
         struct wlr_box box_layout = {0};
@@ -980,8 +1027,26 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
             dist = dx * dx + dy * dy;
         }
 
-        if (!have_best || area > best_area || (area == best_area && dist < best_dist)) {
+        bool attached = true;
+        if (have_parent) {
+            struct wlr_box pinter;
+            bool x_touch = trial_layout.x + trial_layout.width == parent_layout.x ||
+                           parent_layout.x + parent_layout.width == trial_layout.x;
+            bool y_overlap = trial_layout.y < parent_layout.y + parent_layout.height &&
+                             parent_layout.y < trial_layout.y + trial_layout.height;
+            bool y_touch = trial_layout.y + trial_layout.height == parent_layout.y ||
+                           parent_layout.y + parent_layout.height == trial_layout.y;
+            bool x_overlap = trial_layout.x < parent_layout.x + parent_layout.width &&
+                             parent_layout.x < trial_layout.x + trial_layout.width;
+            attached = wlr_box_intersection(&pinter, &trial_layout, &parent_layout) ||
+                       (x_touch && y_overlap) || (y_touch && x_overlap);
+        }
+
+        if (!have_best || (attached && !best_attached) ||
+            (attached == best_attached &&
+             (area > best_area || (area == best_area && dist < best_dist)))) {
             have_best = true;
+            best_attached = attached;
             best_area = area;
             best_dist = dist;
             best_candidate = trial;

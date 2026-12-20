@@ -1512,6 +1512,55 @@ int main(void)
     wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 0);
     pump_roundtrip(&server, client_display);
 
+    /* 禁用左屏（从 layout 摘除，usable_area 缓存仍在）：菜单应落在右屏，
+     * 不得被已禁用输出的缓存 workarea 吸走 */
+    wlr_output_layout_remove(server.output_layout, wo->wlr_output);
+    wlr_scene_node_set_position(&qwin.view->scene_tree->node, 800, 0);
+    woodland_view_update_outputs(qwin.view);
+    pump_roundtrip(&server, client_display);
+
+    struct client_popup pop_g;
+    struct xdg_positioner *pos_g = make_positioner(
+        &state, 150, 100, 20, 300, 10, 10, XDG_POSITIONER_ANCHOR_BOTTOM_LEFT,
+        XDG_POSITIONER_GRAVITY_BOTTOM_LEFT, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X, true);
+    create_mapped_popup(&server, client_display, &state, qwin.xdg_surface, pos_g, 150, 100, false,
+                        &pop_g);
+    xdg_positioner_destroy(pos_g);
+    /* 未约束原点布局 (670,310)：右屏 slide 到 800，相对父窗口 x=0 */
+    assert(pop_g.rec.x == 0 && pop_g.rec.y == 310);
+
+    destroy_client_popup(&pop_g);
+    wlr_output_layout_add(server.output_layout, wo->wlr_output, 0, 0);
+    wlr_scene_node_set_position(&qwin.view->scene_tree->node, 0, 0);
+    woodland_view_update_outputs(qwin.view);
+    pump_roundtrip(&server, client_display);
+
+    /* 高菜单不得脱离父窗口：父窗口在较矮的右屏，菜单 260 高上下都放不下，
+     * 左屏更高能整块放下但 slide 后与父窗口脱离，应优先贴附的右屏结果 */
+    struct client_window qwin2;
+    create_mapped_window(&server, client_display, &state, 400, 480, &qwin2);
+    wlr_scene_node_set_position(&qwin2.view->scene_tree->node, 900, 0);
+    wlr_scene_node_set_position(&qwin2.view->root_tree->node, 0, 0);
+    woodland_view_update_outputs(qwin2.view);
+    pump_roundtrip(&server, client_display);
+
+    struct client_popup pop_h;
+    struct xdg_positioner *pos_h = make_positioner(
+        &state, 200, 260, 200, 235, 10, 10, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT,
+        XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT,
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X,
+        true);
+    create_mapped_popup(&server, client_display, &state, qwin2.xdg_surface, pos_h, 200, 260, false,
+                        &pop_h);
+    xdg_positioner_destroy(pos_h);
+    /* 右屏 flip 后仍溢出顶部故不翻转，菜单保持 (210,245) 贴附父窗口；
+     * 左屏整块可见但 slide 到布局 600 脱离父窗口，不得胜出 */
+    assert(pop_h.rec.x == 210 && pop_h.rec.y == 245);
+
+    destroy_client_popup(&pop_h);
+    destroy_client_window(&qwin2);
+    pump_roundtrip(&server, client_display);
+
     destroy_client_window(&qwin);
     pump_roundtrip(&server, client_display);
 
