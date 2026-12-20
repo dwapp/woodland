@@ -669,6 +669,8 @@ void woodland_view_destroy(struct woodland_view *view)
 static void xdg_toplevel_map(struct wl_listener *listener, void *data)
 {
     struct woodland_view *view = wl_container_of(listener, view, map);
+    /* 首帧 map 前先提交 pending 图标，避免 SSD 创建时漏掉 set_icon + attach + commit */
+    woodland_view_commit_icon(view);
     woodland_view_map(view);
     (void)data;
 }
@@ -698,6 +700,7 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
             shell_view_refit_for_margin_change(view, prev_output, &old_margins);
         }
     }
+    woodland_view_commit_icon(view);
     if (xdg->initial_commit) {
         /* xdg-shell v5 要求 wm_capabilities 必须在首个 xdg_surface.configure 之前发出 */
         wlr_xdg_toplevel_set_wm_capabilities(view->xdg_toplevel, WOODLAND_XDG_WM_CAPABILITIES);

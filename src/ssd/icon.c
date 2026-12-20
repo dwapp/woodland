@@ -177,9 +177,30 @@ static char *check_desktop_in_dir(const char *dir, const char *app_id)
     return NULL;
 }
 
+static bool is_safe_icon_name(const char *s)
+{
+    if (!s || !*s) {
+        return false;
+    }
+    if (strcmp(s, ".") == 0 || strcmp(s, "..") == 0) {
+        return false;
+    }
+    size_t len = 0;
+    for (const char *p = s; *p; p++) {
+        if (*p == '/' || *p == '\\') {
+            return false;
+        }
+        len++;
+        if (len > 255) {
+            return false;
+        }
+    }
+    return true;
+}
+
 static char *resolve_icon_name_from_desktop(const char *app_id)
 {
-    if (!app_id || !*app_id) {
+    if (!is_safe_icon_name(app_id)) {
         return NULL;
     }
 
@@ -225,7 +246,7 @@ static bool check_path_exists(const char *path, char **out)
  */
 static bool find_in_theme(const char *theme, const char *target, char **out)
 {
-    if (!theme || !*theme) {
+    if (!is_safe_icon_name(theme) || !is_safe_icon_name(target)) {
         return false;
     }
     static const char *const subdirs[] = {
@@ -264,17 +285,22 @@ static bool find_in_theme(const char *theme, const char *target, char **out)
 }
 
 /* theme 为 NULL 时就是旧行为：只走 pixmaps + 内置主题表 */
-static char *icon_find_path_by_name(const char *target, const char *theme)
+static char *icon_find_path_by_name(const char *target, const char *theme, bool allow_abs_path)
 {
     if (!target || !*target) {
         return NULL;
     }
 
-    /* 1. 若直接为绝对路径且存在 */
+    /* 1. 仅可信 .desktop 声明的 Icon= 允许绝对路径；客户端 icon_name / app_id 一律拒绝 */
     if (*target == '/') {
-        if (access(target, R_OK) == 0) {
+        if (allow_abs_path && access(target, R_OK) == 0) {
             return strdup(target);
         }
+        return NULL;
+    }
+
+    if (!is_safe_icon_name(target)) {
+        return NULL;
     }
 
     char *result = NULL;
@@ -317,15 +343,19 @@ static char *icon_find_path_by_name(const char *target, const char *theme)
 
 static char *icon_find_path(const char *app_id, const char *theme)
 {
-    if (!app_id || !*app_id) {
+    if (!is_safe_icon_name(app_id)) {
         return NULL;
     }
 
     /* 先从 .desktop 获取实际 Icon 声明 */
     char *desktop_icon = resolve_icon_name_from_desktop(app_id);
-    const char *target = desktop_icon ? desktop_icon : app_id;
-    char *result = icon_find_path_by_name(target, theme);
-    free(desktop_icon);
+    char *result = NULL;
+    if (desktop_icon) {
+        result = icon_find_path_by_name(desktop_icon, theme, true);
+        free(desktop_icon);
+    } else {
+        result = icon_find_path_by_name(app_id, theme, false);
+    }
     return result;
 }
 
@@ -603,16 +633,32 @@ static void clear_view_icon_cache(struct woodland_view_icon *icon)
     icon->cached_serial = 0;
 }
 
+static void release_icon_buffers(struct woodland_view_icon_buffer *buffers, size_t count)
+{
+    for (size_t i = 0; i < count; i++) {
+        release_wlr_buffer(buffers[i].buffer);
+    }
+    free(buffers);
+}
+
+static void clear_pending_icon(struct woodland_view_icon *icon)
+{
+    release_icon_buffers(icon->pending_buffers, icon->pending_buffer_count);
+    icon->pending_buffers = NULL;
+    icon->pending_buffer_count = 0;
+    free(icon->pending_name);
+    icon->pending_name = NULL;
+    icon->has_pending = false;
+}
+
 void woodland_view_icon_finish(struct woodland_view_icon *icon)
 {
     if (!icon) {
         return;
     }
+    clear_pending_icon(icon);
     clear_view_icon_cache(icon);
-    for (size_t i = 0; i < icon->buffer_count; i++) {
-        release_wlr_buffer(icon->buffers[i].buffer);
-    }
-    free(icon->buffers);
+    release_icon_buffers(icon->buffers, icon->buffer_count);
     icon->buffers = NULL;
     icon->buffer_count = 0;
     free(icon->name);
@@ -620,9 +666,9 @@ void woodland_view_icon_finish(struct woodland_view_icon *icon)
     icon->last_source = WOODLAND_ICON_SOURCE_NONE;
 }
 
-void woodland_view_icon_set(struct woodland_view_icon *icon, const char *name,
-                            const struct woodland_icon_buffer_input *buffers,
-                            size_t buffer_count)
+void woodland_view_icon_set_pending(struct woodland_view_icon *icon, const char *name,
+                                    const struct woodland_icon_buffer_input *buffers,
+                                    size_t buffer_count)
 {
     if (!icon) {
         return;
@@ -659,18 +705,44 @@ void woodland_view_icon_set(struct woodland_view_icon *icon, const char *name,
         }
     }
 
-    clear_view_icon_cache(icon);
-    for (size_t i = 0; i < icon->buffer_count; i++) {
-        release_wlr_buffer(icon->buffers[i].buffer);
+    clear_pending_icon(icon);
+    icon->pending_name = new_name;
+    icon->pending_buffers = new_buffers;
+    icon->pending_buffer_count = new_count;
+    icon->has_pending = true;
+}
+
+bool woodland_view_icon_commit(struct woodland_view_icon *icon)
+{
+    if (!icon || !icon->has_pending) {
+        return false;
     }
-    free(icon->buffers);
+
+    clear_view_icon_cache(icon);
+    release_icon_buffers(icon->buffers, icon->buffer_count);
     free(icon->name);
 
-    icon->name = new_name;
-    icon->buffers = new_buffers;
-    icon->buffer_count = new_count;
+    icon->name = icon->pending_name;
+    icon->buffers = icon->pending_buffers;
+    icon->buffer_count = icon->pending_buffer_count;
+    icon->pending_name = NULL;
+    icon->pending_buffers = NULL;
+    icon->pending_buffer_count = 0;
+    icon->has_pending = false;
     icon->serial++;
     icon->last_source = WOODLAND_ICON_SOURCE_NONE;
+    return true;
+}
+
+void woodland_view_icon_set(struct woodland_view_icon *icon, const char *name,
+                            const struct woodland_icon_buffer_input *buffers,
+                            size_t buffer_count)
+{
+    if (!icon) {
+        return;
+    }
+    woodland_view_icon_set_pending(icon, name, buffers, buffer_count);
+    (void)woodland_view_icon_commit(icon);
 }
 
 /* ==================== 简易 LRU 图标缓存 ==================== */
@@ -739,6 +811,12 @@ static void cache_store(const char *key, const char *theme, bool direct_name, bo
     if (new_entry) {
         new_entry->app_id = strdup(key);
         new_entry->theme = theme ? strdup(theme) : NULL;
+        if (!new_entry->app_id || (theme && !new_entry->theme)) {
+            free(new_entry->app_id);
+            free(new_entry->theme);
+            free(new_entry);
+            return;
+        }
         new_entry->direct_name = direct_name;
         new_entry->is_fallback = is_fallback;
         new_entry->size = size;
@@ -754,6 +832,10 @@ struct wlr_buffer *woodland_ssd_get_icon_buffer(struct woodland_view *view, int 
         return NULL;
     }
 
+    if (!(scale > 0.0f)) {
+        scale = 1.0f;
+    }
+
     int px = (int)(size * scale);
     if (px <= 0) {
         px = 1;
@@ -765,14 +847,14 @@ struct wlr_buffer *woodland_ssd_get_icon_buffer(struct woodland_view *view, int 
                             ? view->server->config->appearance.icon_theme
                             : NULL;
 
-    /* 1a. 客户端 icon_name（直接按 XDG 图标名查找，不走 .desktop；失败不缓存 fallback） */
+    /* 1a. 客户端 icon_name（直接按 XDG 图标名查找，不走 .desktop、禁止绝对路径；失败不缓存 fallback） */
     if (view->icon.name && view->icon.name[0]) {
         struct wlr_buffer *hit = cache_lookup(view->icon.name, theme, true, size, scale, NULL);
         if (hit) {
             view->icon.last_source = WOODLAND_ICON_SOURCE_CLIENT_NAME;
             return hit;
         }
-        char *icon_path = icon_find_path_by_name(view->icon.name, theme);
+        char *icon_path = icon_find_path_by_name(view->icon.name, theme, false);
         cairo_surface_t *surf = NULL;
         if (icon_path) {
             surf = load_image_surface(icon_path, size, scale);
