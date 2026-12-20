@@ -253,14 +253,11 @@ static bool view_has_ancestor(const struct woodland_view *view,
     return false;
 }
 
-static void view_recenter_on_parent_output(struct woodland_view *view,
-                                           struct woodland_view *parent)
+static void view_sync_output_with_parent(struct woodland_view *view,
+                                         struct woodland_view *parent)
 {
     if (!view || !parent || !view->mapped || !parent->mapped || !view->scene_tree ||
         !parent->scene_tree) {
-        return;
-    }
-    if (!woodland_view_is_floating(view) || woodland_layout_view_is_tiled(view)) {
         return;
     }
     struct woodland_output *parent_wo = woodland_output_for_view(parent);
@@ -268,6 +265,22 @@ static void view_recenter_on_parent_output(struct woodland_view *view,
     if (!parent_wo || view_wo == parent_wo) {
         return;
     }
+
+    enum woodland_view_mode mode = woodland_view_mode(view);
+    if (mode != WOODLAND_VIEW_MODE_NORMAL) {
+        if (parent_wo->wlr_output) {
+            woodland_view_set_mode(view, mode, parent_wo->wlr_output);
+        }
+        return;
+    }
+    if (view->snapped_edges != 0) {
+        woodland_view_set_snap(view, view->snapped_edges, parent_wo);
+        return;
+    }
+    if (woodland_layout_view_is_tiled(view)) {
+        return;
+    }
+
     struct wlr_box area = {0};
     woodland_output_workarea(parent_wo, &area);
     if (area.width <= 0 || area.height <= 0) {
@@ -344,7 +357,7 @@ static void view_sync_descendants_workspace_and_output(struct woodland_view *roo
             desc->workspace != desc->parent->workspace) {
             woodland_view_move_to_workspace(desc, desc->parent->workspace, false);
         }
-        view_recenter_on_parent_output(desc, desc->parent);
+        view_sync_output_with_parent(desc, desc->parent);
     }
     wl_array_release(&queue);
 }
@@ -378,9 +391,9 @@ void woodland_view_set_parent(struct woodland_view *view, struct woodland_view *
         }
         /* parent / parent_app_id 是窗口规则条件，变化后重新求值（内部已触发工作区布局重排） */
         woodland_view_rules_reeval(view);
-        /* 规则求值确定最终 SSD 边距与浮动状态后，若父窗口在另一输出则重居中并同步后代分支 */
+        /* 规则求值确定最终 SSD 边距与浮动状态后，若父窗口在另一输出则同步几何并同步后代分支 */
         if (parent && parent->mapped && !woodland_view_tag_is_special(view)) {
-            view_recenter_on_parent_output(view, parent);
+            view_sync_output_with_parent(view, parent);
             view_sync_descendants_workspace_and_output(view);
         }
         enum woodland_view_layer new_layer = woodland_view_get_layer(view);

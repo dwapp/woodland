@@ -732,6 +732,20 @@ static int test_two_client_xdg_foreign_v2(void)
     assert(woodland_output_for_view(view_c1) == wo1);
     struct woodland_workspace *ws_before = server.active_workspace;
 
+    /* 嵌套最大化后代窗口挂在 C1 下（位于主屏）：C1 迁往副屏时它也应同步工作区与几何 */
+    struct window_ctx win_max;
+    window_create_unmapped(&server, &cli_b, &win_max, "foreign-desc-max");
+    window_map(&server, &win_max, 300, 200);
+    struct woodland_view *view_max = find_view_by_app_id(&server, "foreign-desc-max");
+    assert(view_max != NULL);
+    xdg_toplevel_set_parent(win_max.toplevel, win_c1.toplevel);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+    assert(view_max->parent == view_c1);
+    assert(woodland_view_transition_ok(
+        woodland_view_set_mode(view_max, WOODLAND_VIEW_MODE_MAXIMIZED, wo1->wlr_output)));
+    assert(woodland_output_for_view(view_max) == wo1);
+    assert(view_max->workspace == ws1);
+
     struct exported_ctx exp_mo = {0};
     exp_mo.obj = zxdg_exporter_v2_export_toplevel(cli_a.exporter, win_p.surface);
     zxdg_exported_v2_add_listener(exp_mo.obj, &exported_listener, &exp_mo);
@@ -755,6 +769,14 @@ static int test_two_client_xdg_foreign_v2(void)
     assert(abs((mo_p.x + mo_p.width / 2) - (mo_c1.x + mo_c1.width / 2)) <= 1);
     assert(abs((mo_p.y + mo_p.height / 2) - (mo_c1.y + mo_c1.height / 2)) <= 1);
 
+    assert(view_max->workspace == view_p->workspace);
+    assert(woodland_output_for_view(view_max) == wo2);
+    assert(woodland_view_mode(view_max) == WOODLAND_VIEW_MODE_MAXIMIZED);
+    struct wlr_box mo_max = {0};
+    woodland_view_outer_box(view_max, &mo_max);
+    assert(mo_max.x >= 1280 && mo_max.x + mo_max.width <= 2560);
+
+    window_destroy(&win_max);
     zxdg_imported_v2_destroy(imp_mo.obj);
     zxdg_exported_v2_destroy(exp_mo.obj);
     pump_roundtrip(server.event_loop, server.display, cli_b.disp);
