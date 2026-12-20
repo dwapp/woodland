@@ -215,6 +215,10 @@ struct woodland_view {
     /* 所属输出位掩码（labwc 同款差量闸门，只有跨屏才触发 view_changed 与 enter/leave） */
     uint64_t outputs;
     bool outputs_initialized;
+    /* 已下发给客户端的 xdg_toplevel.configure_bounds 缓存，避免重复 schedule_configure */
+    int32_t bounds_w;
+    int32_t bounds_h;
+    bool bounds_configured;
     struct wlr_foreign_toplevel_handle_v1 *toplevel_handle;
     /* ext-foreign-toplevel-list-v1 的句柄（截图/任务栏客户端用） */
     struct wlr_ext_foreign_toplevel_handle_v1 *ext_toplevel_handle;
@@ -540,6 +544,15 @@ void woodland_view_set_parent(struct woodland_view *view, struct woodland_view *
 
 /** 更新窗口在 foreign-toplevel 中的所属显示器（触发 output_enter/output_leave）。 */
 void woodland_view_update_outputs(struct woodland_view *view);
+
+/** 计算视图当前是否应向 xdg_toplevel 下发 suspended 状态。 */
+bool woodland_view_should_suspend(const struct woodland_view *view);
+/** 按当前可见性差量同步单个视图的 xdg_toplevel suspended 状态。 */
+void woodland_view_sync_suspended(struct woodland_view *view);
+/** 同步所有已映射视图的 xdg_toplevel suspended 状态（切工作区/锁屏/多任务开关时调用）。 */
+void woodland_shell_sync_suspended(struct woodland_server *server);
+/** 差量同步单个视图的 xdg_toplevel.configure_bounds（工作区/切屏/装饰变化时调用）。 */
+void woodland_view_sync_bounds(struct woodland_view *view);
 
 /**
  * 视图此刻是否（部分）落在给定输出上。

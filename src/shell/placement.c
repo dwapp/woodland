@@ -967,6 +967,28 @@ void woodland_view_set_tiled(struct woodland_view *view, uint32_t edges)
     }
 }
 
+void woodland_view_set_constrained(struct woodland_view *view, uint32_t edges)
+{
+    if (!view) {
+        return;
+    }
+#if WOODLAND_HAVE_XWAYLAND
+    if (view->type == WOODLAND_VIEW_XWAYLAND) {
+        return;
+    }
+#endif
+    if (view->xdg_toplevel && view->xdg_toplevel->base) {
+        if (view->xdg_toplevel->scheduled.constrained == edges) {
+            return;
+        }
+        if (view->xdg_toplevel->base->client && view->xdg_toplevel->base->initialized) {
+            wlr_xdg_toplevel_set_constrained(view->xdg_toplevel, edges);
+        } else {
+            view->xdg_toplevel->scheduled.constrained = edges;
+        }
+    }
+}
+
 /* ==================== 尺寸限制 ==================== */
 
 void woodland_view_size_limits(const struct woodland_view *view, int *min_w, int *min_h, int *max_w,
@@ -1141,6 +1163,7 @@ void woodland_shell_handle_output_workarea_change(struct woodland_server *server
         if (woodland_output_for_view(view) != output) {
             continue;
         }
+        woodland_view_sync_bounds(view);
         /* 布局成员的几何已经由上面重排过，浮动那套目标计算会跟它打架。 */
         if (view->workspace &&
             woodland_layout_member_of(&view->workspace->layout, view)) {

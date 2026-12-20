@@ -55,6 +55,11 @@
 #include "window_switcher.h"
 #include "workspace.h"
 
+#define WOODLAND_XDG_SHELL_VERSION 7
+#define WOODLAND_XDG_WM_CAPABILITIES                                                               \
+    (WLR_XDG_TOPLEVEL_WM_CAPABILITIES_WINDOW_MENU | WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MAXIMIZE |    \
+     WLR_XDG_TOPLEVEL_WM_CAPABILITIES_FULLSCREEN | WLR_XDG_TOPLEVEL_WM_CAPABILITIES_MINIMIZE)
+
 /* ==================== 双后端访问器 ==================== */
 
 struct wlr_surface *woodland_view_surface(const struct woodland_view *view)
@@ -255,7 +260,7 @@ struct woodland_view *woodland_view_at(struct woodland_server *server, double lx
  * （与 woodland_view_map 的落位规则同源）。装饰协商在 initial commit 就要给
  * 出模式，那时 map 还没发生，不能只信 view->workspace。
  */
-static struct woodland_workspace *view_target_workspace(const struct woodland_view *view)
+struct woodland_workspace *shell_view_target_workspace(const struct woodland_view *view)
 {
     if (view->workspace) {
         return view->workspace;
@@ -295,7 +300,7 @@ static bool view_is_tiling(const struct woodland_view *view)
     if (view->mapped) {
         return false; /* 已 map 却不成员表：真的不归布局管 */
     }
-    return woodland_layout_view_would_tile(view, view_target_workspace(view));
+    return woodland_layout_view_would_tile(view, shell_view_target_workspace(view));
 }
 
 /* 该窗口现在该不该有服务端装饰 */
@@ -373,6 +378,9 @@ void woodland_view_sync_layout_decoration(struct woodland_view *view)
         if (view->deco->scheduled_mode != want) {
             wlr_xdg_toplevel_decoration_v1_set_mode(view->deco, want);
         }
+    }
+    if (view->xdg_toplevel && view->xdg_toplevel->base && view->xdg_toplevel->base->initialized) {
+        woodland_view_sync_bounds(view);
     }
     woodland_view_sync_visuals(view);
 }
@@ -578,6 +586,10 @@ void woodland_view_unmap(struct woodland_view *view)
     if (view->ssd) {
         woodland_ssd_destroy(view);
     }
+    /* remap 时重新经过 initial_commit，清缓存以保证再次下发最新 bounds */
+    view->bounds_configured = false;
+    view->bounds_w = 0;
+    view->bounds_h = 0;
     /* 焦点回退：此时视图已不在链表里，回退不会再选中它 */
     if (was_focused) {
         woodland_focus_fallback(server);
@@ -662,6 +674,9 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
     struct woodland_view *view = wl_container_of(listener, view, commit);
     struct wlr_xdg_surface *xdg = view->xdg_toplevel->base;
     if (xdg->initial_commit) {
+        /* xdg-shell v5 要求 wm_capabilities 必须在首个 xdg_surface.configure 之前发出 */
+        wlr_xdg_toplevel_set_wm_capabilities(view->xdg_toplevel, WOODLAND_XDG_WM_CAPABILITIES);
+        woodland_view_sync_bounds(view);
         wlr_xdg_toplevel_set_size(view->xdg_toplevel, 0, 0);
         /* initial commit：此时 surface 已 initialized，可以 set_mode 完成 zxdg 协商 */
         if (view->deco) {
@@ -1076,6 +1091,13 @@ static bool shell_pointer_constraint_is_focused(struct woodland_server *server,
     return false;
 }
 
+static void shell_handle_lock_changed(struct wl_listener *listener, void *data)
+{
+    struct woodland_server *server = wl_container_of(listener, server, shell_lock_changed);
+    woodland_shell_sync_suspended(server);
+    (void)data;
+}
+
 /* ==================== init/finish ==================== */
 
 static const struct woodland_shell_ops shell_ops = {
@@ -1098,7 +1120,7 @@ bool woodland_shell_init(struct woodland_server *server)
     wl_signal_init(&server->view_unmapped);
     wl_signal_init(&server->view_changed);
 
-    server->xdg_shell = wlr_xdg_shell_create(server->display, 3);
+    server->xdg_shell = wlr_xdg_shell_create(server->display, WOODLAND_XDG_SHELL_VERSION);
     if (!server->xdg_shell) {
         return false;
     }
@@ -1119,6 +1141,12 @@ bool woodland_shell_init(struct woodland_server *server)
                               server_new_xdg_toplevel, "shell.new_toplevel");
     woodland_listener_connect(&server->new_xdg_popup, &server->xdg_shell->events.new_popup,
                               server_new_xdg_popup, "shell.new_popup");
+    wl_list_init(&server->shell_lock_changed.link);
+    if (server->session_lock) {
+        woodland_listener_connect(&server->shell_lock_changed,
+                                  &server->session_lock->lock_changed,
+                                  shell_handle_lock_changed, "shell.lock_changed");
+    }
     if (server->xdg_decoration_manager) {
         woodland_listener_connect(&server->new_toplevel_decoration,
                                   &server->xdg_decoration_manager->events.new_toplevel_decoration,
@@ -1138,6 +1166,10 @@ bool woodland_shell_init(struct woodland_server *server)
 
 void woodland_shell_finish(struct woodland_server *server)
 {
+    if (server->shell_lock_changed.link.next && server->shell_lock_changed.link.prev) {
+        wl_list_remove(&server->shell_lock_changed.link);
+        wl_list_init(&server->shell_lock_changed.link);
+    }
     if (server->xdg_shell) {
         wl_list_remove(&server->new_xdg_toplevel.link);
         wl_list_remove(&server->new_xdg_popup.link);

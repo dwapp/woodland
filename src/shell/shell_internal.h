@@ -6,6 +6,7 @@
 
 struct woodland_view;
 struct woodland_server;
+struct woodland_workspace;
 struct wlr_box;
 
 /*
@@ -35,6 +36,11 @@ void shell_view_restore_to_geometry(struct woodland_view *view,
 void shell_view_sync_foreign_toplevel_presentation(struct woodland_view *view);
 /** 视图从桌面卸载时静默清理易失瞬时标志（attention / pending_snap_edges）。 */
 void shell_view_reset_detached_state(struct woodland_view *view);
+
+/* ---- shell.c ---- */
+
+/** 解析视图将要落入的工作区（map 后用 view->workspace，map 前按光标所在输出推算）。 */
+struct woodland_workspace *shell_view_target_workspace(const struct woodland_view *view);
 
 /* ---- toplevel_state.c ---- */
 

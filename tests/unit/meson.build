@@ -338,6 +338,20 @@ if wayland_client_dep.found() and wayland_scanner.found() and wp_datadir != ''
       link_with: [protocol_lib, shell_lib, layer_lib, output_lib, cursor_lib, seat_lib, ime_lib, ssd_lib, effect_lib, workspace_lib, session_lock_lib, capture_lib, util_lib, config_lib, trace_lib, dnd_lib] + xwayland_libs)
     test('popup', test_popup, suite: ['unit', 'quick'])
 
+    test_xdg_shell_srcs = ['test_xdg_shell.c']
+    test_xdg_shell_srcs += custom_target('test-xdg-shell-client-header',
+      output: 'test-xdg-shell-client-protocol.h',
+      command: [wayland_scanner, 'client-header', xdg_shell_xml, '@OUTPUT@'])
+    test_xdg_shell_srcs += custom_target('test-xdg-shell-client-code',
+      output: 'test-xdg-shell-protocol.c',
+      command: [wayland_scanner, 'private-code', xdg_shell_xml, '@OUTPUT@'])
+
+    test_xdg_shell = executable('test_xdg_shell', test_xdg_shell_srcs,
+      dependencies: [scene_deps, wayland_server, wayland_client_dep, xkbcommon, cairo, pangocairo],
+      include_directories: woodland_inc,
+      link_with: [protocol_lib, shell_lib, layer_lib, output_lib, cursor_lib, seat_lib, ime_lib, ssd_lib, effect_lib, workspace_lib, session_lock_lib, capture_lib, util_lib, config_lib, trace_lib, dnd_lib] + xwayland_libs)
+    test('xdg_shell', test_xdg_shell, suite: ['unit', 'quick'])
+
     remote_subsurface_xml = meson.project_source_root() / 'protocols' / 'treeland' / 'treeland-remote-subsurface-unstable-v1.xml'
     if fs.exists(remote_subsurface_xml)
       test_remote_subsurface_srcs = ['test_remote_subsurface.c']

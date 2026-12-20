@@ -487,6 +487,9 @@ void woodland_view_update_outputs(struct woodland_view *view)
      */
     if (outputs_changed) {
         woodland_signal_emit(&server->view_changed, view);
+        if (view->mapped) {
+            woodland_view_sync_bounds(view);
+        }
         if (woodland_view_is_fullscreen(view)) {
             woodland_layer_update_top_layer_visibility(server);
         }

@@ -26,9 +26,12 @@
 #include "effect.h"
 #include "focus.h"
 #include "layer.h"
+#include "layout.h"
+#include "multitask_view.h"
 #include "output.h"
 #include "placement.h"
 #include "selfcheck.h"
+#include "session_lock.h"
 #include "shell_internal.h"
 #include "show_desktop.h"
 #include "ssd.h"
@@ -270,6 +273,7 @@ static void view_sync_protocol_presentation(struct woodland_view *view,
             view->xdg_toplevel->scheduled.maximized = is_max;
             view->xdg_toplevel->scheduled.fullscreen = is_full;
         }
+        woodland_view_sync_suspended(view);
     }
 }
 
@@ -343,6 +347,144 @@ void shell_view_reset_detached_state(struct woodland_view *view)
     view->pending_snap_edges = 0;
 }
 
+/* xdg-shell v4/v6/v7: configure_bounds、suspended 与 snap constrained 同步 */
+
+void woodland_view_sync_bounds(struct woodland_view *view)
+{
+    if (!view || !view->server || view->destroying || view->type != WOODLAND_VIEW_XDG ||
+        !view->xdg_toplevel || !view->xdg_toplevel->base) {
+        return;
+    }
+
+    struct woodland_server *server = view->server;
+    struct woodland_output *wo = NULL;
+    if (view->mapped) {
+        wo = woodland_output_for_view(view);
+    } else if (view->parent && view->parent->mapped) {
+        wo = woodland_output_for_view(view->parent);
+    } else if (view->workspace && view->workspace->group && view->workspace->group->output) {
+        wo = view->workspace->group->output;
+    } else if (server->cursor) {
+        wo = woodland_output_at(server, server->cursor->x, server->cursor->y);
+    }
+    if (!wo) {
+        wo = woodland_output_first(server);
+    }
+
+    int32_t bounds_w = 0;
+    int32_t bounds_h = 0;
+    if (wo && wo->wlr_output) {
+        struct wlr_box area = {0};
+        woodland_output_workarea(wo, &area);
+        if (area.width > 0 && area.height > 0) {
+            struct woodland_ssd_margins margins = {0};
+            bool no_margins =
+                (view->tag_kind != WOODLAND_VIEW_TAG_NONE) ||
+                woodland_layout_view_is_tiled(view) ||
+                (!view->mapped &&
+                 woodland_layout_view_would_tile(view, shell_view_target_workspace(view)));
+            if (!no_margins) {
+                woodland_ssd_get_margins_for_mode(view, WOODLAND_VIEW_MODE_NORMAL, &margins);
+            }
+            bounds_w = area.width - margins.left - margins.right;
+            bounds_h = area.height - margins.top - margins.bottom;
+            if (bounds_w < 1) {
+                bounds_w = 1;
+            }
+            if (bounds_h < 1) {
+                bounds_h = 1;
+            }
+        }
+    }
+
+    if (!view->bounds_configured && bounds_w == 0 && bounds_h == 0) {
+        return;
+    }
+    if (view->bounds_configured && view->bounds_w == bounds_w && view->bounds_h == bounds_h) {
+        return;
+    }
+
+    view->bounds_w = bounds_w;
+    view->bounds_h = bounds_h;
+    view->bounds_configured = true;
+    if (view->xdg_toplevel->base->client && view->xdg_toplevel->base->initialized) {
+        wlr_xdg_toplevel_set_bounds(view->xdg_toplevel, bounds_w, bounds_h);
+    } else {
+        view->xdg_toplevel->scheduled.bounds.width = bounds_w;
+        view->xdg_toplevel->scheduled.bounds.height = bounds_h;
+        view->xdg_toplevel->scheduled.fields |= WLR_XDG_TOPLEVEL_CONFIGURE_BOUNDS;
+    }
+}
+
+bool woodland_view_should_suspend(const struct woodland_view *view)
+{
+    if (!view || !view->server || !view->mapped || view->destroying) {
+        return false;
+    }
+    if (view->tag_kind == WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY ||
+        view->tag_kind == WOODLAND_VIEW_TAG_IM_CANDIDATE_PANEL) {
+        return false;
+    }
+    struct woodland_server *server = view->server;
+    if (woodland_session_lock_is_locked(server)) {
+        return true;
+    }
+    if (woodland_window_switcher_preview_view(server, NULL) == view ||
+        woodland_multitask_view_is_active(server)) {
+        return false;
+    }
+    if (woodland_view_is_minimized(view)) {
+        return true;
+    }
+    if (view->tag_kind == WOODLAND_VIEW_TAG_SNAP_MASK) {
+        return false;
+    }
+    if (view->workspace && !woodland_workspace_is_active(view->workspace)) {
+        return true;
+    }
+    return false;
+}
+
+void woodland_view_sync_suspended(struct woodland_view *view)
+{
+    if (!view || view->type != WOODLAND_VIEW_XDG || !view->xdg_toplevel ||
+        !view->xdg_toplevel->base) {
+        return;
+    }
+    bool suspended = woodland_view_should_suspend(view);
+    if (view->xdg_toplevel->scheduled.suspended == suspended) {
+        return;
+    }
+    if (view->xdg_toplevel->base->client && view->xdg_toplevel->base->initialized) {
+        wlr_xdg_toplevel_set_suspended(view->xdg_toplevel, suspended);
+    } else {
+        view->xdg_toplevel->scheduled.suspended = suspended;
+    }
+}
+
+void woodland_shell_sync_suspended(struct woodland_server *server)
+{
+    if (!server || !server->views.next) {
+        return;
+    }
+    struct woodland_view *view;
+    wl_list_for_each(view, &server->views, link)
+    {
+        woodland_view_sync_suspended(view);
+    }
+}
+
+static uint32_t snap_constrained_edges(uint32_t edges)
+{
+    if (edges == WLR_EDGE_LEFT) {
+        return WLR_EDGE_LEFT | WLR_EDGE_TOP | WLR_EDGE_BOTTOM;
+    }
+    if (edges == WLR_EDGE_RIGHT) {
+        return WLR_EDGE_RIGHT | WLR_EDGE_TOP | WLR_EDGE_BOTTOM;
+    }
+    return edges;
+}
+
 enum woodland_view_transition_result
 woodland_view_set_snap(struct woodland_view *view, uint32_t edges,
                        struct woodland_output *output)
@@ -392,6 +534,7 @@ woodland_view_set_snap(struct woodland_view *view, uint32_t edges,
      */
     view_relayout_workspace(view);
     woodland_view_set_tiled(view, edges);
+    woodland_view_set_constrained(view, snap_constrained_edges(edges));
     woodland_view_apply_outer_geometry(view, &tile);
     /*
      * 走统一投影而不是手搓 sync_visuals + emit + selfcheck：贴边不改 mode，
@@ -418,12 +561,14 @@ void woodland_view_clear_snap(struct woodland_view *view)
     }
     bool had_tiled = (view->snapped_edges != 0) ||
                      (view->type == WOODLAND_VIEW_XDG && view->xdg_toplevel &&
-                      view->xdg_toplevel->scheduled.tiled != 0);
+                      (view->xdg_toplevel->scheduled.tiled != 0 ||
+                       view->xdg_toplevel->scheduled.constrained != 0));
     view->snapped_edges = 0;
     view->pending_snap_edges = 0;
     view->snap_saved_geometry = (struct wlr_box){0};
     if (had_tiled) {
         woodland_view_set_tiled(view, 0);
+        woodland_view_set_constrained(view, 0);
         /* 撤掉贴边后窗口可能重新满足 wants_tiling：重建成员表让它回到布局里 */
         view_relayout_workspace(view);
         woodland_selfcheck_schedule(view->server, "snap");
@@ -815,6 +960,8 @@ void woodland_view_move_to_workspace(struct woodland_view *view,
         woodland_signal_emit(&server->view_changed, view);
         woodland_selfcheck_schedule(server, "move_workspace");
     }
+    woodland_view_sync_suspended(view);
+    woodland_view_sync_bounds(view);
 }
 
 enum woodland_view_transition_result

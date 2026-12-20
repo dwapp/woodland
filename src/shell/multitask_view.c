@@ -777,6 +777,7 @@ void woodland_multitask_view_open(struct woodland_server *server)
     }
 
     mv->active = true;
+    woodland_shell_sync_suspended(server);
     mv->selected_workspace = server->active_workspace;
     if (!mv->selected_workspace && server->active_group &&
         !wl_list_empty(&server->active_group->workspaces)) {
@@ -846,6 +847,7 @@ void woodland_multitask_view_close(struct woodland_server *server, bool activate
         }
     }
 
+    woodland_shell_sync_suspended(server);
     woodland_trace_add("multitask", target_view ? target_view->id : 0, "close activate=%d",
                        activate_selected ? 1 : 0);
     woodland_selfcheck_schedule(server, "multitask_close");
