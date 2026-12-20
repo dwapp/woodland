@@ -224,15 +224,20 @@ static void control_handle_set_z_order(struct wl_client *client,
         if (view->always_on_top) {
             wine_set_always_on_top(view, false);
         }
-        if (view->scene_tree) {
-            wlr_scene_node_lower_to_bottom(woodland_view_root_node(view));
-        }
-        wl_list_remove(&view->link);
-        wl_list_insert(view->server->views.prev, &view->link);
-        if (view->server->hooks.xwayland && view->server->hooks.xwayland->restack_view) {
-            view->server->hooks.xwayland->restack_view(view);
-        }
         uint32_t topmost = effective_topmost(view);
+        if (topmost) {
+            /* 仍继承祖先的置顶层：不能把节点压到普通窗口之下，保持与上报的 topmost 一致 */
+            woodland_view_restack(view);
+        } else {
+            if (view->scene_tree) {
+                wlr_scene_node_lower_to_bottom(woodland_view_root_node(view));
+            }
+            wl_list_remove(&view->link);
+            wl_list_insert(view->server->views.prev, &view->link);
+            if (view->server->hooks.xwayland && view->server->hooks.xwayland->restack_view) {
+                view->server->hooks.xwayland->restack_view(view);
+            }
+        }
         control->last_reported_topmost = topmost;
         wm->last_topmost = topmost;
         treeland_wine_window_control_v1_send_configure_stacking(resource, topmost);

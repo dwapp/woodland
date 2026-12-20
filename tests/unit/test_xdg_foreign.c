@@ -772,6 +772,9 @@ static int test_two_client_xdg_foreign_v2(void)
     assert(view_max->workspace == view_p->workspace);
     assert(woodland_output_for_view(view_max) == wo2);
     assert(woodland_view_mode(view_max) == WOODLAND_VIEW_MODE_MAXIMIZED);
+    assert(view_max->presentation.restore_geometry_valid);
+    assert(view_max->presentation.restore_geometry.x >= 1280 &&
+           view_max->presentation.restore_geometry.x < 2560);
     struct wlr_box mo_max = {0};
     woodland_view_outer_box(view_max, &mo_max);
     assert(mo_max.x >= 1280 && mo_max.x + mo_max.width <= 2560);
@@ -779,6 +782,71 @@ static int test_two_client_xdg_foreign_v2(void)
     window_destroy(&win_max);
     zxdg_imported_v2_destroy(imp_mo.obj);
     zxdg_exported_v2_destroy(exp_mo.obj);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+
+    /* 6e. 不等宽双输出：宽屏上的最大化对话框挂到窄屏父窗口时，其未等待 commit 的嵌套子窗口也须迁入窄屏 */
+    wo2->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 2560, .height = 720};
+    wo2->usable_area_valid = true;
+
+    struct window_ctx win_wide_p, win_wide_max, win_wide_child;
+    window_create_unmapped(&server, &cli_a, &win_wide_p, "foreign-narrow-parent");
+    window_map(&server, &win_wide_p, 400, 300);
+    struct woodland_view *view_narrow_p = find_view_by_app_id(&server, "foreign-narrow-parent");
+    assert(view_narrow_p != NULL);
+    assert(woodland_view_move_to_output(view_narrow_p, wo1) != WOODLAND_VIEW_TRANSITION_REJECTED);
+
+    window_create_unmapped(&server, &cli_b, &win_wide_max, "foreign-wide-max");
+    window_map(&server, &win_wide_max, 2560, 720);
+    struct woodland_view *view_wide_max = find_view_by_app_id(&server, "foreign-wide-max");
+    assert(view_wide_max != NULL);
+    assert(woodland_view_move_to_output(view_wide_max, wo2) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(woodland_view_transition_ok(
+        woodland_view_set_mode(view_wide_max, WOODLAND_VIEW_MODE_MAXIMIZED, wo2->wlr_output)));
+    /* 重新提交 2560x720 模拟客户端已在宽屏提交最大化尺寸 */
+    if (win_wide_max.buffer) {
+        wl_buffer_destroy(win_wide_max.buffer);
+        win_wide_max.buffer = NULL;
+    }
+    window_map(&server, &win_wide_max, 2560, 720);
+
+    window_create_unmapped(&server, &cli_b, &win_wide_child, "foreign-wide-child");
+    window_map(&server, &win_wide_child, 300, 200);
+    struct woodland_view *view_wide_child = find_view_by_app_id(&server, "foreign-wide-child");
+    assert(view_wide_child != NULL);
+    assert(woodland_view_move_to_output(view_wide_child, wo2) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    xdg_toplevel_set_parent(win_wide_child.toplevel, win_wide_max.toplevel);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+    assert(view_wide_child->parent == view_wide_max);
+
+    /* 不等待 view_wide_max 缩小提交，直接挂到窄屏父窗口上 */
+    struct exported_ctx exp_unequal = {0};
+    exp_unequal.obj = zxdg_exporter_v2_export_toplevel(cli_a.exporter, win_wide_p.surface);
+    zxdg_exported_v2_add_listener(exp_unequal.obj, &exported_listener, &exp_unequal);
+    pump_roundtrip(server.event_loop, server.display, cli_a.disp);
+    assert(exp_unequal.got_handle);
+
+    struct imported_ctx imp_unequal = {0};
+    imp_unequal.obj = zxdg_importer_v2_import_toplevel(cli_b.importer, exp_unequal.handle);
+    zxdg_imported_v2_add_listener(imp_unequal.obj, &imported_listener, &imp_unequal);
+    zxdg_imported_v2_set_parent_of(imp_unequal.obj, win_wide_max.surface);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+
+    assert(view_wide_max->parent == view_narrow_p);
+    assert(view_wide_max->workspace == view_narrow_p->workspace);
+    assert(view_wide_max->presentation.restore_geometry_valid);
+    assert(view_wide_max->presentation.restore_geometry.x < 1280);
+    assert(view_wide_child->workspace == view_narrow_p->workspace);
+    assert(woodland_output_for_view(view_wide_child) == wo1);
+    struct wlr_box narrow_child_box = {0};
+    woodland_view_outer_box(view_wide_child, &narrow_child_box);
+    assert(narrow_child_box.x >= 0 && narrow_child_box.x + narrow_child_box.width <= 1280);
+
+    zxdg_imported_v2_destroy(imp_unequal.obj);
+    zxdg_exported_v2_destroy(exp_unequal.obj);
+    window_destroy(&win_wide_child);
+    window_destroy(&win_wide_max);
+    window_destroy(&win_wide_p);
+    pump_roundtrip(server.event_loop, server.display, cli_a.disp);
     pump_roundtrip(server.event_loop, server.display, cli_b.disp);
 
     /* 7. 销毁导出方父窗口 P -> 导入方收到 destroyed 且子窗口 parent 清空 */
