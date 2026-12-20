@@ -835,6 +835,8 @@ static int test_two_client_xdg_foreign_v2(void)
     assert(view_wide_max->workspace == view_narrow_p->workspace);
     assert(view_wide_max->presentation.restore_geometry_valid);
     assert(view_wide_max->presentation.restore_geometry.x < 1280);
+    /* 宽屏保存的 2560x720 恢复几何迁到窄屏后须贴边约束，避免右缘/关闭按钮出屏 */
+    assert(view_wide_max->presentation.restore_geometry.x >= 0);
     assert(view_wide_child->workspace == view_narrow_p->workspace);
     assert(woodland_output_for_view(view_wide_child) == wo1);
     struct wlr_box narrow_child_box = {0};
