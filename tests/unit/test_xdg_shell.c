@@ -477,114 +477,6 @@ static struct wl_buffer *create_shm_buffer(struct wl_shm *shm, int width, int he
     return buf;
 }
 
-struct client_window {
-    struct wl_surface *surface;
-    struct xdg_surface *xdg_surface;
-    struct xdg_toplevel *toplevel;
-    struct wl_buffer *buffer;
-    struct toplevel_record rec;
-    struct woodland_view *view;
-};
-
-static struct woodland_view *find_newest_view(struct woodland_server *server)
-{
-    struct woodland_view *best = NULL;
-    struct woodland_view *it;
-    wl_list_for_each(it, &server->views, link)
-    {
-        if (!best || it->id > best->id) {
-            best = it;
-        }
-    }
-    return best;
-}
-
-static void create_mapped_window(struct woodland_server *server, struct wl_display *client_display,
-                                 struct client_state *state, int w, int h,
-                                 struct client_window *win)
-{
-    memset(win, 0, sizeof(*win));
-    win->surface = wl_compositor_create_surface(state->compositor);
-    wl_surface_add_listener(win->surface, &wl_surface_listener, &win->rec);
-    win->xdg_surface = xdg_wm_base_get_xdg_surface(state->wm_base, win->surface);
-    xdg_surface_add_listener(win->xdg_surface, &surface_listener, &win->rec);
-    win->toplevel = xdg_surface_get_toplevel(win->xdg_surface);
-    xdg_toplevel_add_listener(win->toplevel, &toplevel_listener, &win->rec);
-
-    wl_surface_commit(win->surface);
-    pump_roundtrip(server, client_display);
-
-    win->buffer = create_shm_buffer(state->shm, w, h);
-    wl_surface_attach(win->surface, win->buffer, 0, 0);
-    wl_surface_commit(win->surface);
-    pump_roundtrip(server, client_display);
-
-    assert(!wl_list_empty(&server->views));
-    win->view = find_newest_view(server);
-    assert(win->view != NULL && win->view->mapped);
-}
-
-static void destroy_client_window(struct client_window *win)
-{
-    if (win->toplevel) {
-        xdg_toplevel_destroy(win->toplevel);
-    }
-    if (win->xdg_surface) {
-        xdg_surface_destroy(win->xdg_surface);
-    }
-    if (win->surface) {
-        wl_surface_destroy(win->surface);
-    }
-    if (win->buffer) {
-        wl_buffer_destroy(win->buffer);
-    }
-}
-
-/* 以指定 xdg_wm_base bind 版本上限再连一个客户端（低版本门控用例） */
-static struct wl_display *connect_client(struct woodland_server *server, uint32_t wm_base_cap,
-                                         struct client_state *state)
-{
-    memset(state, 0, sizeof(*state));
-    state->wm_base_bind_cap = wm_base_cap;
-
-    int fds[2];
-    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0);
-    struct wl_client *client = wl_client_create(server->display, fds[0]);
-    assert(client != NULL);
-    struct wl_display *disp = wl_display_connect_to_fd(fds[1]);
-    assert(disp != NULL);
-
-    state->registry = wl_display_get_registry(disp);
-    assert(state->registry != NULL);
-    wl_registry_add_listener(state->registry, &registry_listener, state);
-    pump_roundtrip(server, disp);
-    assert(state->wm_base != NULL);
-    xdg_wm_base_add_listener(state->wm_base, &wm_base_listener, NULL);
-    return disp;
-}
-
-static void disconnect_client(struct woodland_server *server, struct client_state *state,
-                              struct wl_display *disp)
-{
-    if (state->wm_base) {
-        xdg_wm_base_destroy(state->wm_base);
-    }
-    if (state->seat) {
-        wl_seat_destroy(state->seat);
-    }
-    if (state->shm) {
-        wl_shm_destroy(state->shm);
-    }
-    if (state->compositor) {
-        wl_compositor_destroy(state->compositor);
-    }
-    if (state->registry) {
-        wl_registry_destroy(state->registry);
-    }
-    pump_roundtrip(server, disp);
-    wl_display_disconnect(disp);
-}
-
 /* ==================== popup reposition 测试辅助 ==================== */
 
 struct popup_record {
@@ -793,6 +685,115 @@ static void destroy_client_popup(struct client_popup *pop)
     if (pop->buffer) {
         wl_buffer_destroy(pop->buffer);
     }
+}
+
+
+struct client_window {
+    struct wl_surface *surface;
+    struct xdg_surface *xdg_surface;
+    struct xdg_toplevel *toplevel;
+    struct wl_buffer *buffer;
+    struct toplevel_record rec;
+    struct woodland_view *view;
+};
+
+static struct woodland_view *find_newest_view(struct woodland_server *server)
+{
+    struct woodland_view *best = NULL;
+    struct woodland_view *it;
+    wl_list_for_each(it, &server->views, link)
+    {
+        if (!best || it->id > best->id) {
+            best = it;
+        }
+    }
+    return best;
+}
+
+static void create_mapped_window(struct woodland_server *server, struct wl_display *client_display,
+                                 struct client_state *state, int w, int h,
+                                 struct client_window *win)
+{
+    memset(win, 0, sizeof(*win));
+    win->surface = wl_compositor_create_surface(state->compositor);
+    wl_surface_add_listener(win->surface, &wl_surface_listener, &win->rec);
+    win->xdg_surface = xdg_wm_base_get_xdg_surface(state->wm_base, win->surface);
+    xdg_surface_add_listener(win->xdg_surface, &surface_listener, &win->rec);
+    win->toplevel = xdg_surface_get_toplevel(win->xdg_surface);
+    xdg_toplevel_add_listener(win->toplevel, &toplevel_listener, &win->rec);
+
+    wl_surface_commit(win->surface);
+    pump_roundtrip(server, client_display);
+
+    win->buffer = create_shm_buffer(state->shm, w, h);
+    wl_surface_attach(win->surface, win->buffer, 0, 0);
+    wl_surface_commit(win->surface);
+    pump_roundtrip(server, client_display);
+
+    assert(!wl_list_empty(&server->views));
+    win->view = find_newest_view(server);
+    assert(win->view != NULL && win->view->mapped);
+}
+
+static void destroy_client_window(struct client_window *win)
+{
+    if (win->toplevel) {
+        xdg_toplevel_destroy(win->toplevel);
+    }
+    if (win->xdg_surface) {
+        xdg_surface_destroy(win->xdg_surface);
+    }
+    if (win->surface) {
+        wl_surface_destroy(win->surface);
+    }
+    if (win->buffer) {
+        wl_buffer_destroy(win->buffer);
+    }
+}
+
+/* 以指定 xdg_wm_base bind 版本上限再连一个客户端（低版本门控用例） */
+static struct wl_display *connect_client(struct woodland_server *server, uint32_t wm_base_cap,
+                                         struct client_state *state)
+{
+    memset(state, 0, sizeof(*state));
+    state->wm_base_bind_cap = wm_base_cap;
+
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0);
+    struct wl_client *client = wl_client_create(server->display, fds[0]);
+    assert(client != NULL);
+    struct wl_display *disp = wl_display_connect_to_fd(fds[1]);
+    assert(disp != NULL);
+
+    state->registry = wl_display_get_registry(disp);
+    assert(state->registry != NULL);
+    wl_registry_add_listener(state->registry, &registry_listener, state);
+    pump_roundtrip(server, disp);
+    assert(state->wm_base != NULL);
+    xdg_wm_base_add_listener(state->wm_base, &wm_base_listener, NULL);
+    return disp;
+}
+
+static void disconnect_client(struct woodland_server *server, struct client_state *state,
+                              struct wl_display *disp)
+{
+    if (state->wm_base) {
+        xdg_wm_base_destroy(state->wm_base);
+    }
+    if (state->seat) {
+        wl_seat_destroy(state->seat);
+    }
+    if (state->shm) {
+        wl_shm_destroy(state->shm);
+    }
+    if (state->compositor) {
+        wl_compositor_destroy(state->compositor);
+    }
+    if (state->registry) {
+        wl_registry_destroy(state->registry);
+    }
+    pump_roundtrip(server, disp);
+    wl_display_disconnect(disp);
 }
 
 int main(void)
@@ -1253,125 +1254,10 @@ int main(void)
     assert(win1.rec.bounds_w == 640);
     assert(win1.rec.bounds_h == 480);
 
-    /* 9. 垂直堆叠双屏：CSD 最大化窗口加 SSD 时旧 buffer 临时压到下方屏，
-     *    客户端提交缩小后的 buffer 后必须清除过期输出成员。 */
-    struct wlr_output *out3 = wlr_headless_add_output(server.backend, 800, 600);
-    assert(out3 != NULL);
-    wl_signal_emit_mutable(&server.backend->events.new_output, out3);
-    wlr_output_layout_add(server.output_layout, out3, 0, 600);
-    struct woodland_output *wo3 = NULL;
-    wl_list_for_each(wo_it, &server.outputs, link)
-    {
-        if (wo_it->wlr_output == out3) {
-            wo3 = wo_it;
-            break;
-        }
-    }
-    assert(wo3 != NULL);
-    wo->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 800, .height = 600};
-    wo->usable_area_valid = true;
-    wo3->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 800, .height = 600};
-    wo3->usable_area_valid = true;
-
-    wlr_scene_node_set_position(&win1.view->scene_tree->node, 0, 0);
-    woodland_view_update_outputs(win1.view);
-    assert(woodland_view_transition_ok(woodland_view_set_maximized(win1.view, true)));
-    pump_roundtrip(&server, client_display);
-    assert(win1.rec.width == 800 && win1.rec.height == 600);
-
-    struct wl_buffer *max_buf = create_shm_buffer(state.shm, 800, 600);
-    wl_surface_attach(win1.surface, max_buf, 0, 0);
-    wl_surface_commit(win1.surface);
-    pump_roundtrip(&server, client_display);
-    assert(win1.view->outputs == wo->id_bit);
-
-    struct deco_record stack_deco_rec = {0};
-    struct zxdg_toplevel_decoration_v1 *stack_deco =
-        zxdg_decoration_manager_v1_get_toplevel_decoration(state.deco_mgr, win1.toplevel);
-    assert(stack_deco != NULL);
-    zxdg_toplevel_decoration_v1_add_listener(stack_deco, &deco_listener, &stack_deco_rec);
-    zxdg_toplevel_decoration_v1_set_mode(stack_deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
-    pump_roundtrip(&server, client_display);
-    assert(win1.rec.height < 600);
-    assert((win1.view->outputs & wo3->id_bit) != 0);
-
-    struct wl_buffer *resized_buf = create_shm_buffer(state.shm, win1.rec.width, win1.rec.height);
-    wl_surface_attach(win1.surface, resized_buf, 0, 0);
-    wl_surface_commit(win1.surface);
-    pump_roundtrip(&server, client_display);
-    assert((win1.view->outputs & wo3->id_bit) == 0);
-    assert(win1.view->outputs == wo->id_bit);
-
-    zxdg_toplevel_decoration_v1_destroy(stack_deco);
-    wl_buffer_destroy(resized_buf);
-    wl_buffer_destroy(max_buf);
-
-    /* 10. 低版本 bind 门控：v4 只收 configure_bounds，v3 两者都不收，
-     *     且后续 bounds/suspended 同步不得让低版本客户端报错或崩溃。
-     *     广播版本仍为 7，门控由 wlroots 按资源版本发送（wlr_xdg_toplevel.c）。 */
-    struct client_state v4_state;
-    struct wl_display *v4_disp = connect_client(&server, 4, &v4_state);
-    assert(v4_state.wm_base_version == 7);
-    assert(wl_proxy_get_version((struct wl_proxy *)v4_state.wm_base) == 4);
-
-    struct client_window v4_win;
-    create_mapped_window(&server, v4_disp, &v4_state, 200, 150, &v4_win);
-    assert(v4_win.rec.configured);
-    assert(v4_win.rec.bounds_count >= 1);
-    assert(v4_win.rec.bounds_w > 0 && v4_win.rec.bounds_h > 0);
-    assert(v4_win.rec.wm_caps_seq == 0);
-    assert(wl_display_get_error(v4_disp) == 0);
-
-    /* workarea 收缩后 v4 客户端收到刷新后的 bounds（高度同步减少） */
-    int32_t v4_bounds_h = v4_win.rec.bounds_h;
-    int v4_bounds_count = v4_win.rec.bounds_count;
-    struct woodland_output *v4_wo = woodland_output_for_view(v4_win.view);
-    assert(v4_wo != NULL);
-    v4_wo->usable_area.height -= 50;
-    woodland_shell_handle_output_workarea_change(&server, v4_wo);
-    pump_roundtrip(&server, v4_disp);
-    assert(v4_win.rec.bounds_count == v4_bounds_count + 1);
-    assert(v4_win.rec.bounds_h == v4_bounds_h - 50);
-    assert(v4_win.rec.wm_caps_seq == 0);
-
-    /* v6 suspended 对 v4 客户端不可见 */
-    woodland_view_set_minimized(v4_win.view, true);
-    pump_roundtrip(&server, v4_disp);
-    assert(!v4_win.rec.suspended);
-    woodland_view_set_minimized(v4_win.view, false);
-    pump_roundtrip(&server, v4_disp);
-    assert(wl_display_get_error(v4_disp) == 0);
-
-    destroy_client_window(&v4_win);
-    disconnect_client(&server, &v4_state, v4_disp);
-
-    struct client_state v3_state;
-    struct wl_display *v3_disp = connect_client(&server, 3, &v3_state);
-    assert(v3_state.wm_base_version == 7);
-    assert(wl_proxy_get_version((struct wl_proxy *)v3_state.wm_base) == 3);
-
-    struct client_window v3_win;
-    create_mapped_window(&server, v3_disp, &v3_state, 200, 150, &v3_win);
-    assert(v3_win.rec.configured);
-    assert(v3_win.rec.bounds_count == 0);
-    assert(v3_win.rec.wm_caps_seq == 0);
-    assert(wl_display_get_error(v3_disp) == 0);
-
-    /* 服务端后续 bounds/suspended 同步对 v3 客户端仍不发新事件、不报错 */
-    woodland_view_sync_bounds(v3_win.view);
-    woodland_view_set_minimized(v3_win.view, true);
-    pump_roundtrip(&server, v3_disp);
-    assert(v3_win.rec.bounds_count == 0);
-    assert(v3_win.rec.wm_caps_seq == 0);
-    assert(!v3_win.rec.suspended);
-    woodland_view_set_minimized(v3_win.view, false);
-    pump_roundtrip(&server, v3_disp);
-    assert(wl_display_get_error(v3_disp) == 0);
-
-    destroy_client_window(&v3_win);
-    disconnect_client(&server, &v3_state, v3_disp);
-    /* 11. popup reposition 与 reactive 重新约束 */
-    /* 第 10 节把 wo 的 usable_area 高度减了 50 且未恢复，这里复位到 800x600 */
+    /* 11. popup reposition 与 reactive 重新约束（执行顺序在 9/10 之前：
+     *     为避免与 #159 第 10 节的插入点冲突而前置；本节自带状态复位，
+     *     且不触碰 win1，第 9/10 节的 setup 不受影响） */
+    /* 第 8 节结束时 wo 的 usable_area 高度为 550，这里复位到 800x600 */
     wo->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 800, .height = 600};
     wo->usable_area_valid = true;
     struct client_window pwin;
@@ -1651,6 +1537,124 @@ int main(void)
     pump_roundtrip(&server, client_display);
     assert(wl_display_get_error(client_display) == 0);
 
+
+    /* 9. 垂直堆叠双屏：CSD 最大化窗口加 SSD 时旧 buffer 临时压到下方屏，
+     *    客户端提交缩小后的 buffer 后必须清除过期输出成员。 */
+    struct wlr_output *out3 = wlr_headless_add_output(server.backend, 800, 600);
+    assert(out3 != NULL);
+    wl_signal_emit_mutable(&server.backend->events.new_output, out3);
+    wlr_output_layout_add(server.output_layout, out3, 0, 600);
+    struct woodland_output *wo3 = NULL;
+    wl_list_for_each(wo_it, &server.outputs, link)
+    {
+        if (wo_it->wlr_output == out3) {
+            wo3 = wo_it;
+            break;
+        }
+    }
+    assert(wo3 != NULL);
+    wo->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 800, .height = 600};
+    wo->usable_area_valid = true;
+    wo3->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 800, .height = 600};
+    wo3->usable_area_valid = true;
+
+    wlr_scene_node_set_position(&win1.view->scene_tree->node, 0, 0);
+    woodland_view_update_outputs(win1.view);
+    assert(woodland_view_transition_ok(woodland_view_set_maximized(win1.view, true)));
+    pump_roundtrip(&server, client_display);
+    assert(win1.rec.width == 800 && win1.rec.height == 600);
+
+    struct wl_buffer *max_buf = create_shm_buffer(state.shm, 800, 600);
+    wl_surface_attach(win1.surface, max_buf, 0, 0);
+    wl_surface_commit(win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->outputs == wo->id_bit);
+
+    struct deco_record stack_deco_rec = {0};
+    struct zxdg_toplevel_decoration_v1 *stack_deco =
+        zxdg_decoration_manager_v1_get_toplevel_decoration(state.deco_mgr, win1.toplevel);
+    assert(stack_deco != NULL);
+    zxdg_toplevel_decoration_v1_add_listener(stack_deco, &deco_listener, &stack_deco_rec);
+    zxdg_toplevel_decoration_v1_set_mode(stack_deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    pump_roundtrip(&server, client_display);
+    assert(win1.rec.height < 600);
+    assert((win1.view->outputs & wo3->id_bit) != 0);
+
+    struct wl_buffer *resized_buf = create_shm_buffer(state.shm, win1.rec.width, win1.rec.height);
+    wl_surface_attach(win1.surface, resized_buf, 0, 0);
+    wl_surface_commit(win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert((win1.view->outputs & wo3->id_bit) == 0);
+    assert(win1.view->outputs == wo->id_bit);
+
+    zxdg_toplevel_decoration_v1_destroy(stack_deco);
+    wl_buffer_destroy(resized_buf);
+    wl_buffer_destroy(max_buf);
+
+    /* 10. 低版本 bind 门控：v4 只收 configure_bounds，v3 两者都不收，
+     *     且后续 bounds/suspended 同步不得让低版本客户端报错或崩溃。
+     *     广播版本仍为 7，门控由 wlroots 按资源版本发送（wlr_xdg_toplevel.c）。 */
+    struct client_state v4_state;
+    struct wl_display *v4_disp = connect_client(&server, 4, &v4_state);
+    assert(v4_state.wm_base_version == 7);
+    assert(wl_proxy_get_version((struct wl_proxy *)v4_state.wm_base) == 4);
+
+    struct client_window v4_win;
+    create_mapped_window(&server, v4_disp, &v4_state, 200, 150, &v4_win);
+    assert(v4_win.rec.configured);
+    assert(v4_win.rec.bounds_count >= 1);
+    assert(v4_win.rec.bounds_w > 0 && v4_win.rec.bounds_h > 0);
+    assert(v4_win.rec.wm_caps_seq == 0);
+    assert(wl_display_get_error(v4_disp) == 0);
+
+    /* workarea 收缩后 v4 客户端收到刷新后的 bounds（高度同步减少） */
+    int32_t v4_bounds_h = v4_win.rec.bounds_h;
+    int v4_bounds_count = v4_win.rec.bounds_count;
+    struct woodland_output *v4_wo = woodland_output_for_view(v4_win.view);
+    assert(v4_wo != NULL);
+    v4_wo->usable_area.height -= 50;
+    woodland_shell_handle_output_workarea_change(&server, v4_wo);
+    pump_roundtrip(&server, v4_disp);
+    assert(v4_win.rec.bounds_count == v4_bounds_count + 1);
+    assert(v4_win.rec.bounds_h == v4_bounds_h - 50);
+    assert(v4_win.rec.wm_caps_seq == 0);
+
+    /* v6 suspended 对 v4 客户端不可见 */
+    woodland_view_set_minimized(v4_win.view, true);
+    pump_roundtrip(&server, v4_disp);
+    assert(!v4_win.rec.suspended);
+    woodland_view_set_minimized(v4_win.view, false);
+    pump_roundtrip(&server, v4_disp);
+    assert(wl_display_get_error(v4_disp) == 0);
+
+    destroy_client_window(&v4_win);
+    disconnect_client(&server, &v4_state, v4_disp);
+
+    struct client_state v3_state;
+    struct wl_display *v3_disp = connect_client(&server, 3, &v3_state);
+    assert(v3_state.wm_base_version == 7);
+    assert(wl_proxy_get_version((struct wl_proxy *)v3_state.wm_base) == 3);
+
+    struct client_window v3_win;
+    create_mapped_window(&server, v3_disp, &v3_state, 200, 150, &v3_win);
+    assert(v3_win.rec.configured);
+    assert(v3_win.rec.bounds_count == 0);
+    assert(v3_win.rec.wm_caps_seq == 0);
+    assert(wl_display_get_error(v3_disp) == 0);
+
+    /* 服务端后续 bounds/suspended 同步对 v3 客户端仍不发新事件、不报错 */
+    woodland_view_sync_bounds(v3_win.view);
+    woodland_view_set_minimized(v3_win.view, true);
+    pump_roundtrip(&server, v3_disp);
+    assert(v3_win.rec.bounds_count == 0);
+    assert(v3_win.rec.wm_caps_seq == 0);
+    assert(!v3_win.rec.suspended);
+    woodland_view_set_minimized(v3_win.view, false);
+    pump_roundtrip(&server, v3_disp);
+    assert(wl_display_get_error(v3_disp) == 0);
+
+    destroy_client_window(&v3_win);
+    disconnect_client(&server, &v3_state, v3_disp);
     /* 清理客户端代理 */
     destroy_client_window(&priv_win);
     destroy_client_window(&win1);
