@@ -673,6 +673,13 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
 {
     struct woodland_view *view = wl_container_of(listener, view, commit);
     struct wlr_xdg_surface *xdg = view->xdg_toplevel->base;
+    if (view->deco_pending_reset) {
+        view->deco_pending_reset = false;
+        if (!view->deco) {
+            view->deco_csd = true;
+            woodland_view_sync_layout_decoration(view);
+        }
+    }
     if (xdg->initial_commit) {
         /* xdg-shell v5 要求 wm_capabilities 必须在首个 xdg_surface.configure 之前发出 */
         wlr_xdg_toplevel_set_wm_capabilities(view->xdg_toplevel, WOODLAND_XDG_WM_CAPABILITIES);
@@ -1008,6 +1015,9 @@ static void deco_destroy(struct wl_listener *listener, void *data)
         view->deco_registered = false;
     }
     view->deco = NULL;
+    if (!view->destroying) {
+        view->deco_pending_reset = true;
+    }
     (void)data;
 }
 
@@ -1027,6 +1037,7 @@ static void server_new_toplevel_decoration(struct wl_listener *listener, void *d
 
     /* 注册 mode 请求与销毁监听 */
     view->deco = deco;
+    view->deco_pending_reset = false;
     woodland_listener_connect(&view->deco_request_mode, &deco->events.request_mode,
                               deco_request_mode, "shell.request_mode");
     woodland_listener_connect(&view->deco_destroy, &deco->events.destroy, deco_destroy,

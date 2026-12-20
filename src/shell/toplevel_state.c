@@ -487,9 +487,6 @@ void woodland_view_update_outputs(struct woodland_view *view)
      */
     if (outputs_changed) {
         woodland_signal_emit(&server->view_changed, view);
-        if (view->mapped) {
-            woodland_view_sync_bounds(view);
-        }
         if (woodland_view_is_fullscreen(view)) {
             woodland_layer_update_top_layer_visibility(server);
         }
@@ -507,6 +504,9 @@ void woodland_view_update_outputs(struct woodland_view *view)
                 }
             }
         }
+    }
+    if (view->mapped) {
+        woodland_view_sync_bounds(view);
     }
 
     /* 3. X11 滤波与 SSD 缩放：内部自带有 scale 比对闸门 */

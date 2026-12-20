@@ -695,8 +695,57 @@ int main(void)
     woodland_ssd_get_margins_for_mode(win1.view, WOODLAND_VIEW_MODE_NORMAL, &deco_margins);
     assert(win1.rec.bounds_w == 800 - deco_margins.left - deco_margins.right);
     assert(win1.rec.bounds_h == 550 - deco_margins.top - deco_margins.bottom);
+
+    /* 6b. SSD 覆盖值变更（隐藏标题栏）刷新 bounds，纯改色不发多余 configure_bounds */
+    win1.view->ssd_overrides.titlebar_set = true;
+    win1.view->ssd_overrides.titlebar_hidden = true;
+    struct woodland_ssd_margins hidden_margins = {0};
+    woodland_ssd_get_margins_for_mode(win1.view, WOODLAND_VIEW_MODE_NORMAL, &hidden_margins);
+    assert(hidden_margins.top < deco_margins.top);
+    woodland_ssd_deco_changed(win1.view);
+    pump_roundtrip(&server, client_display);
+    assert(win1.rec.bounds_w == 800 - hidden_margins.left - hidden_margins.right);
+    assert(win1.rec.bounds_h == 550 - hidden_margins.top - hidden_margins.bottom);
+
+    prev_bounds_count = win1.rec.bounds_count;
+    win1.view->ssd_overrides.border_set = true;
+    win1.view->ssd_overrides.border_width = hidden_margins.left;
+    win1.view->ssd_overrides.border_rgba = 0x112233ff;
+    woodland_ssd_deco_changed(win1.view);
+    pump_roundtrip(&server, client_display);
+    assert(win1.rec.bounds_count == prev_bounds_count);
+
+    win1.view->ssd_overrides = (struct woodland_ssd_overrides){0};
+    woodland_ssd_deco_changed(win1.view);
+    pump_roundtrip(&server, client_display);
+    assert(win1.rec.bounds_w == 800 - deco_margins.left - deco_margins.right);
+    assert(win1.rec.bounds_h == 550 - deco_margins.top - deco_margins.bottom);
+
+    /* 6c. 销毁 decoration 后等待下次 commit 才退回 CSD；若在 commit 前重建则保留 SSD */
     zxdg_toplevel_decoration_v1_destroy(deco);
     pump_roundtrip(&server, client_display);
+    assert(win1.view->ssd != NULL);
+
+    struct deco_record deco_rec2 = {0};
+    struct zxdg_toplevel_decoration_v1 *deco2 =
+        zxdg_decoration_manager_v1_get_toplevel_decoration(state.deco_mgr, win1.toplevel);
+    assert(deco2 != NULL);
+    zxdg_toplevel_decoration_v1_add_listener(deco2, &deco_listener, &deco_rec2);
+    zxdg_toplevel_decoration_v1_set_mode(deco2, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    wl_surface_commit(win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->ssd != NULL);
+    assert(!win1.view->deco_csd);
+
+    zxdg_toplevel_decoration_v1_destroy(deco2);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->ssd != NULL);
+    wl_surface_commit(win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->ssd == NULL);
+    assert(win1.view->deco_csd);
+    assert(win1.rec.bounds_w == 800);
+    assert(win1.rec.bounds_h == 550);
 
     /* 7. zwlr_layer_shell_v1 v5：角落锚定表面 via set_exclusive_edge 消歧独占边 */
     struct wl_surface *layer_surf = wl_compositor_create_surface(state.compositor);
@@ -720,11 +769,53 @@ int main(void)
     pump_roundtrip(&server, client_display);
     assert(wl_display_get_error(client_display) == 0);
     assert(wo->usable_area.height == 600 - 40);
-
-    /* 清理客户端代理 */
     zwlr_layer_surface_v1_destroy(ls);
     wl_surface_destroy(layer_surf);
     wl_buffer_destroy(layer_buf);
+    pump_roundtrip(&server, client_display);
+
+    /* 8. 跨屏接缝拖动：相交输出集合不变但中心输出切换时，bounds 仍需更新 */
+    struct wlr_output *out2 = wlr_headless_add_output(server.backend, 640, 480);
+    assert(out2 != NULL);
+    wl_signal_emit_mutable(&server.backend->events.new_output, out2);
+    wlr_output_layout_add(server.output_layout, out2, 800, 0);
+    struct woodland_output *wo2 = NULL;
+    struct woodland_output *wo_it;
+    wl_list_for_each(wo_it, &server.outputs, link)
+    {
+        if (wo_it->wlr_output == out2) {
+            wo2 = wo_it;
+            break;
+        }
+    }
+    assert(wo2 != NULL);
+    wo->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 800, .height = 550};
+    wo->usable_area_valid = true;
+    wo2->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 640, .height = 480};
+    wo2->usable_area_valid = true;
+
+    struct wlr_box win1_content = {0};
+    woodland_view_content_box(win1.view, &win1_content);
+    assert(win1_content.width >= 100);
+    wlr_scene_node_set_position(&win1.view->scene_tree->node, 800 - win1_content.width / 2 - 20,
+                                100);
+    woodland_view_update_outputs(win1.view);
+    pump_roundtrip(&server, client_display);
+    uint64_t straddle_outputs = win1.view->outputs;
+    assert(woodland_output_for_view(win1.view) == wo);
+    assert(win1.rec.bounds_w == 800);
+    assert(win1.rec.bounds_h == 550);
+
+    wlr_scene_node_set_position(&win1.view->scene_tree->node, 800 - win1_content.width / 2 + 20,
+                                100);
+    woodland_view_update_outputs(win1.view);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->outputs == straddle_outputs);
+    assert(woodland_output_for_view(win1.view) == wo2);
+    assert(win1.rec.bounds_w == 640);
+    assert(win1.rec.bounds_h == 480);
+
+    /* 清理客户端代理 */
     destroy_client_window(&priv_win);
     destroy_client_window(&win1);
     zwlr_layer_shell_v1_destroy(state.layer_shell);

@@ -1023,6 +1023,7 @@ void woodland_ssd_deco_changed(struct woodland_view *view)
     ssd->pressed_part = WOODLAND_SSD_NONE;
     woodland_ssd_update(view); /* layout + apply_state + set_active */
     ssd_update_buttons(ssd);
+    woodland_view_sync_bounds(view);
 }
 
 void woodland_ssd_set_active(struct woodland_view *view, bool active)

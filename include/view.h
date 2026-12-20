@@ -198,6 +198,7 @@ struct woodland_view {
     struct woodland_dde_shell_state dde_shell;
     bool deco_csd;                               // 客户端请求 CSD（map 后不建 SSD）
     bool deco_registered;                        // 是否已注册 zxdg_decoration listener
+    bool deco_pending_reset;                     // zxdg_decoration 销毁后等待下次 commit 退回 CSD
     struct wlr_xdg_toplevel_decoration_v1 *deco; // zxdg decoration 对象
     struct wl_listener deco_destroy;             // zxdg_decoration 销毁监听器
     struct wl_listener deco_request_mode;        // zxdg_decoration 模式请求监听器
