@@ -599,6 +599,7 @@ void woodland_view_unmap(struct woodland_view *view)
     view->bounds_configured = false;
     view->bounds_w = 0;
     view->bounds_h = 0;
+    view->last_committed_geometry = (struct wlr_box){0};
     /* 焦点回退：此时视图已不在链表里，回退不会再选中它 */
     if (was_focused) {
         woodland_focus_fallback(server);
@@ -714,6 +715,11 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
     }
     /* 内容尺寸/状态变化后同步视觉装饰（SSD / 圆角 / 模糊 / 阴影） */
     woodland_view_sync_visuals(view);
+    /* wlroots 已在 role_commit 更新 xdg->geometry；几何变化时刷新输出归属以清除过期跨屏成员 */
+    if (view->mapped && !wlr_box_equal(&view->last_committed_geometry, &xdg->geometry)) {
+        view->last_committed_geometry = xdg->geometry;
+        woodland_view_update_outputs(view);
+    }
     (void)data;
 }
 
