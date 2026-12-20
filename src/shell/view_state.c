@@ -980,6 +980,7 @@ void woodland_view_move_to_workspace(struct woodland_view *view,
 
     bool was_focused = server &&
                        (server->focused_view == view || woodland_focus_current(server) == view);
+    struct woodland_workspace_group *old_group = view->workspace ? view->workspace->group : NULL;
     woodland_workspace_move_view(view, target);
     woodland_view_restack(view);
     if (follow && server) {
@@ -988,7 +989,14 @@ void woodland_view_move_to_workspace(struct woodland_view *view,
     } else if (server && target != server->active_workspace) {
         if (was_focused) {
             if (server->seat) {
-                woodland_focus_fallback(server);
+                /* 限定在原组内回退：多输出下 target 可能是另一输出的活动工作区，
+                 * 全局 fallback 会选中刚被抬到顶层的 view（或目标输出窗口）并把
+                 * active_workspace 切过去，违背 follow=false。 */
+                if (old_group) {
+                    woodland_focus_fallback_in_group(server, old_group);
+                } else {
+                    woodland_focus_fallback(server);
+                }
             } else {
                 if (server->focused_view == view) {
                     server->focused_view = NULL;

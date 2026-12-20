@@ -178,7 +178,9 @@ bool woodland_proto_window_init(struct woodland_proto *proto) {
      * xdg-foreign-v2：跨客户端导出/导入 toplevel 句柄。
      * wlroots 在 set_parent_of 时调用 wlr_xdg_toplevel_set_parent()，
      * 并在 export/import/parent 销毁或父窗口 unmap 时自动清空 parent，
-     * 因此无需在本文件额外挂监听器；两对象随 server->display 销毁自动释放。
+     * 因此无需在本文件额外挂监听器；子窗口 null-buffer unmap 时 wlroots 静默
+     * reset toplevel->parent（不发 set_parent），由 xdg_toplevel_unmap() 同步清理。
+     * 两对象随 server->display 销毁自动释放。
      */
     window->foreign_registry = wlr_xdg_foreign_registry_create(server->display);
     if (!window->foreign_registry) {
