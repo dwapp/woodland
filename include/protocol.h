@@ -28,7 +28,7 @@ struct wlr_surface;
  *   idle.c    空闲与抑制：idle-notify / idle-inhibit / shortcuts-inhibit
  *   output.c  输出管理：output-management / output-power-management
  *   input.c   输入与选区：relative-pointer / pointer-gestures / primary-selection
- *   window.c  窗口：xdg-activation / xdg-toplevel-tag / xdg-toplevel-icon
+ *   window.c  窗口：xdg-activation / xdg-toplevel-tag / xdg-toplevel-icon / xdg-foreign-v2
  *   decoration.c 窗口装饰：treeland-decoration（按窗口的 SSD 定制）
  *   background_effect.c 背景模糊：ext-background-effect-v1
  *   wallpaper.c 壁纸：treeland-wallpaper-shell / -manager / -notifier
@@ -48,6 +48,7 @@ struct wlr_surface;
  *             output-power-management、output-management、gamma-control、
  *             drm-lease、relative-pointer、pointer-constraints、pointer-gestures、
  *             linux-drm-syncobj、tearing-control、xdg-activation、xdg-toplevel-icon、
+ *             xdg-foreign-v2、
  *             treeland-decoration 的边框/标题栏/圆角、
  *             treeland-appearance（bind 即推送 + 变化广播，9 项真生效）、
  *             treeland-appearance-manager 的 9 条 set_*（同上一一对应）、
@@ -99,7 +100,7 @@ struct wlr_surface;
  *             消费方）与 window_opacity（要逐窗口 alpha，属单独一版）；
  *             treeland-foreign-toplevel-manager-v3 的 set_icon_geometry
  *             （最小化动画的提示，woodland 没有动画）。
- *   暂不接线：content-type（scene 不消费）、session-lock / xdg-foreign
+ *   暂不接线：content-type（scene 不消费）、session-lock
  *             （各自需要一套独立状态机，见里程碑文档）。
  */
 bool woodland_protocol_init(struct woodland_server *server);

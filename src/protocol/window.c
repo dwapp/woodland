@@ -1,16 +1,20 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * 窗口族：xdg-activation（把已有窗口拽到前台）、xdg-toplevel-tag（窗口
- * 自带的分组标签）与 xdg-toplevel-icon（客户端提供的窗口图标）。
+ * 自带的分组标签）、xdg-toplevel-icon（客户端提供的窗口图标）与
+ * xdg-foreign-v2（跨客户端 transient 父子关联）。
  *
- * 三者都只作用于"已经存在的视图"，不改变生命周期，也不碰几何：激活就是
- * 一次焦点切换，tag/icon 就是一次元信息更新。跟 shell.c 的关系是单向的——本文件
+ * 四者都只作用于"已经存在的视图"，不改变生命周期：激活就是一次焦点切换，
+ * tag/icon 就是一次元信息更新，xdg-foreign-v2 由 wlroots 转发为
+ * xdg_toplevel.set_parent 事件。跟 shell.c 的关系是单向的——本文件
  * 调 shell 的公开接口，shell 不反过来依赖这里。
  */
 #include "util/listener.h"
 #include <stdlib.h>
 
 #include <wlr/types/wlr_xdg_activation_v1.h>
+#include <wlr/types/wlr_xdg_foreign_registry.h>
+#include <wlr/types/wlr_xdg_foreign_v2.h>
 #include <wlr/types/wlr_xdg_toplevel_icon_v1.h>
 #include <wlr/types/wlr_xdg_toplevel_tag_v1.h>
 #include <wlr/util/log.h>
@@ -32,6 +36,9 @@ struct woodland_proto_window {
 
     struct wlr_xdg_toplevel_icon_manager_v1 *toplevel_icon;
     struct wl_listener set_icon;
+
+    struct wlr_xdg_foreign_registry *foreign_registry;
+    struct wlr_xdg_foreign_v2 *foreign_v2;
 };
 
 /*
@@ -166,6 +173,24 @@ bool woodland_proto_window_init(struct woodland_proto *proto) {
         sizeof(icon_sizes) / sizeof(icon_sizes[0]));
     woodland_listener_connect(&window->set_icon, &window->toplevel_icon->events.set_icon,
                           window_handle_set_icon, "window.set_icon");
+
+    /*
+     * xdg-foreign-v2：跨客户端导出/导入 toplevel 句柄。
+     * wlroots 在 set_parent_of 时调用 wlr_xdg_toplevel_set_parent()，
+     * 并在 export/import/parent 销毁或父窗口 unmap 时自动清空 parent，
+     * 因此无需在本文件额外挂监听器；两对象随 server->display 销毁自动释放。
+     */
+    window->foreign_registry = wlr_xdg_foreign_registry_create(server->display);
+    if (!window->foreign_registry) {
+        wlr_log(WLR_ERROR, "failed to create xdg-foreign-registry");
+        return false;
+    }
+    window->foreign_v2 = wlr_xdg_foreign_v2_create(
+        server->display, window->foreign_registry);
+    if (!window->foreign_v2) {
+        wlr_log(WLR_ERROR, "failed to create xdg-foreign-v2");
+        return false;
+    }
 
     return true;
 }

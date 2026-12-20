@@ -629,6 +629,26 @@ void woodland_view_destroy(struct woodland_view *view)
          */
         woodland_signal_emit(&server->view_unmapped, view);
         was_focused = view_detach_from_desktop(view);
+        /* 清理仍指向本视图的 transient 子窗口引用，防止悬空指针；
+         * 先快照再修改，避免 set_parent 触发重排/重栈导致遍历期间链表变异。 */
+        struct wl_array children;
+        wl_array_init(&children);
+        struct woodland_view *it;
+        wl_list_for_each(it, &server->views, link)
+        {
+            if (it->parent == view && !it->destroying) {
+                struct woodland_view **entry = wl_array_add(&children, sizeof(*entry));
+                if (entry) {
+                    *entry = it;
+                }
+            }
+        }
+        struct woodland_view **child;
+        wl_array_for_each(child, &children)
+        {
+            woodland_view_set_parent(*child, NULL);
+        }
+        wl_array_release(&children);
     }
     /* foreign-toplevel 与 ext-foreign-toplevel-list 句柄 */
     woodland_view_finish_handles(view);
