@@ -201,14 +201,24 @@ void woodland_view_set_app_id(struct woodland_view *view, const char *app_id)
     woodland_signal_emit(&view->server->view_changed, view);
 }
 
-void woodland_view_set_icon(struct woodland_view *view, const char *name,
-                            const struct woodland_icon_buffer_input *buffers,
-                            size_t buffer_count)
+void woodland_view_set_pending_icon(struct woodland_view *view, const char *name,
+                                    const struct woodland_icon_buffer_input *buffers,
+                                    size_t buffer_count)
 {
     if (!view || view->destroying) {
         return;
     }
-    woodland_view_icon_set(&view->icon, name, buffers, buffer_count);
+    woodland_view_icon_set_pending(&view->icon, name, buffers, buffer_count);
+}
+
+void woodland_view_commit_icon(struct woodland_view *view)
+{
+    if (!view || view->destroying) {
+        return;
+    }
+    if (!woodland_view_icon_commit(&view->icon)) {
+        return;
+    }
     woodland_trace_add("icon", view->id, "name=%s buffers=%zu",
                        view->icon.name ? view->icon.name : "(null)", view->icon.buffer_count);
     if (view->ssd) {
@@ -217,6 +227,17 @@ void woodland_view_set_icon(struct woodland_view *view, const char *name,
     if (view->server) {
         woodland_signal_emit(&view->server->view_changed, view);
     }
+}
+
+void woodland_view_set_icon(struct woodland_view *view, const char *name,
+                            const struct woodland_icon_buffer_input *buffers,
+                            size_t buffer_count)
+{
+    if (!view || view->destroying) {
+        return;
+    }
+    woodland_view_set_pending_icon(view, name, buffers, buffer_count);
+    woodland_view_commit_icon(view);
 }
 
 void woodland_view_set_parent(struct woodland_view *view, struct woodland_view *parent)

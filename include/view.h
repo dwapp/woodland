@@ -542,6 +542,12 @@ static inline bool woodland_view_tag_is_special(const struct woodland_view *view
 /** 更新标题/应用标识（内部拷一份，不接管入参所有权）。 */
 void woodland_view_set_title(struct woodland_view *view, const char *title);
 void woodland_view_set_app_id(struct woodland_view *view, const char *app_id);
+/** 暂存客户端图标到 pending 态（xdg_toplevel_icon_v1 双缓冲，待 surface commit 生效）。 */
+void woodland_view_set_pending_icon(struct woodland_view *view, const char *name,
+                                    const struct woodland_icon_buffer_input *buffers,
+                                    size_t buffer_count);
+/** 提交视图的 pending 客户端图标并在变更时刷新 SSD。 */
+void woodland_view_commit_icon(struct woodland_view *view);
 /** 设置客户端图标（内部拷贝像素数据与名称，不接管入参所有权）。 */
 void woodland_view_set_icon(struct woodland_view *view, const char *name,
                             const struct woodland_icon_buffer_input *buffers,

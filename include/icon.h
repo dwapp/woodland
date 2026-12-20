@@ -35,11 +35,21 @@ struct woodland_view_icon {
     size_t buffer_count;
     uint64_t serial;
     enum woodland_icon_source last_source;
+    bool has_pending;
+    char *pending_name;
+    struct woodland_view_icon_buffer *pending_buffers;
+    size_t pending_buffer_count;
     struct wlr_buffer *cached_buffer;
     int cached_size;
     float cached_scale;
     uint64_t cached_serial;
 };
+
+void woodland_view_icon_set_pending(struct woodland_view_icon *icon, const char *name,
+                                    const struct woodland_icon_buffer_input *buffers,
+                                    size_t buffer_count);
+
+bool woodland_view_icon_commit(struct woodland_view_icon *icon);
 
 void woodland_view_icon_set(struct woodland_view_icon *icon, const char *name,
                             const struct woodland_icon_buffer_input *buffers,

@@ -98,7 +98,7 @@ static void window_handle_set_icon(struct wl_listener *listener, void *data) {
     }
 
     if (!event->icon) {
-        woodland_view_set_icon(view, NULL, NULL, 0);
+        woodland_view_set_pending_icon(view, NULL, NULL, 0);
         return;
     }
 
@@ -120,7 +120,7 @@ static void window_handle_set_icon(struct wl_listener *listener, void *data) {
         }
     }
 
-    woodland_view_set_icon(view, event->icon->name, inputs, filled);
+    woodland_view_set_pending_icon(view, event->icon->name, inputs, filled);
     free(inputs);
     (void)window;
 }

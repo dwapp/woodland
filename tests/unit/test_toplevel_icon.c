@@ -257,14 +257,17 @@ static void test_priority_fallback_and_cache_isolation(void)
 
     char client_png[600];
     char desktop_png[600];
+    char secret_png[600];
     char desktop_file[600];
     snprintf(client_png, sizeof(client_png), "%s/wl-client-ic.png", icon_dir);
     snprintf(desktop_png, sizeof(desktop_png), "%s/wl-desktop-ic.png", icon_dir);
+    snprintf(secret_png, sizeof(secret_png), "%s/secret.png", tmp_home);
     snprintf(desktop_file, sizeof(desktop_file), "%s/org.woodland.IconTest.desktop", apps_dir);
 
-    /* client_name = 绿 (#00FF00), desktop = 蓝 (#0000FF), client_buffer = 红 (#FF0000) */
+    /* client_name = 绿 (#00FF00), desktop = 蓝 (#0000FF), secret = 品红 (#FF00FF), client_buffer = 红 (#FF0000) */
     write_solid_png(client_png, 32, 0.0, 1.0, 0.0);
     write_solid_png(desktop_png, 32, 0.0, 0.0, 1.0);
+    write_solid_png(secret_png, 32, 1.0, 0.0, 1.0);
 
     FILE *f = fopen(desktop_file, "w");
     assert(f != NULL);
@@ -300,6 +303,29 @@ static void test_priority_fallback_and_cache_isolation(void)
     assert(got != NULL);
     assert(view.icon.last_source == WOODLAND_ICON_SOURCE_DESKTOP);
     assert(read_center_pixel(got) == 0xFF0000FFu);
+
+    /* 3b. 安全校验：客户端 icon_name 禁止绝对路径与路径穿越 */
+    woodland_view_icon_set(&view.icon, secret_png, &in_red, 1);
+    got = woodland_ssd_get_icon_buffer(&view, 20, 1.0f);
+    assert(view.icon.last_source == WOODLAND_ICON_SOURCE_CLIENT_BUFFER);
+    assert(read_center_pixel(got) == 0xFFFF0000u);
+
+    woodland_view_icon_set(&view.icon, "../../../../secret", NULL, 0);
+    got = woodland_ssd_get_icon_buffer(&view, 20, 1.0f);
+    assert(view.icon.last_source == WOODLAND_ICON_SOURCE_DESKTOP);
+    assert(read_center_pixel(got) == 0xFF0000FFu);
+
+    /* 3c. 安全校验：不可信 app_id 同样禁止绝对路径与路径穿越 */
+    struct woodland_view view_sec = {0};
+    view_sec.app_id = strdup(secret_png);
+    got = woodland_ssd_get_icon_buffer(&view_sec, 20, 1.0f);
+    assert(view_sec.icon.last_source == WOODLAND_ICON_SOURCE_FALLBACK);
+    free(view_sec.app_id);
+    view_sec.app_id = strdup("../../secret");
+    got = woodland_ssd_get_icon_buffer(&view_sec, 20, 1.0f);
+    assert(view_sec.icon.last_source == WOODLAND_ICON_SOURCE_FALLBACK);
+    free(view_sec.app_id);
+    woodland_view_icon_finish(&view_sec.icon);
 
     /* 4. 清空客户端图标 -> 恢复 .desktop */
     woodland_view_icon_set(&view.icon, NULL, NULL, 0);
@@ -377,6 +403,7 @@ static void test_priority_fallback_and_cache_isolation(void)
     }
     unlink(client_png);
     unlink(desktop_png);
+    unlink(secret_png);
     unlink(desktop_file);
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", tmp_home);
@@ -593,7 +620,7 @@ static void test_wayland_protocol_integration(void)
     struct woodland_view *view = wl_container_of(server.views.next, view, link);
     assert(view != NULL);
 
-    /* 1. 设置 24x24 红色 ARGB8888 图标，并立即销毁 icon 与 wl_buffer */
+    /* 1. 设置 24x24 红色 ARGB8888 图标并立即销毁 icon/wl_buffer：commit 前不得生效 */
     struct wl_buffer *red_buf = create_shm_buffer(cs.shm, 24, 24, WL_SHM_FORMAT_ARGB8888,
                                                   0xFFFF0000u);
     struct xdg_toplevel_icon_v1 *ic1 = xdg_toplevel_icon_manager_v1_create_icon(cs.icon_mgr);
@@ -602,22 +629,27 @@ static void test_wayland_protocol_integration(void)
     xdg_toplevel_icon_v1_destroy(ic1);
     wl_buffer_destroy(red_buf);
     pump_roundtrip(server.event_loop, server.display, cdisp);
+    assert(view->icon.buffer_count == 0);
+    assert(view->icon.has_pending);
 
+    wl_surface_commit(surf);
+    pump_roundtrip(server.event_loop, server.display, cdisp);
+    assert(!view->icon.has_pending);
     assert(view->icon.buffer_count == 1);
     struct wlr_buffer *got = woodland_ssd_get_icon_buffer(view, 20, 1.0f);
     assert(got != NULL && got->width == 20 && got->height == 20);
     assert(view->icon.last_source == WOODLAND_ICON_SOURCE_CLIENT_BUFFER);
     assert(read_center_pixel(got) == 0xFFFF0000u);
 
-    /* 2. 空 icon 视同清除 */
-    struct xdg_toplevel_icon_v1 *ic_empty = xdg_toplevel_icon_manager_v1_create_icon(cs.icon_mgr);
-    xdg_toplevel_icon_manager_v1_set_icon(cs.icon_mgr, xt, ic_empty);
-    xdg_toplevel_icon_v1_destroy(ic_empty);
-    pump_roundtrip(server.event_loop, server.display, cdisp);
-    assert(view->icon.buffer_count == 0);
-    assert(view->icon.name == NULL);
+    /* 2. commit 前连续设置两次图标（绿 -> 蓝）：commit 前仍为红，commit 后为最后一次（蓝） */
+    struct wl_buffer *green_buf = create_shm_buffer(cs.shm, 20, 20, WL_SHM_FORMAT_ARGB8888,
+                                                    0xFF00FF00u);
+    struct xdg_toplevel_icon_v1 *ic_g = xdg_toplevel_icon_manager_v1_create_icon(cs.icon_mgr);
+    xdg_toplevel_icon_v1_add_buffer(ic_g, green_buf, 1);
+    xdg_toplevel_icon_manager_v1_set_icon(cs.icon_mgr, xt, ic_g);
+    xdg_toplevel_icon_v1_destroy(ic_g);
+    wl_buffer_destroy(green_buf);
 
-    /* 3. 设置 20x20 蓝色 XRGB8888 图标 */
     struct wl_buffer *blue_buf = create_shm_buffer(cs.shm, 20, 20, WL_SHM_FORMAT_XRGB8888,
                                                    0x000000FFu);
     struct xdg_toplevel_icon_v1 *ic2 = xdg_toplevel_icon_manager_v1_create_icon(cs.icon_mgr);
@@ -627,15 +659,61 @@ static void test_wayland_protocol_integration(void)
     wl_buffer_destroy(blue_buf);
     pump_roundtrip(server.event_loop, server.display, cdisp);
 
+    got = woodland_ssd_get_icon_buffer(view, 20, 1.0f);
+    assert(read_center_pixel(got) == 0xFFFF0000u);
+
+    wl_surface_commit(surf);
+    pump_roundtrip(server.event_loop, server.display, cdisp);
     assert(view->icon.buffer_count == 1);
     got = woodland_ssd_get_icon_buffer(view, 20, 1.0f);
     assert(read_center_pixel(got) == 0xFF0000FFu);
 
-    /* 4. set_icon(NULL) 清除 */
-    xdg_toplevel_icon_manager_v1_set_icon(cs.icon_mgr, xt, NULL);
+    /* 3. 空 icon 视同清除（同样遵循双缓冲：commit 前仍为蓝，commit 后清空） */
+    struct xdg_toplevel_icon_v1 *ic_empty = xdg_toplevel_icon_manager_v1_create_icon(cs.icon_mgr);
+    xdg_toplevel_icon_manager_v1_set_icon(cs.icon_mgr, xt, ic_empty);
+    xdg_toplevel_icon_v1_destroy(ic_empty);
+    pump_roundtrip(server.event_loop, server.display, cdisp);
+    assert(view->icon.buffer_count == 1);
+    got = woodland_ssd_get_icon_buffer(view, 20, 1.0f);
+    assert(read_center_pixel(got) == 0xFF0000FFu);
+
+    wl_surface_commit(surf);
     pump_roundtrip(server.event_loop, server.display, cdisp);
     assert(view->icon.buffer_count == 0);
     assert(view->icon.name == NULL);
+
+    /* 4. set_icon(NULL) 清除（commit 前保留，commit 后清空） */
+    struct wl_buffer *yellow_buf = create_shm_buffer(cs.shm, 20, 20, WL_SHM_FORMAT_ARGB8888,
+                                                     0xFFFFFF00u);
+    struct xdg_toplevel_icon_v1 *ic3 = xdg_toplevel_icon_manager_v1_create_icon(cs.icon_mgr);
+    xdg_toplevel_icon_v1_add_buffer(ic3, yellow_buf, 1);
+    xdg_toplevel_icon_manager_v1_set_icon(cs.icon_mgr, xt, ic3);
+    xdg_toplevel_icon_v1_destroy(ic3);
+    wl_buffer_destroy(yellow_buf);
+    wl_surface_commit(surf);
+    pump_roundtrip(server.event_loop, server.display, cdisp);
+    assert(view->icon.buffer_count == 1);
+
+    xdg_toplevel_icon_manager_v1_set_icon(cs.icon_mgr, xt, NULL);
+    pump_roundtrip(server.event_loop, server.display, cdisp);
+    assert(view->icon.buffer_count == 1);
+
+    wl_surface_commit(surf);
+    pump_roundtrip(server.event_loop, server.display, cdisp);
+    assert(view->icon.buffer_count == 0);
+    assert(view->icon.name == NULL);
+
+    /* 5. 留一个未提交的 pending icon 直接销毁窗口，确认无泄漏 */
+    struct wl_buffer *leaked_buf = create_shm_buffer(cs.shm, 16, 16, WL_SHM_FORMAT_ARGB8888,
+                                                     0xFF112233u);
+    struct xdg_toplevel_icon_v1 *ic_pending = xdg_toplevel_icon_manager_v1_create_icon(cs.icon_mgr);
+    xdg_toplevel_icon_v1_set_name(ic_pending, "pending-on-destroy");
+    xdg_toplevel_icon_v1_add_buffer(ic_pending, leaked_buf, 1);
+    xdg_toplevel_icon_manager_v1_set_icon(cs.icon_mgr, xt, ic_pending);
+    xdg_toplevel_icon_v1_destroy(ic_pending);
+    wl_buffer_destroy(leaked_buf);
+    pump_roundtrip(server.event_loop, server.display, cdisp);
+    assert(view->icon.has_pending);
 
     wl_buffer_destroy(win_buf);
     xdg_toplevel_destroy(xt);

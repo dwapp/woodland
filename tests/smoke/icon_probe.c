@@ -297,6 +297,7 @@ int main(int argc, char *argv[])
         if (icon_buf) {
             wl_buffer_destroy(icon_buf);
         }
+        wl_surface_commit(surface);
         wl_display_roundtrip(display);
     }
 
@@ -312,6 +313,7 @@ int main(int argc, char *argv[])
     while (elapsed_ms(&start) < hold_ms) {
         if (!cleared && clear_after_ms >= 0 && elapsed_ms(&start) >= clear_after_ms) {
             xdg_toplevel_icon_manager_v1_set_icon(icon_mgr, toplevel, NULL);
+            wl_surface_commit(surface);
             wl_display_roundtrip(display);
             printf("CLEARED\n");
             fflush(stdout);
