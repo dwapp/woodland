@@ -639,10 +639,22 @@ void woodland_layer_handle_surface_commit(struct woodland_layer_surface *layer)
         }
     }
 
+    bool arranged = false;
     if (committed || layer->mapped != layer_surface->surface->mapped) {
         layer->mapped = layer_surface->surface->mapped;
         woodland_layer_arrange(output->server, output);
+        arranged = true;
     }
+    /* buffer-only resize（无 layer-shell 状态变化）不触发 arrange，但已提交
+     * 表面尺寸是 popup 贴附判定的父几何：尺寸变了须重新约束 reactive popup */
+    int32_t surf_w = layer_surface->surface->current.width;
+    int32_t surf_h = layer_surface->surface->current.height;
+    if ((surf_w != layer->committed_width || surf_h != layer->committed_height) &&
+        layer_surface->surface->mapped && !arranged) {
+        sync_layer_surface_popups(layer);
+    }
+    layer->committed_width = surf_w;
+    layer->committed_height = surf_h;
     if (layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
         woodland_effect_mark_blur_dirty(output->server);
     }

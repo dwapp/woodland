@@ -35,6 +35,8 @@ struct woodland_layer_surface {
     struct wlr_layer_surface_v1 *layer_surface;
     struct wlr_scene_layer_surface_v1 *scene_layer_surface;
     bool mapped;
+    int32_t committed_width;  /* 上次 commit 的已提交表面逻辑尺寸，buffer-only resize 判据 */
+    int32_t committed_height;
     enum woodland_layer_scope scope; /* get_layer_surface 时固定 */
     struct woodland_effect_state effect;
     struct wl_list popups; // struct woodland_layer_popup.link 链表

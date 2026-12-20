@@ -1585,6 +1585,29 @@ int main(void)
 
     destroy_client_popup(&pop_i);
     destroy_client_window(&qwin3);
+
+    /* 被裁剪的原位置不得压过完整可见的 resize 试约束：右屏错落
+     * (800,300)，窗口在 (810,500)，菜单在 (650,550) 允许 resize_x。
+     * 左屏试约束裁到 150 宽且脱离窗口，右屏试约束裁到 50 宽贴附且
+     * 完整可见（5000 像素）；原位置在左屏有 7500 像素但仍有内容
+     * 落在空隙里——应选右屏的完整 resize 结果 */
+    struct client_window qwin4;
+    create_mapped_window(&server, client_display, &state, 400, 300, &qwin4);
+    wlr_scene_node_set_position(&qwin4.view->scene_tree->node, 810, 500);
+    woodland_view_update_outputs(qwin4.view);
+    pump_roundtrip(&server, client_display);
+
+    struct client_popup pop_k;
+    struct xdg_positioner *pos_k = make_positioner(
+        &state, 200, 100, 30, 140, 10, 10, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT,
+        XDG_POSITIONER_GRAVITY_TOP_LEFT, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_X, true);
+    create_mapped_popup(&server, client_display, &state, qwin4.xdg_surface, pos_k, 200, 100, false,
+                        &pop_k);
+    xdg_positioner_destroy(pos_k);
+    assert(pop_k.rec.x == -10 && pop_k.rec.y == 50 && pop_k.rec.width == 50);
+
+    destroy_client_popup(&pop_k);
+    destroy_client_window(&qwin4);
     wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 0);
     pump_roundtrip(&server, client_display);
 
@@ -1633,6 +1656,16 @@ int main(void)
     create_mapped_layer_popup(&server, client_display, &state, &panel2, pos_j, 100, 100, &pop_j);
     xdg_positioner_destroy(pos_j);
     assert(pop_j.rec.x == 820 && pop_j.rec.y == 40);
+
+    /* 面板 buffer-only 缩到 800（无 layer-shell 状态变化）：悬垂消失，
+     * 已打开的 reactive 菜单须重新约束到左屏贴附面板 */
+    struct wl_buffer *panel2_buf2 = create_shm_buffer(state.shm, 800, 40);
+    wl_surface_attach(panel2.surface, panel2_buf2, 0, 0);
+    wl_surface_commit(panel2.surface);
+    pump_roundtrip(&server, client_display);
+    assert(pop_j.rec.x == 700 && pop_j.rec.y == 40);
+    wl_buffer_destroy(panel2.buffer);
+    panel2.buffer = panel2_buf2;
 
     destroy_client_popup(&pop_j);
     destroy_client_layer(&panel2);

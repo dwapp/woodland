@@ -984,6 +984,7 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
     int64_t best_area = -1;
     double best_dist = 0;
     bool best_attached = false;
+    bool best_contained = false;
     bool have_best = false;
 
     struct woodland_output *wo;
@@ -1055,6 +1056,7 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
              (area > best_area || (area == best_area && dist < best_dist)))) {
             have_best = true;
             best_attached = attached;
+            best_contained = area == (int64_t)trial.width * trial.height;
             best_area = area;
             best_dist = dist;
             best_candidate = trial;
@@ -1103,8 +1105,13 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
             }
         }
         bool raw_attached = !have_parent || popup_box_attached(&raw_layout, &parent_layout);
+        /* 完整包含的贴附试约束（如 resize 后全可见）优先于被裁剪的原位置：
+         * 原位置像素更多但仍有内容落在显示器空隙里。原位置自身完整
+         * 包含时不受此限。 */
+        bool raw_contained = raw_area == (int64_t)candidate.width * candidate.height;
         if (!have_best || (raw_attached && !best_attached) ||
-            (raw_attached == best_attached && raw_area > best_area)) {
+            (raw_attached == best_attached && raw_area > best_area &&
+             !(best_attached && best_contained && !raw_contained))) {
             have_best = true;
             best_attached = raw_attached;
             best_area = raw_area;
