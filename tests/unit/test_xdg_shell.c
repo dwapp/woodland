@@ -886,6 +886,59 @@ int main(void)
     assert(win1.rec.bounds_w == 640);
     assert(win1.rec.bounds_h == 480);
 
+    /* 9. 垂直堆叠双屏：CSD 最大化窗口加 SSD 时旧 buffer 临时压到下方屏，
+     *    客户端提交缩小后的 buffer 后必须清除过期输出成员。 */
+    struct wlr_output *out3 = wlr_headless_add_output(server.backend, 800, 600);
+    assert(out3 != NULL);
+    wl_signal_emit_mutable(&server.backend->events.new_output, out3);
+    wlr_output_layout_add(server.output_layout, out3, 0, 600);
+    struct woodland_output *wo3 = NULL;
+    wl_list_for_each(wo_it, &server.outputs, link)
+    {
+        if (wo_it->wlr_output == out3) {
+            wo3 = wo_it;
+            break;
+        }
+    }
+    assert(wo3 != NULL);
+    wo->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 800, .height = 600};
+    wo->usable_area_valid = true;
+    wo3->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 800, .height = 600};
+    wo3->usable_area_valid = true;
+
+    wlr_scene_node_set_position(&win1.view->scene_tree->node, 0, 0);
+    woodland_view_update_outputs(win1.view);
+    assert(woodland_view_transition_ok(woodland_view_set_maximized(win1.view, true)));
+    pump_roundtrip(&server, client_display);
+    assert(win1.rec.width == 800 && win1.rec.height == 600);
+
+    struct wl_buffer *max_buf = create_shm_buffer(state.shm, 800, 600);
+    wl_surface_attach(win1.surface, max_buf, 0, 0);
+    wl_surface_commit(win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->outputs == wo->id_bit);
+
+    struct deco_record stack_deco_rec = {0};
+    struct zxdg_toplevel_decoration_v1 *stack_deco =
+        zxdg_decoration_manager_v1_get_toplevel_decoration(state.deco_mgr, win1.toplevel);
+    assert(stack_deco != NULL);
+    zxdg_toplevel_decoration_v1_add_listener(stack_deco, &deco_listener, &stack_deco_rec);
+    zxdg_toplevel_decoration_v1_set_mode(stack_deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    pump_roundtrip(&server, client_display);
+    assert(win1.rec.height < 600);
+    assert((win1.view->outputs & wo3->id_bit) != 0);
+
+    struct wl_buffer *resized_buf = create_shm_buffer(state.shm, win1.rec.width, win1.rec.height);
+    wl_surface_attach(win1.surface, resized_buf, 0, 0);
+    wl_surface_commit(win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert((win1.view->outputs & wo3->id_bit) == 0);
+    assert(win1.view->outputs == wo->id_bit);
+
+    zxdg_toplevel_decoration_v1_destroy(stack_deco);
+    wl_buffer_destroy(resized_buf);
+    wl_buffer_destroy(max_buf);
+
     /* 清理客户端代理 */
     destroy_client_window(&priv_win);
     destroy_client_window(&win1);

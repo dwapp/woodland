@@ -220,6 +220,8 @@ struct woodland_view {
     int32_t bounds_w;
     int32_t bounds_h;
     bool bounds_configured;
+    /* 上次 commit 时已同步过输出归属的 xdg 几何，避免稳态帧重复计算输出交集 */
+    struct wlr_box last_committed_geometry;
     struct wlr_foreign_toplevel_handle_v1 *toplevel_handle;
     /* ext-foreign-toplevel-list-v1 的句柄（截图/任务栏客户端用） */
     struct wlr_ext_foreign_toplevel_handle_v1 *ext_toplevel_handle;
