@@ -306,19 +306,8 @@ static bool view_is_descendant_of(const struct woodland_view *view,
     return false;
 }
 
-enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *view)
+static enum woodland_view_layer view_own_layer(const struct woodland_view *view)
 {
-    /*
-     * 下面所有"层级比较"（view_raise_node / 焦点回退 / 命中测试）都是裸的
-     * `>` 比较，没有专门分支处理 tag 特判层。成立的前提是这两个枚举值确实
-     * 大于 OVERLAY —— 一旦有人在 include/view.h 里调整顺序，比较语义就会
-     * 悄悄失效，所以钉死在编译期。
-     */
-    _Static_assert(WOODLAND_VIEW_LAYER_SNAP_MASK > WOODLAND_VIEW_LAYER_OVERLAY,
-                   "SNAP_MASK must outrank OVERLAY for the layer comparisons to work");
-    _Static_assert(WOODLAND_VIEW_LAYER_PRIVILEGED_OVERLAY > WOODLAND_VIEW_LAYER_SNAP_MASK,
-                   "PRIVILEGED_OVERLAY must outrank SNAP_MASK");
-
     if (!view) {
         return WOODLAND_VIEW_LAYER_NORMAL;
     }
@@ -354,6 +343,34 @@ enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *vie
         return WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP;
     }
     return WOODLAND_VIEW_LAYER_NORMAL;
+}
+
+enum woodland_view_layer woodland_view_get_layer(const struct woodland_view *view)
+{
+    /*
+     * 下面所有"层级比较"（view_raise_node / 焦点回退 / 命中测试）都是裸的
+     * `>` 比较，没有专门分支处理 tag 特判层。成立的前提是这两个枚举值确实
+     * 大于 OVERLAY —— 一旦有人在 include/view.h 里调整顺序，比较语义就会
+     * 悄悄失效，所以钉死在编译期。
+     */
+    _Static_assert(WOODLAND_VIEW_LAYER_SNAP_MASK > WOODLAND_VIEW_LAYER_OVERLAY,
+                   "SNAP_MASK must outrank OVERLAY for the layer comparisons to work");
+    _Static_assert(WOODLAND_VIEW_LAYER_PRIVILEGED_OVERLAY > WOODLAND_VIEW_LAYER_SNAP_MASK,
+                   "PRIVILEGED_OVERLAY must outrank SNAP_MASK");
+
+    enum woodland_view_layer layer = view_own_layer(view);
+    if (!view || layer >= WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP || woodland_view_tag_is_special(view)) {
+        return layer;
+    }
+    /* 普通 transient 窗口在挂接期间继承祖先的置顶层（不改写 always_on_top，
+     * 也不继承 OVERLAY / SNAP_MASK / PRIVILEGED_OVERLAY 等特权层）。 */
+    const struct woodland_view *p = view->parent;
+    for (int i = 0; i < FOCUS_CHAIN_MAX && p && p != view; i++, p = p->parent) {
+        if (view_own_layer(p) == WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP) {
+            return WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP;
+        }
+    }
+    return layer;
 }
 
 /* ==================== tag 特判：场景树归属 ==================== */
@@ -563,47 +580,84 @@ static void view_raise_node(struct woodland_view *view)
     }
 }
 
+static struct woodland_view *view_mapped_parent(const struct woodland_view *view)
+{
+    if (!view) {
+        return NULL;
+    }
+    struct woodland_view *p = view->parent;
+    for (int i = 0; i < FOCUS_CHAIN_MAX && p && p != view; i++, p = p->parent) {
+        if (p->mapped) {
+            return p;
+        }
+    }
+    return NULL;
+}
+
+static void view_raise_subtree(struct woodland_view *node,
+                               const struct woodland_view *root,
+                               const struct woodland_view *focus_target,
+                               int depth)
+{
+    if (!node || depth > FOCUS_CHAIN_MAX) {
+        return;
+    }
+    if (node->mapped &&
+        (node == root || node == focus_target || !woodland_view_is_minimized(node))) {
+        view_raise_node(node);
+    }
+    if (depth == FOCUS_CHAIN_MAX) {
+        return;
+    }
+
+    /* 先快照直接 mapped 子节点，避免边逆序遍历 views 链表边修改链表。
+     * 包含 focus_target 的分支放到最后抬升，既保持"父在子下"又让目标分支压过兄弟分支。 */
+    struct wl_array others;
+    wl_array_init(&others);
+    struct woodland_view *active_branch = NULL;
+    struct woodland_view *it;
+    wl_list_for_each_reverse(it, &node->server->views, link) {
+        if (it == node || !it->mapped || view_mapped_parent(it) != node) {
+            continue;
+        }
+        if (focus_target && (it == focus_target || view_is_descendant_of(focus_target, it))) {
+            active_branch = it;
+            continue;
+        }
+        struct woodland_view **entry = wl_array_add(&others, sizeof(*entry));
+        if (entry) {
+            *entry = it;
+        }
+    }
+
+    struct woodland_view **child;
+    wl_array_for_each(child, &others) {
+        view_raise_subtree(*child, root, focus_target, depth + 1);
+    }
+    wl_array_release(&others);
+
+    if (active_branch) {
+        view_raise_subtree(active_branch, root, focus_target, depth + 1);
+    }
+}
+
 static void view_raise(struct woodland_view *view)
 {
     if (!view || !view->server || !view->server->views.next) {
         return;
     }
 
-    /* 寻找 transient/parent 祖先链的 root 窗口 */
+    /* 寻找 transient/parent 祖先链上最顶层的 mapped root 窗口 */
     struct woodland_view *root = view;
-    for (int i = 0; i < FOCUS_CHAIN_MAX && root->parent; i++) {
-        root = root->parent;
-    }
-
-    if (root->mapped) {
-        view_raise_node(root);
-    }
-
-    /* 将 root 的全部关联子窗口一并提升（保持在父窗口之上）。
-     * 先快照收集到数组，避免边逆序遍历 views 链表边头部插入导致死循环。 */
-    struct wl_array children;
-    wl_array_init(&children);
-    struct woodland_view *it;
-    wl_list_for_each_reverse(it, &view->server->views, link) {
-        if (it != root && it != view && view_is_descendant_of(it, root) && it->mapped &&
-            !woodland_view_is_minimized(it)) {
-            struct woodland_view **entry = wl_array_add(&children, sizeof(*entry));
-            if (entry) {
-                *entry = it;
-            }
+    for (int i = 0; i < FOCUS_CHAIN_MAX; i++) {
+        struct woodland_view *p = view_mapped_parent(root);
+        if (!p || p == view) {
+            break;
         }
+        root = p;
     }
 
-    struct woodland_view **child;
-    wl_array_for_each(child, &children) {
-        view_raise_node(*child);
-    }
-    wl_array_release(&children);
-
-    /* 若当前聚焦的目标窗口不是 root，将其提升至最顶层（保持在所有兄弟子窗口之上） */
-    if (root != view) {
-        view_raise_node(view);
-    }
+    view_raise_subtree(root, root, view, 0);
     woodland_layer_update_top_layer_visibility(view->server);
 
     if (view->server && view->server->hooks.xwayland &&

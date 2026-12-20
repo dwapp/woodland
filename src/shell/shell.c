@@ -699,6 +699,9 @@ static void xdg_toplevel_unmap(struct wl_listener *listener, void *data)
 {
     struct woodland_view *view = wl_container_of(listener, view, unmap);
     woodland_view_unmap(view);
+    /* wlroots 在 unmap commit 里会调用 reset_xdg_toplevel() 清空 toplevel->parent
+     * 且不发 events.set_parent；同步清空缓存，避免 remap 继承过期父窗口。 */
+    woodland_view_set_parent(view, NULL);
     (void)data;
 }
 

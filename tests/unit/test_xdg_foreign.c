@@ -16,6 +16,7 @@
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_subcompositor.h>
@@ -88,6 +89,46 @@ static void test_parent_cycle_and_destroy_cleanup(void)
     assert(b->parent == NULL);
 
     woodland_view_destroy(b);
+}
+
+static void test_layer_inheritance_rules(void)
+{
+    struct woodland_view parent = {0};
+    struct woodland_view child = {0};
+    struct woodland_view grand = {0};
+    child.parent = &parent;
+    grand.parent = &child;
+
+    /* 1. always_on_top 继承（不修改 child->always_on_top，子孙均可继承） */
+    parent.always_on_top = true;
+    assert(woodland_view_get_layer(&parent) == WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP);
+    assert(woodland_view_get_layer(&child) == WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP);
+    assert(woodland_view_get_layer(&grand) == WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP);
+    assert(!child.always_on_top);
+    assert(!grand.always_on_top);
+    parent.always_on_top = false;
+    assert(woodland_view_get_layer(&child) == WOODLAND_VIEW_LAYER_NORMAL);
+    assert(woodland_view_get_layer(&grand) == WOODLAND_VIEW_LAYER_NORMAL);
+
+    /* 2. DDE ALWAYS_ON_TOP 角色同样继承 */
+    parent.dde_shell.active = true;
+    parent.dde_shell.role = WOODLAND_DDE_SHELL_ROLE_ALWAYS_ON_TOP;
+    assert(woodland_view_get_layer(&child) == WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP);
+    assert(!child.always_on_top);
+
+    /* 3. 不继承 OVERLAY / SNAP_MASK / PRIVILEGED_OVERLAY 等特权层 */
+    parent.dde_shell.role = WOODLAND_DDE_SHELL_ROLE_OVERLAY;
+    assert(woodland_view_get_layer(&parent) == WOODLAND_VIEW_LAYER_OVERLAY);
+    assert(woodland_view_get_layer(&child) == WOODLAND_VIEW_LAYER_NORMAL);
+
+    parent.dde_shell.active = false;
+    parent.tag_kind = WOODLAND_VIEW_TAG_SNAP_MASK;
+    assert(woodland_view_get_layer(&parent) == WOODLAND_VIEW_LAYER_SNAP_MASK);
+    assert(woodland_view_get_layer(&child) == WOODLAND_VIEW_LAYER_NORMAL);
+
+    parent.tag_kind = WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY;
+    assert(woodland_view_get_layer(&parent) == WOODLAND_VIEW_LAYER_PRIVILEGED_OVERLAY);
+    assert(woodland_view_get_layer(&child) == WOODLAND_VIEW_LAYER_NORMAL);
 }
 
 /* ==================== 双客户端 xdg-foreign-v2 集成测试 ==================== */
@@ -297,6 +338,26 @@ static void window_map(struct woodland_server *server, struct window_ctx *w, int
     pump_roundtrip(server->event_loop, server->display, w->cli->disp);
 }
 
+static void window_unmap(struct woodland_server *server, struct window_ctx *w)
+{
+    wl_surface_attach(w->surface, NULL, 0, 0);
+    wl_surface_commit(w->surface);
+    pump_roundtrip(server->event_loop, server->display, w->cli->disp);
+    if (w->buffer) {
+        wl_buffer_destroy(w->buffer);
+        w->buffer = NULL;
+    }
+    w->configured = false;
+}
+
+static void window_remap(struct woodland_server *server, struct window_ctx *w, int width, int height)
+{
+    wl_surface_commit(w->surface);
+    pump_roundtrip(server->event_loop, server->display, w->cli->disp);
+    assert(w->configured);
+    window_map(server, w, width, height);
+}
+
 static void window_destroy(struct window_ctx *w)
 {
     if (w->buffer) {
@@ -341,6 +402,38 @@ static int view_z_index(struct woodland_server *server, const struct woodland_vi
         idx++;
     }
     return -1;
+}
+
+/* 实际场景树同父子节点顺序（0 起始，自底向上；值越大越靠前）。 */
+static int view_scene_z_index(const struct woodland_view *target)
+{
+    struct wlr_scene_node *root = woodland_view_root_node(target);
+    if (!root || !root->parent) {
+        return -1;
+    }
+    int idx = 0;
+    struct wlr_scene_node *n;
+    wl_list_for_each(n, &root->parent->children, link)
+    {
+        if (n == root) {
+            return idx;
+        }
+        idx++;
+    }
+    return -1;
+}
+
+static struct woodland_output *find_output_by_wlr(struct woodland_server *server,
+                                                  const struct wlr_output *wlr_output)
+{
+    struct woodland_output *wo;
+    wl_list_for_each(wo, &server->outputs, link)
+    {
+        if (wo->wlr_output == wlr_output) {
+            return wo;
+        }
+    }
+    return NULL;
 }
 
 static int test_two_client_xdg_foreign_v2(void)
@@ -481,13 +574,38 @@ static int test_two_client_xdg_foreign_v2(void)
     assert(view_c2->workspace == view_p->workspace);
     assert(view_z_index(&server, view_c2) < view_z_index(&server, view_p));
 
+    /* 3b. 子窗口 null-buffer unmap（export 仍存活）→ parent 清空且 remap 不回旧父工作区 */
+    window_unmap(&server, &win_c1);
+    assert(!view_c1->mapped);
+    assert(view_c1->parent == NULL);
+
+    woodland_workspace_switch(&server, ws2);
+    window_remap(&server, &win_c1, 200, 100);
+    assert(view_c1->mapped);
+    assert(view_c1->parent == NULL);
+    assert(view_c1->workspace == ws2);
+
+    woodland_workspace_switch(&server, ws1);
+    /* wlroots 在子窗口 null-buffer unmap 时静默 reset toplevel->parent，不触发
+     * xdg_foreign 的 handle_child_xdg_toplevel_set_parent，因此旧 imp1->children
+     * 仍残留 win_c1 记录；重新 import 后挂接以验证步骤 4 的撤销广播。 */
+    struct imported_ctx imp_re = {0};
+    imp_re.obj = zxdg_importer_v2_import_toplevel(cli_b.importer, exp1.handle);
+    zxdg_imported_v2_add_listener(imp_re.obj, &imported_listener, &imp_re);
+    zxdg_imported_v2_set_parent_of(imp_re.obj, win_c1.surface);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+    assert(view_c1->parent == view_p);
+    assert(view_c1->workspace == ws1);
+
     /* 4. 撤销导出（zxdg_exported_v2.destroy）：导入方收到 destroyed，父子解绑 */
     zxdg_exported_v2_destroy(exp1.obj);
     pump_roundtrip(server.event_loop, server.display, cli_a.disp);
     pump_roundtrip(server.event_loop, server.display, cli_b.disp);
     assert(imp1.destroyed);
+    assert(imp_re.destroyed);
     assert(view_c1->parent == NULL);
     assert(view_c2->parent == NULL);
+    zxdg_imported_v2_destroy(imp_re.obj);
     zxdg_imported_v2_destroy(imp1.obj);
 
     /* 5. 导入已失效/非法 handle 立即收到 destroyed */
@@ -516,6 +634,130 @@ static int test_two_client_xdg_foreign_v2(void)
     pump_roundtrip(server.event_loop, server.display, cli_b.disp);
     assert(view_c1->parent == NULL);
     zxdg_exported_v2_destroy(exp2.obj);
+
+    /* 6b. 三窗口链 P -> B -> C：后挂接 B 到 P 时必须保持 C > B > P 场景序 */
+    struct window_ctx win_b, win_c;
+    window_create_unmapped(&server, &cli_b, &win_b, "foreign-chain-b");
+    window_map(&server, &win_b, 260, 180);
+    window_create_unmapped(&server, &cli_b, &win_c, "foreign-chain-c");
+    window_map(&server, &win_c, 160, 100);
+    struct woodland_view *view_b = find_view_by_app_id(&server, "foreign-chain-b");
+    struct woodland_view *view_c = find_view_by_app_id(&server, "foreign-chain-c");
+    assert(view_b && view_c);
+
+    xdg_toplevel_set_parent(win_c.toplevel, win_b.toplevel);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+    assert(view_c->parent == view_b);
+
+    struct exported_ctx exp_chain = {0};
+    exp_chain.obj = zxdg_exporter_v2_export_toplevel(cli_a.exporter, win_p.surface);
+    zxdg_exported_v2_add_listener(exp_chain.obj, &exported_listener, &exp_chain);
+    pump_roundtrip(server.event_loop, server.display, cli_a.disp);
+    assert(exp_chain.got_handle);
+
+    struct imported_ctx imp_chain = {0};
+    imp_chain.obj = zxdg_importer_v2_import_toplevel(cli_b.importer, exp_chain.handle);
+    zxdg_imported_v2_add_listener(imp_chain.obj, &imported_listener, &imp_chain);
+    zxdg_imported_v2_set_parent_of(imp_chain.obj, win_b.surface);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+    assert(view_b->parent == view_p && view_c->parent == view_b);
+    assert(view_z_index(&server, view_c) < view_z_index(&server, view_b));
+    assert(view_z_index(&server, view_b) < view_z_index(&server, view_p));
+    assert(view_scene_z_index(view_c) > view_scene_z_index(view_b));
+    assert(view_scene_z_index(view_b) > view_scene_z_index(view_p));
+
+    woodland_focus_view(view_b, true);
+    assert(view_scene_z_index(view_c) > view_scene_z_index(view_b));
+    assert(view_scene_z_index(view_b) > view_scene_z_index(view_p));
+    woodland_focus_view(view_p, true);
+    assert(view_scene_z_index(view_c) > view_scene_z_index(view_b));
+    assert(view_scene_z_index(view_b) > view_scene_z_index(view_p));
+
+    zxdg_imported_v2_destroy(imp_chain.obj);
+    zxdg_exported_v2_destroy(exp_chain.obj);
+    window_destroy(&win_c);
+    window_destroy(&win_b);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+
+    /* 6c. 置顶父窗口挂接与解绑：子窗口继承置顶层并压在父窗口之上，解绑回落普通层 */
+    woodland_view_set_always_on_top(view_p, true);
+    woodland_focus_view(view_c2, true);
+    struct exported_ctx exp_aot = {0};
+    exp_aot.obj = zxdg_exporter_v2_export_toplevel(cli_a.exporter, win_p.surface);
+    zxdg_exported_v2_add_listener(exp_aot.obj, &exported_listener, &exp_aot);
+    pump_roundtrip(server.event_loop, server.display, cli_a.disp);
+    assert(exp_aot.got_handle);
+
+    struct imported_ctx imp_aot = {0};
+    imp_aot.obj = zxdg_importer_v2_import_toplevel(cli_b.importer, exp_aot.handle);
+    zxdg_imported_v2_add_listener(imp_aot.obj, &imported_listener, &imp_aot);
+    zxdg_imported_v2_set_parent_of(imp_aot.obj, win_c1.surface);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+    assert(view_c1->parent == view_p);
+    assert(woodland_view_get_layer(view_c1) == WOODLAND_VIEW_LAYER_ALWAYS_ON_TOP);
+    assert(!view_c1->always_on_top);
+    assert(view_scene_z_index(view_c1) > view_scene_z_index(view_p));
+    assert(view_scene_z_index(view_p) > view_scene_z_index(view_c2));
+
+    woodland_focus_view(view_p, true);
+    assert(view_scene_z_index(view_c1) > view_scene_z_index(view_p));
+
+    zxdg_imported_v2_destroy(imp_aot.obj);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+    assert(view_c1->parent == NULL);
+    assert(woodland_view_get_layer(view_c1) == WOODLAND_VIEW_LAYER_NORMAL);
+    assert(view_scene_z_index(view_p) > view_scene_z_index(view_c1));
+
+    zxdg_exported_v2_destroy(exp_aot.obj);
+    woodland_view_set_always_on_top(view_p, false);
+
+    /* 6d. 双输出跨屏 late reparent：对话框迁入父窗口工作区并重居中到父输出 */
+    struct wlr_output *out2 = wlr_headless_add_output(server.backend, 1280, 720);
+    assert(out2 != NULL);
+    wl_signal_emit_mutable(&server.backend->events.new_output, out2);
+    wlr_output_layout_add(server.output_layout, out2, 1280, 0);
+    struct woodland_output *wo1 = find_output_by_wlr(&server, out);
+    struct woodland_output *wo2 = find_output_by_wlr(&server, out2);
+    assert(wo1 && wo2);
+    wo2->usable_area = (struct wlr_box){.x = 0, .y = 0, .width = 1280, .height = 720};
+    wo2->usable_area_valid = true;
+
+    assert(woodland_view_move_to_output(view_p, wo2) == WOODLAND_VIEW_TRANSITION_CHANGED);
+    assert(woodland_output_for_view(view_p) == wo2);
+
+    /* 切回主屏 ws1，保证 C1 停留在主屏，且挂接时不抢切当前工作区 */
+    woodland_workspace_switch(&server, ws1);
+    wlr_cursor_warp(server.cursor, NULL, 100, 100);
+    assert(view_c1->workspace == ws1);
+    assert(woodland_output_for_view(view_c1) == wo1);
+    struct woodland_workspace *ws_before = server.active_workspace;
+
+    struct exported_ctx exp_mo = {0};
+    exp_mo.obj = zxdg_exporter_v2_export_toplevel(cli_a.exporter, win_p.surface);
+    zxdg_exported_v2_add_listener(exp_mo.obj, &exported_listener, &exp_mo);
+    pump_roundtrip(server.event_loop, server.display, cli_a.disp);
+    assert(exp_mo.got_handle);
+
+    struct imported_ctx imp_mo = {0};
+    imp_mo.obj = zxdg_importer_v2_import_toplevel(cli_b.importer, exp_mo.handle);
+    zxdg_imported_v2_add_listener(imp_mo.obj, &imported_listener, &imp_mo);
+    zxdg_imported_v2_set_parent_of(imp_mo.obj, win_c1.surface);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
+
+    assert(view_c1->parent == view_p);
+    assert(view_c1->workspace == view_p->workspace);
+    assert(woodland_output_for_view(view_c1) == wo2);
+    assert(server.active_workspace == ws_before);
+    struct wlr_box mo_p = {0}, mo_c1 = {0};
+    woodland_view_outer_box(view_p, &mo_p);
+    woodland_view_outer_box(view_c1, &mo_c1);
+    assert(mo_c1.x >= 1280 && mo_c1.x + mo_c1.width <= 2560);
+    assert(abs((mo_p.x + mo_p.width / 2) - (mo_c1.x + mo_c1.width / 2)) <= 1);
+    assert(abs((mo_p.y + mo_p.height / 2) - (mo_c1.y + mo_c1.height / 2)) <= 1);
+
+    zxdg_imported_v2_destroy(imp_mo.obj);
+    zxdg_exported_v2_destroy(exp_mo.obj);
+    pump_roundtrip(server.event_loop, server.display, cli_b.disp);
 
     /* 7. 销毁导出方父窗口 P -> 导入方收到 destroyed 且子窗口 parent 清空 */
     struct exported_ctx exp3 = {0};
@@ -570,6 +812,7 @@ static int test_two_client_xdg_foreign_v2(void)
 int main(void)
 {
     test_parent_cycle_and_destroy_cleanup();
+    test_layer_inheritance_rules();
 #ifdef TEST_HAS_XDG_FOREIGN_CLIENT
     return test_two_client_xdg_foreign_v2();
 #else
