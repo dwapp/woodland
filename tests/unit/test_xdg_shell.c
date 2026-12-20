@@ -1480,6 +1480,38 @@ int main(void)
     pump_roundtrip(&server, client_display);
     assert(pop_d.rec.x == 600 && pop_d.rec.y == 310);
     destroy_client_popup(&pop_d);
+
+    /* 错落排布：右屏下移到 (800,100)。菜单 F 未约束原点 (790,60) 在左屏
+     * slide 到 (700,60)；父窗口右移 70 后未约束原点 (860,60) 离右屏更近，
+     * 但 flip_y 后仍在右屏上方不可见，应改用左屏盒子 slide 到布局
+     * (700,60)，相对父窗口 (630,60) */
+    wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 100);
+    pump_roundtrip(&server, client_display);
+
+    struct client_popup pop_f;
+    struct xdg_positioner *pos_f = make_positioner(
+        &state, 100, 30, 780, 50, 10, 10, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT,
+        XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT,
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X,
+        true);
+    create_mapped_popup(&server, client_display, &state, qwin.xdg_surface, pos_f, 100, 30, false,
+                        &pop_f);
+    xdg_positioner_destroy(pos_f);
+    assert(pop_f.rec.x == 700 && pop_f.rec.y == 60);
+
+    wlr_scene_node_set_position(&qwin.view->scene_tree->node, 70, 0);
+    woodland_view_update_outputs(qwin.view);
+    pump_roundtrip(&server, client_display);
+    wl_surface_commit(pop_f.surface);
+    pump_roundtrip(&server, client_display);
+    assert(pop_f.rec.x == 630 && pop_f.rec.y == 60);
+
+    destroy_client_popup(&pop_f);
+    wlr_scene_node_set_position(&qwin.view->scene_tree->node, 0, 0);
+    woodland_view_update_outputs(qwin.view);
+    wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 0);
+    pump_roundtrip(&server, client_display);
+
     destroy_client_window(&qwin);
     pump_roundtrip(&server, client_display);
 

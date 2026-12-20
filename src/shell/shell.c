@@ -847,12 +847,15 @@ struct woodland_popup {
 };
 
 /*
- * 计算 popup 的约束后候选几何：先按 positioner rules 算未约束几何，
- * 用候选几何（而非已被上一轮约束改写的 scheduled.geometry）投影选
- * 输出，避免跨屏移动时被旧屏的盒子继续 slide 回去；再用选中输出的
- * 约束盒约束同一候选。约束盒：普通视图取输出工作区，全屏视图与
- * layer 表面取输出完整盒（全屏时面板隐藏，layer 弹窗惯例约束到整屏）。
- * 找不到根表面/服务器/输出时返回 false。
+ * 计算 popup 的约束后候选几何：先按 positioner rules 算未约束几何
+ * （而非已被上一轮约束改写的 scheduled.geometry），逐输出试约束，
+ * 以约束后几何与该输出约束盒的相交面积选优、面积相同取离未约束
+ * 候选最近的输出。只取最近输出在错落排布（staggered）下会选错：
+ * 候选离错落屏最近，但其允许的调整（如 flip_y）无法把 popup 带进
+ * 该屏（相交面积为 0），而原屏 slide 后完全可见。约束盒：普通视图
+ * 取输出工作区，全屏视图与 layer 表面取输出完整盒（全屏时面板
+ * 隐藏，layer 弹窗惯例约束到整屏）。找不到根表面/服务器/输出时
+ * 返回 false。
  */
 static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_box *out_candidate)
 {
@@ -913,46 +916,83 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
     int popup_lx = surface_lx + popup_sx;
     int popup_ly = surface_ly + popup_sy;
 
-    struct woodland_output *output = woodland_output_nearest(server, popup_lx, popup_ly);
-    if (!output && !wl_list_empty(&server->outputs)) {
-        output = wl_container_of(server->outputs.next, output, link);
-    }
-    if (!output || !output->wlr_output) {
-        return false;
-    }
-
-    struct wlr_box box_layout = {0};
-    if (view && !is_fullscreen) {
-        woodland_output_workarea(output, &box_layout);
-    }
-    if (box_layout.width <= 0 || box_layout.height <= 0) {
-        if (server->output_layout) {
-            wlr_output_layout_get_box(server->output_layout, output->wlr_output, &box_layout);
-        }
-    }
-    if (box_layout.width <= 0 || box_layout.height <= 0) {
-        return false;
-    }
-
-    struct wlr_box toplevel_space_box = {
-        .x = box_layout.x - surface_lx,
-        .y = box_layout.y - surface_ly,
-        .width = box_layout.width,
-        .height = box_layout.height,
-    };
-
     int toplevel_sx = 0, toplevel_sy = 0;
     wlr_xdg_popup_get_toplevel_coords(popup, 0, 0, &toplevel_sx, &toplevel_sy);
-    struct wlr_box popup_constraint = {
-        .x = toplevel_space_box.x - toplevel_sx,
-        .y = toplevel_space_box.y - toplevel_sy,
-        .width = toplevel_space_box.width,
-        .height = toplevel_space_box.height,
-    };
-    wlr_xdg_positioner_rules_unconstrain_box(&popup->scheduled.rules, &popup_constraint,
-                                             &candidate);
 
-    *out_candidate = candidate;
+    struct wlr_box best_candidate = {0};
+    int64_t best_area = -1;
+    double best_dist = 0;
+    bool have_best = false;
+
+    struct woodland_output *wo;
+    wl_list_for_each(wo, &server->outputs, link)
+    {
+        if (!wo->wlr_output) {
+            continue;
+        }
+
+        struct wlr_box full_box = {0};
+        if (server->output_layout) {
+            wlr_output_layout_get_box(server->output_layout, wo->wlr_output, &full_box);
+        }
+
+        struct wlr_box box_layout = {0};
+        if (view && !is_fullscreen) {
+            woodland_output_workarea(wo, &box_layout);
+        }
+        if (box_layout.width <= 0 || box_layout.height <= 0) {
+            box_layout = full_box;
+        }
+        if (box_layout.width <= 0 || box_layout.height <= 0) {
+            continue;
+        }
+
+        struct wlr_box popup_constraint = {
+            .x = box_layout.x - surface_lx - toplevel_sx,
+            .y = box_layout.y - surface_ly - toplevel_sy,
+            .width = box_layout.width,
+            .height = box_layout.height,
+        };
+        struct wlr_box trial = candidate;
+        wlr_xdg_positioner_rules_unconstrain_box(&popup->scheduled.rules, &popup_constraint,
+                                                 &trial);
+
+        int trial_sx = 0, trial_sy = 0;
+        wlr_xdg_popup_get_toplevel_coords(popup, trial.x, trial.y, &trial_sx, &trial_sy);
+        struct wlr_box trial_layout = {
+            .x = surface_lx + trial_sx,
+            .y = surface_ly + trial_sy,
+            .width = trial.width,
+            .height = trial.height,
+        };
+        struct wlr_box inter;
+        int64_t area = 0;
+        if (wlr_box_intersection(&inter, &trial_layout, &box_layout)) {
+            area = (int64_t)inter.width * inter.height;
+        }
+
+        double dist = 0;
+        if (full_box.width > 0 && full_box.height > 0) {
+            double px, py;
+            wlr_box_closest_point(&full_box, popup_lx, popup_ly, &px, &py);
+            double dx = popup_lx - px;
+            double dy = popup_ly - py;
+            dist = dx * dx + dy * dy;
+        }
+
+        if (!have_best || area > best_area || (area == best_area && dist < best_dist)) {
+            have_best = true;
+            best_area = area;
+            best_dist = dist;
+            best_candidate = trial;
+        }
+    }
+
+    if (!have_best) {
+        return false;
+    }
+
+    *out_candidate = best_candidate;
     return true;
 }
 
