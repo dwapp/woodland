@@ -685,8 +685,15 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
     if (view->deco_pending_reset) {
         view->deco_pending_reset = false;
         if (!view->deco) {
+            struct woodland_ssd_margins old_margins = {0};
+            struct woodland_output *prev_output = NULL;
+            if (view->mapped) {
+                woodland_ssd_get_margins(view, &old_margins);
+                prev_output = woodland_output_for_view(view);
+            }
             view->deco_csd = true;
             woodland_view_sync_layout_decoration(view);
+            shell_view_refit_for_margin_change(view, prev_output, &old_margins);
         }
     }
     if (xdg->initial_commit) {
@@ -989,6 +996,12 @@ static void server_new_xdg_popup(struct wl_listener *listener, void *data)
 static void deco_apply_mode(struct woodland_view *view,
                             enum wlr_xdg_toplevel_decoration_v1_mode requested)
 {
+    struct woodland_ssd_margins old_margins = {0};
+    struct woodland_output *prev_output = NULL;
+    if (view->mapped) {
+        woodland_ssd_get_margins(view, &old_margins);
+        prev_output = woodland_output_for_view(view);
+    }
     switch (requested) {
     case WLR_XDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE:
         view->deco_csd = false;
@@ -1008,6 +1021,7 @@ static void deco_apply_mode(struct woodland_view *view,
      * 建一个、arrange 里又拆一个。
      */
     woodland_view_sync_layout_decoration(view);
+    shell_view_refit_for_margin_change(view, prev_output, &old_margins);
 }
 
 /* 客户端 set_mode/unset_mode 时触发：更新状态，set_mode 延迟到 initial commit */

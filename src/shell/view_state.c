@@ -350,6 +350,42 @@ void shell_view_reset_detached_state(struct woodland_view *view)
     view->pending_snap_edges = 0;
 }
 
+void shell_view_refit_for_margin_change(struct woodland_view *view,
+                                        struct woodland_output *prev_output,
+                                        const struct woodland_ssd_margins *old_margins)
+{
+    if (!view || !view->server || !view->mapped || view->destroying || !old_margins) {
+        return;
+    }
+    struct woodland_ssd_margins new_margins = {0};
+    woodland_ssd_get_margins(view, &new_margins);
+    if (old_margins->top == new_margins.top && old_margins->bottom == new_margins.bottom &&
+        old_margins->left == new_margins.left && old_margins->right == new_margins.right) {
+        return;
+    }
+
+    struct woodland_output *wo = prev_output ? prev_output : woodland_output_for_view(view);
+    if (woodland_view_is_maximized(view)) {
+        struct wlr_box target = woodland_view_maximized_geometry_on(view->server, wo);
+        if (target.width > 0 && target.height > 0) {
+            woodland_view_apply_outer_geometry(view, &target);
+            woodland_view_sync_visuals(view);
+        }
+    } else if (woodland_view_is_snapped(view) &&
+               woodland_view_mode(view) == WOODLAND_VIEW_MODE_NORMAL &&
+               !woodland_layout_view_is_tiled(view)) {
+        struct wlr_box area = {0}, target = {0};
+        if (wo) {
+            woodland_output_workarea(wo, &area);
+        }
+        if (area.width > 0 && area.height > 0 &&
+            woodland_snap_tile_box(&area, view->snapped_edges, &target)) {
+            woodland_view_apply_outer_geometry(view, &target);
+            woodland_view_sync_visuals(view);
+        }
+    }
+}
+
 /* xdg-shell v4/v6/v7: configure_bounds、suspended 与 snap constrained 同步 */
 
 void woodland_view_sync_bounds(struct woodland_view *view)
