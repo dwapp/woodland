@@ -281,8 +281,19 @@ static struct woodland_output *view_sync_output_with_parent(struct woodland_view
             woodland_output_workarea(parent_wo, &workarea);
             if (view->presentation.restore_geometry_valid &&
                 workarea.width > 0 && workarea.height > 0) {
-                view->presentation.restore_geometry.x = workarea.x + 50;
-                view->presentation.restore_geometry.y = workarea.y + 50;
+                struct woodland_ssd_margins margins = {0};
+                woodland_ssd_get_margins_for_mode(view, WOODLAND_VIEW_MODE_NORMAL, &margins);
+                struct wlr_box outer = {
+                    .x = workarea.x + 50 - margins.left,
+                    .y = workarea.y + 50 - margins.top,
+                    .width = view->presentation.restore_geometry.width + margins.left +
+                             margins.right,
+                    .height = view->presentation.restore_geometry.height + margins.top +
+                              margins.bottom,
+                };
+                woodland_box_constrain(&outer, &workarea);
+                view->presentation.restore_geometry.x = outer.x + margins.left;
+                view->presentation.restore_geometry.y = outer.y + margins.top;
             }
             return parent_wo;
         }
