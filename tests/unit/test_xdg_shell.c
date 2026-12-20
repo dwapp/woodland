@@ -49,11 +49,14 @@
 #include "test-xdg-layer-shell-client-protocol.h"
 
 struct client_state {
+    struct wl_registry *registry;
     struct wl_compositor *compositor;
     uint32_t compositor_version;
     struct wl_shm *shm;
     struct xdg_wm_base *wm_base;
     uint32_t wm_base_version;
+    /* xdg_wm_base bind 版本上限（0 表示取广播版本，低版本门控用例用 3/4） */
+    uint32_t wm_base_bind_cap;
     struct zxdg_decoration_manager_v1 *deco_mgr;
     uint32_t deco_mgr_version;
     struct zwlr_layer_shell_v1 *layer_shell;
@@ -107,7 +110,8 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         st->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
     } else if (strcmp(interface, "xdg_wm_base") == 0) {
         st->wm_base_version = version;
-        uint32_t bind_ver = version < 7 ? version : 7;
+        uint32_t cap = st->wm_base_bind_cap ? st->wm_base_bind_cap : 7;
+        uint32_t bind_ver = version < cap ? version : cap;
         st->wm_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, bind_ver);
     } else if (strcmp(interface, "zxdg_decoration_manager_v1") == 0) {
         st->deco_mgr_version = version;
@@ -426,6 +430,48 @@ static void destroy_client_window(struct client_window *win)
     if (win->buffer) {
         wl_buffer_destroy(win->buffer);
     }
+}
+
+/* 以指定 xdg_wm_base bind 版本上限再连一个客户端（低版本门控用例） */
+static struct wl_display *connect_client(struct woodland_server *server, uint32_t wm_base_cap,
+                                         struct client_state *state)
+{
+    memset(state, 0, sizeof(*state));
+    state->wm_base_bind_cap = wm_base_cap;
+
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0);
+    struct wl_client *client = wl_client_create(server->display, fds[0]);
+    assert(client != NULL);
+    struct wl_display *disp = wl_display_connect_to_fd(fds[1]);
+    assert(disp != NULL);
+
+    state->registry = wl_display_get_registry(disp);
+    assert(state->registry != NULL);
+    wl_registry_add_listener(state->registry, &registry_listener, state);
+    pump_roundtrip(server, disp);
+    assert(state->wm_base != NULL);
+    xdg_wm_base_add_listener(state->wm_base, &wm_base_listener, NULL);
+    return disp;
+}
+
+static void disconnect_client(struct woodland_server *server, struct client_state *state,
+                              struct wl_display *disp)
+{
+    if (state->wm_base) {
+        xdg_wm_base_destroy(state->wm_base);
+    }
+    if (state->shm) {
+        wl_shm_destroy(state->shm);
+    }
+    if (state->compositor) {
+        wl_compositor_destroy(state->compositor);
+    }
+    if (state->registry) {
+        wl_registry_destroy(state->registry);
+    }
+    pump_roundtrip(server, disp);
+    wl_display_disconnect(disp);
 }
 
 int main(void)
@@ -938,6 +984,71 @@ int main(void)
     zxdg_toplevel_decoration_v1_destroy(stack_deco);
     wl_buffer_destroy(resized_buf);
     wl_buffer_destroy(max_buf);
+
+    /* 10. 低版本 bind 门控：v4 只收 configure_bounds，v3 两者都不收，
+     *     且后续 bounds/suspended 同步不得让低版本客户端报错或崩溃。
+     *     广播版本仍为 7，门控由 wlroots 按资源版本发送（wlr_xdg_toplevel.c）。 */
+    struct client_state v4_state;
+    struct wl_display *v4_disp = connect_client(&server, 4, &v4_state);
+    assert(v4_state.wm_base_version == 7);
+    assert(wl_proxy_get_version((struct wl_proxy *)v4_state.wm_base) == 4);
+
+    struct client_window v4_win;
+    create_mapped_window(&server, v4_disp, &v4_state, 200, 150, &v4_win);
+    assert(v4_win.rec.configured);
+    assert(v4_win.rec.bounds_count >= 1);
+    assert(v4_win.rec.bounds_w > 0 && v4_win.rec.bounds_h > 0);
+    assert(v4_win.rec.wm_caps_seq == 0);
+    assert(wl_display_get_error(v4_disp) == 0);
+
+    /* workarea 收缩后 v4 客户端收到刷新后的 bounds（高度同步减少） */
+    int32_t v4_bounds_h = v4_win.rec.bounds_h;
+    int v4_bounds_count = v4_win.rec.bounds_count;
+    struct woodland_output *v4_wo = woodland_output_for_view(v4_win.view);
+    assert(v4_wo != NULL);
+    v4_wo->usable_area.height -= 50;
+    woodland_shell_handle_output_workarea_change(&server, v4_wo);
+    pump_roundtrip(&server, v4_disp);
+    assert(v4_win.rec.bounds_count == v4_bounds_count + 1);
+    assert(v4_win.rec.bounds_h == v4_bounds_h - 50);
+    assert(v4_win.rec.wm_caps_seq == 0);
+
+    /* v6 suspended 对 v4 客户端不可见 */
+    woodland_view_set_minimized(v4_win.view, true);
+    pump_roundtrip(&server, v4_disp);
+    assert(!v4_win.rec.suspended);
+    woodland_view_set_minimized(v4_win.view, false);
+    pump_roundtrip(&server, v4_disp);
+    assert(wl_display_get_error(v4_disp) == 0);
+
+    destroy_client_window(&v4_win);
+    disconnect_client(&server, &v4_state, v4_disp);
+
+    struct client_state v3_state;
+    struct wl_display *v3_disp = connect_client(&server, 3, &v3_state);
+    assert(v3_state.wm_base_version == 7);
+    assert(wl_proxy_get_version((struct wl_proxy *)v3_state.wm_base) == 3);
+
+    struct client_window v3_win;
+    create_mapped_window(&server, v3_disp, &v3_state, 200, 150, &v3_win);
+    assert(v3_win.rec.configured);
+    assert(v3_win.rec.bounds_count == 0);
+    assert(v3_win.rec.wm_caps_seq == 0);
+    assert(wl_display_get_error(v3_disp) == 0);
+
+    /* 服务端后续 bounds/suspended 同步对 v3 客户端仍不发新事件、不报错 */
+    woodland_view_sync_bounds(v3_win.view);
+    woodland_view_set_minimized(v3_win.view, true);
+    pump_roundtrip(&server, v3_disp);
+    assert(v3_win.rec.bounds_count == 0);
+    assert(v3_win.rec.wm_caps_seq == 0);
+    assert(!v3_win.rec.suspended);
+    woodland_view_set_minimized(v3_win.view, false);
+    pump_roundtrip(&server, v3_disp);
+    assert(wl_display_get_error(v3_disp) == 0);
+
+    destroy_client_window(&v3_win);
+    disconnect_client(&server, &v3_state, v3_disp);
 
     /* 清理客户端代理 */
     destroy_client_window(&priv_win);
