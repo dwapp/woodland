@@ -780,9 +780,6 @@ static void disconnect_client(struct woodland_server *server, struct client_stat
     if (state->wm_base) {
         xdg_wm_base_destroy(state->wm_base);
     }
-    if (state->seat) {
-        wl_seat_destroy(state->seat);
-    }
     if (state->shm) {
         wl_shm_destroy(state->shm);
     }
@@ -1655,6 +1652,7 @@ int main(void)
 
     destroy_client_window(&v3_win);
     disconnect_client(&server, &v3_state, v3_disp);
+
     /* 清理客户端代理 */
     destroy_client_window(&priv_win);
     destroy_client_window(&win1);
