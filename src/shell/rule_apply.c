@@ -20,6 +20,7 @@
 #include "focus.h"
 #include "layout.h"
 #include "placement.h"
+#include "shell_internal.h"
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
@@ -127,13 +128,6 @@ void woodland_rule_evaluate_view(struct woodland_view *view)
     woodland_rule_apply_view(view, &prev);
 }
 
-static bool margins_differ(const struct woodland_ssd_margins *a,
-                           const struct woodland_ssd_margins *b)
-{
-    return a->top != b->top || a->bottom != b->bottom || a->left != b->left ||
-           a->right != b->right;
-}
-
 void woodland_view_rules_reeval(struct woodland_view *view)
 {
     if (!view || !view->server) {
@@ -182,34 +176,10 @@ void woodland_view_rules_reeval(struct woodland_view *view)
      * 输出的可用区域，CSD → SSD 会把新建标题栏顶到屏幕上方之外，反向切换则会
      * 在顶部留下空白带。这里只重算外框落位与内容尺寸，不触碰 restore_geometry。
      */
-    if (was_maximized && woodland_view_is_maximized(view)) {
-        struct woodland_ssd_margins new_margins = {0};
-        woodland_ssd_get_margins(view, &new_margins);
-        if (margins_differ(&old_margins, &new_margins)) {
-            struct woodland_output *wo = prev_output ? prev_output : woodland_output_for_view(view);
-            struct wlr_box target = woodland_view_maximized_geometry_on(view->server, wo);
-            if (target.width > 0 && target.height > 0) {
-                woodland_view_apply_outer_geometry(view, &target);
-                woodland_view_sync_visuals(view);
-            }
-        }
-    } else if (was_snapped && woodland_view_is_snapped(view) &&
-               woodland_view_mode(view) == WOODLAND_VIEW_MODE_NORMAL &&
-               !woodland_layout_view_is_tiled(view)) {
-        struct woodland_ssd_margins new_margins = {0};
-        woodland_ssd_get_margins(view, &new_margins);
-        if (margins_differ(&old_margins, &new_margins)) {
-            struct woodland_output *wo = prev_output ? prev_output : woodland_output_for_view(view);
-            struct wlr_box area = {0}, target = {0};
-            if (wo) {
-                woodland_output_workarea(wo, &area);
-            }
-            if (area.width > 0 && area.height > 0 &&
-                woodland_snap_tile_box(&area, view->snapped_edges, &target)) {
-                woodland_view_apply_outer_geometry(view, &target);
-                woodland_view_sync_visuals(view);
-            }
-        }
+    if ((was_maximized && woodland_view_is_maximized(view)) ||
+        (was_snapped && woodland_view_is_snapped(view) &&
+         woodland_view_mode(view) == WOODLAND_VIEW_MODE_NORMAL)) {
+        shell_view_refit_for_margin_change(view, prev_output, &old_margins);
     }
 }
 

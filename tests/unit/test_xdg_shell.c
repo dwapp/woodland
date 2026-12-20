@@ -71,6 +71,8 @@ struct toplevel_record {
     int32_t bounds_h;
 
     int configure_count;
+    int32_t width;
+    int32_t height;
     bool suspended;
     uint32_t constrained;
     uint32_t tiled;
@@ -159,10 +161,10 @@ static void xdg_toplevel_configure(void *data, struct xdg_toplevel *toplevel, in
                                    int32_t height, struct wl_array *states)
 {
     (void)toplevel;
-    (void)width;
-    (void)height;
     struct toplevel_record *rec = data;
     rec->configure_count++;
+    rec->width = width;
+    rec->height = height;
     rec->configured = true;
     rec->suspended = false;
     rec->constrained = 0;
@@ -746,6 +748,75 @@ int main(void)
     assert(win1.view->deco_csd);
     assert(win1.rec.bounds_w == 800);
     assert(win1.rec.bounds_h == 550);
+
+    /* 6d. 最大化/贴边窗口在 CSD <-> SSD 动态切换与销毁重置后必须按新边距重贴合 */
+    assert(woodland_view_transition_ok(woodland_view_set_maximized(win1.view, true)));
+    pump_roundtrip(&server, client_display);
+    struct wlr_box saved_restore = win1.view->presentation.restore_geometry;
+    assert(win1.view->scene_tree->node.x == 0 && win1.view->scene_tree->node.y == 0);
+    assert(win1.rec.width == 800 && win1.rec.height == 550);
+
+    struct deco_record max_deco_rec = {0};
+    struct zxdg_toplevel_decoration_v1 *max_deco =
+        zxdg_decoration_manager_v1_get_toplevel_decoration(state.deco_mgr, win1.toplevel);
+    assert(max_deco != NULL);
+    zxdg_toplevel_decoration_v1_add_listener(max_deco, &deco_listener, &max_deco_rec);
+    zxdg_toplevel_decoration_v1_set_mode(max_deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    pump_roundtrip(&server, client_display);
+    struct woodland_ssd_margins max_margins = {0};
+    woodland_ssd_get_margins(win1.view, &max_margins);
+    assert(max_margins.top > 0);
+    assert(win1.view->scene_tree->node.x == max_margins.left);
+    assert(win1.view->scene_tree->node.y == max_margins.top);
+    assert(win1.rec.width == 800 - max_margins.left - max_margins.right);
+    assert(win1.rec.height == 550 - max_margins.top - max_margins.bottom);
+    assert(wlr_box_equal(&win1.view->presentation.restore_geometry, &saved_restore));
+
+    zxdg_toplevel_decoration_v1_destroy(max_deco);
+    pump_roundtrip(&server, client_display);
+    wl_surface_commit(win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->ssd == NULL);
+    assert(win1.view->scene_tree->node.x == 0 && win1.view->scene_tree->node.y == 0);
+    assert(win1.rec.width == 800 && win1.rec.height == 550);
+    assert(wlr_box_equal(&win1.view->presentation.restore_geometry, &saved_restore));
+
+    assert(woodland_view_transition_ok(woodland_view_set_maximized(win1.view, false)));
+    pump_roundtrip(&server, client_display);
+
+    assert(woodland_view_transition_ok(woodland_view_set_snap(win1.view, WLR_EDGE_LEFT, NULL)));
+    pump_roundtrip(&server, client_display);
+    struct wlr_box saved_snap = win1.view->snap_saved_geometry;
+    assert(win1.view->scene_tree->node.x == 0 && win1.view->scene_tree->node.y == 0);
+    assert(win1.rec.width == 400 && win1.rec.height == 550);
+
+    struct deco_record snap_deco_rec = {0};
+    struct zxdg_toplevel_decoration_v1 *snap_deco =
+        zxdg_decoration_manager_v1_get_toplevel_decoration(state.deco_mgr, win1.toplevel);
+    assert(snap_deco != NULL);
+    zxdg_toplevel_decoration_v1_add_listener(snap_deco, &deco_listener, &snap_deco_rec);
+    zxdg_toplevel_decoration_v1_set_mode(snap_deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    pump_roundtrip(&server, client_display);
+    struct woodland_ssd_margins snap_margins = {0};
+    woodland_ssd_get_margins(win1.view, &snap_margins);
+    assert(snap_margins.top > 0);
+    assert(win1.view->scene_tree->node.x == snap_margins.left);
+    assert(win1.view->scene_tree->node.y == snap_margins.top);
+    assert(win1.rec.width == 400 - snap_margins.left - snap_margins.right);
+    assert(win1.rec.height == 550 - snap_margins.top - snap_margins.bottom);
+    assert(wlr_box_equal(&win1.view->snap_saved_geometry, &saved_snap));
+
+    zxdg_toplevel_decoration_v1_destroy(snap_deco);
+    pump_roundtrip(&server, client_display);
+    wl_surface_commit(win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->ssd == NULL);
+    assert(win1.view->scene_tree->node.x == 0 && win1.view->scene_tree->node.y == 0);
+    assert(win1.rec.width == 400 && win1.rec.height == 550);
+    assert(wlr_box_equal(&win1.view->snap_saved_geometry, &saved_snap));
+
+    woodland_view_clear_snap(win1.view);
+    pump_roundtrip(&server, client_display);
 
     /* 7. zwlr_layer_shell_v1 v5：角落锚定表面 via set_exclusive_edge 消歧独占边 */
     struct wl_surface *layer_surf = wl_compositor_create_surface(state.compositor);
