@@ -265,7 +265,7 @@ bool woodland_server_init(struct woodland_server *server)
     /* 基础协议：compositor 是客户端分配 surface 的必需接口；
      * subcompositor 处理 subsurface；data-device-manager 处理剪贴板。
      * 三者均挂在 display 上，随 display 销毁自动释放。 */
-    server->compositor = wlr_compositor_create(server->display, 5, server->renderer);
+    server->compositor = wlr_compositor_create(server->display, 6, server->renderer);
     wlr_subcompositor_create(server->display);
     wlr_data_device_manager_create(server->display);
     /*
@@ -430,7 +430,7 @@ bool woodland_server_init(struct woodland_server *server)
     }
 #endif
 
-    server->cursor_shape_manager = wlr_cursor_shape_manager_v1_create(server->display, 1);
+    server->cursor_shape_manager = wlr_cursor_shape_manager_v1_create(server->display, 2);
     if (!server->cursor_shape_manager) {
         wlr_log(WLR_ERROR, "failed to create cursor-shape manager");
         return false;

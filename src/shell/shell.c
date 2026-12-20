@@ -1131,7 +1131,7 @@ bool woodland_shell_init(struct woodland_server *server)
      * ext-foreign-toplevel-image-capture-source-v1 做按窗口截图 */
     server->ext_toplevel_list = wlr_ext_foreign_toplevel_list_v1_create(server->display, 1);
 
-    server->xdg_decoration_manager = wlr_xdg_decoration_manager_v1_create(server->display, 1);
+    server->xdg_decoration_manager = wlr_xdg_decoration_manager_v1_create(server->display, 2);
 
     /* xdg-dialog-v1：模态对话框标志。GTK4 / Qt 的模态对话框只通过这个
      * 扩展声明，没有它就只能按 parent 关系猜，焦点分配会不准 */

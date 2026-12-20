@@ -70,7 +70,7 @@ bool woodland_protocol_init(struct woodland_server *server) {
     /* 帧时序：scene 在把 surface 提交到输出时自己会上报 feedback
      * （types/scene/surface.c），所以这里创建完就够，无需自己算 */
     proto->presentation = wlr_presentation_create(server->display,
-                                                  server->backend, 1);
+                                                  server->backend, 2);
     if (!proto->presentation) {
         wlr_log(WLR_ERROR, "failed to create presentation-time");
         return false;

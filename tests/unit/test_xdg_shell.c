@@ -45,12 +45,19 @@
 #include "workspace.h"
 
 #include "test-xdg-shell-client-protocol.h"
+#include "test-xdg-deco-client-protocol.h"
+#include "test-xdg-layer-shell-client-protocol.h"
 
 struct client_state {
     struct wl_compositor *compositor;
+    uint32_t compositor_version;
     struct wl_shm *shm;
     struct xdg_wm_base *wm_base;
     uint32_t wm_base_version;
+    struct zxdg_decoration_manager_v1 *deco_mgr;
+    uint32_t deco_mgr_version;
+    struct zwlr_layer_shell_v1 *layer_shell;
+    uint32_t layer_shell_version;
 };
 
 struct toplevel_record {
@@ -68,6 +75,22 @@ struct toplevel_record {
     uint32_t constrained;
     uint32_t tiled;
     bool configured;
+
+    int preferred_scale_events;
+    int32_t preferred_scale;
+    int preferred_transform_events;
+    uint32_t preferred_transform;
+};
+
+struct deco_record {
+    bool configured;
+    uint32_t mode;
+};
+
+struct layer_record {
+    bool configured;
+    uint32_t width;
+    uint32_t height;
 };
 
 static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
@@ -75,7 +98,8 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
 {
     struct client_state *st = data;
     if (strcmp(interface, "wl_compositor") == 0) {
-        uint32_t bind_ver = version < 4 ? version : 4;
+        st->compositor_version = version;
+        uint32_t bind_ver = version < 6 ? version : 6;
         st->compositor = wl_registry_bind(reg, name, &wl_compositor_interface, bind_ver);
     } else if (strcmp(interface, "wl_shm") == 0) {
         st->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
@@ -83,6 +107,15 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         st->wm_base_version = version;
         uint32_t bind_ver = version < 7 ? version : 7;
         st->wm_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, bind_ver);
+    } else if (strcmp(interface, "zxdg_decoration_manager_v1") == 0) {
+        st->deco_mgr_version = version;
+        uint32_t bind_ver = version < 2 ? version : 2;
+        st->deco_mgr =
+            wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, bind_ver);
+    } else if (strcmp(interface, "zwlr_layer_shell_v1") == 0) {
+        st->layer_shell_version = version;
+        uint32_t bind_ver = version < 5 ? version : 5;
+        st->layer_shell = wl_registry_bind(reg, name, &zwlr_layer_shell_v1_interface, bind_ver);
     }
 }
 
@@ -212,6 +245,82 @@ static const struct xdg_toplevel_listener toplevel_listener = {
     .wm_capabilities = xdg_toplevel_wm_capabilities,
 };
 
+static void wl_surface_enter(void *data, struct wl_surface *surface, struct wl_output *output)
+{
+    (void)data;
+    (void)surface;
+    (void)output;
+}
+
+static void wl_surface_leave(void *data, struct wl_surface *surface, struct wl_output *output)
+{
+    (void)data;
+    (void)surface;
+    (void)output;
+}
+
+static void wl_surface_preferred_buffer_scale(void *data, struct wl_surface *surface,
+                                              int32_t factor)
+{
+    (void)surface;
+    struct toplevel_record *rec = data;
+    if (rec) {
+        rec->preferred_scale_events++;
+        rec->preferred_scale = factor;
+    }
+}
+
+static void wl_surface_preferred_buffer_transform(void *data, struct wl_surface *surface,
+                                                  uint32_t transform)
+{
+    (void)surface;
+    struct toplevel_record *rec = data;
+    if (rec) {
+        rec->preferred_transform_events++;
+        rec->preferred_transform = transform;
+    }
+}
+
+static const struct wl_surface_listener wl_surface_listener = {
+    .enter = wl_surface_enter,
+    .leave = wl_surface_leave,
+    .preferred_buffer_scale = wl_surface_preferred_buffer_scale,
+    .preferred_buffer_transform = wl_surface_preferred_buffer_transform,
+};
+
+static void deco_configure(void *data, struct zxdg_toplevel_decoration_v1 *deco, uint32_t mode)
+{
+    (void)deco;
+    struct deco_record *rec = data;
+    rec->configured = true;
+    rec->mode = mode;
+}
+
+static const struct zxdg_toplevel_decoration_v1_listener deco_listener = {
+    .configure = deco_configure,
+};
+
+static void layer_configure(void *data, struct zwlr_layer_surface_v1 *ls, uint32_t serial,
+                            uint32_t width, uint32_t height)
+{
+    struct layer_record *rec = data;
+    rec->configured = true;
+    rec->width = width;
+    rec->height = height;
+    zwlr_layer_surface_v1_ack_configure(ls, serial);
+}
+
+static void layer_closed(void *data, struct zwlr_layer_surface_v1 *ls)
+{
+    (void)data;
+    (void)ls;
+}
+
+static const struct zwlr_layer_surface_v1_listener layer_listener = {
+    .configure = layer_configure,
+    .closed = layer_closed,
+};
+
 static void sync_callback(void *data, struct wl_callback *cb, uint32_t serial)
 {
     bool *done = data;
@@ -282,6 +391,7 @@ static void create_mapped_window(struct woodland_server *server, struct wl_displ
 {
     memset(win, 0, sizeof(*win));
     win->surface = wl_compositor_create_surface(state->compositor);
+    wl_surface_add_listener(win->surface, &wl_surface_listener, &win->rec);
     win->xdg_surface = xdg_wm_base_get_xdg_surface(state->wm_base, win->surface);
     xdg_surface_add_listener(win->xdg_surface, &surface_listener, &win->rec);
     win->toplevel = xdg_surface_get_toplevel(win->xdg_surface);
@@ -364,7 +474,7 @@ int main(void)
 #endif
     assert(server.allocator != NULL);
 
-    server.compositor = wlr_compositor_create(server.display, 5, server.renderer);
+    server.compositor = wlr_compositor_create(server.display, 6, server.renderer);
     assert(server.compositor != NULL);
     wlr_subcompositor_create(server.display);
     wlr_renderer_init_wl_shm(server.renderer, server.display);
@@ -389,6 +499,7 @@ int main(void)
     assert(woodland_session_lock_init(&server));
     assert(woodland_shell_init(&server));
     assert(woodland_workspace_init(&server));
+    assert(woodland_layer_init(&server));
 
     struct wlr_output *out = wlr_headless_add_output(server.backend, 800, 600);
     assert(out != NULL);
@@ -411,11 +522,16 @@ int main(void)
     wl_registry_add_listener(registry, &registry_listener, &state);
     pump_roundtrip(&server, client_display);
 
-    /* 1. 导出版本必须为 7 */
+    /* 1. 导出版本校验 */
     assert(state.compositor != NULL);
+    assert(state.compositor_version == 6);
     assert(state.shm != NULL);
     assert(state.wm_base != NULL);
     assert(state.wm_base_version == 7);
+    assert(state.deco_mgr != NULL);
+    assert(state.deco_mgr_version == 2);
+    assert(state.layer_shell != NULL);
+    assert(state.layer_shell_version == 5);
     xdg_wm_base_add_listener(state.wm_base, &wm_base_listener, NULL);
 
     /* 创建第一个顶层窗口 */
@@ -563,9 +679,56 @@ int main(void)
     pump_roundtrip(&server, client_display);
     assert(win1.rec.constrained == 0);
 
+    /* 6. zxdg_decoration_manager_v1 v2：允许在已 attach buffer / mapped 后再创建 decoration */
+    struct deco_record deco_rec = {0};
+    struct zxdg_toplevel_decoration_v1 *deco =
+        zxdg_decoration_manager_v1_get_toplevel_decoration(state.deco_mgr, win1.toplevel);
+    assert(deco != NULL);
+    zxdg_toplevel_decoration_v1_add_listener(deco, &deco_listener, &deco_rec);
+    zxdg_toplevel_decoration_v1_set_mode(deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    pump_roundtrip(&server, client_display);
+    assert(wl_display_get_error(client_display) == 0);
+    assert(deco_rec.configured);
+    assert(deco_rec.mode == ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+    assert(win1.view->ssd != NULL);
+    struct woodland_ssd_margins deco_margins = {0};
+    woodland_ssd_get_margins_for_mode(win1.view, WOODLAND_VIEW_MODE_NORMAL, &deco_margins);
+    assert(win1.rec.bounds_w == 800 - deco_margins.left - deco_margins.right);
+    assert(win1.rec.bounds_h == 550 - deco_margins.top - deco_margins.bottom);
+    zxdg_toplevel_decoration_v1_destroy(deco);
+    pump_roundtrip(&server, client_display);
+
+    /* 7. zwlr_layer_shell_v1 v5：角落锚定表面 via set_exclusive_edge 消歧独占边 */
+    struct wl_surface *layer_surf = wl_compositor_create_surface(state.compositor);
+    wl_surface_add_listener(layer_surf, &wl_surface_listener, NULL);
+    struct zwlr_layer_surface_v1 *ls = zwlr_layer_shell_v1_get_layer_surface(
+        state.layer_shell, layer_surf, NULL, ZWLR_LAYER_SHELL_V1_LAYER_TOP, "test-corner");
+    assert(ls != NULL);
+    struct layer_record layer_rec = {0};
+    zwlr_layer_surface_v1_add_listener(ls, &layer_listener, &layer_rec);
+    zwlr_layer_surface_v1_set_size(ls, 200, 40);
+    zwlr_layer_surface_v1_set_anchor(
+        ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_exclusive_zone(ls, 40);
+    zwlr_layer_surface_v1_set_exclusive_edge(ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM);
+    wl_surface_commit(layer_surf);
+    pump_roundtrip(&server, client_display);
+    assert(layer_rec.configured);
+    struct wl_buffer *layer_buf = create_shm_buffer(state.shm, 200, 40);
+    wl_surface_attach(layer_surf, layer_buf, 0, 0);
+    wl_surface_commit(layer_surf);
+    pump_roundtrip(&server, client_display);
+    assert(wl_display_get_error(client_display) == 0);
+    assert(wo->usable_area.height == 600 - 40);
+
     /* 清理客户端代理 */
+    zwlr_layer_surface_v1_destroy(ls);
+    wl_surface_destroy(layer_surf);
+    wl_buffer_destroy(layer_buf);
     destroy_client_window(&priv_win);
     destroy_client_window(&win1);
+    zwlr_layer_shell_v1_destroy(state.layer_shell);
+    zxdg_decoration_manager_v1_destroy(state.deco_mgr);
     xdg_wm_base_destroy(state.wm_base);
     wl_shm_destroy(state.shm);
     wl_compositor_destroy(state.compositor);
@@ -574,6 +737,7 @@ int main(void)
     wl_display_disconnect(client_display);
 
     /* 清理服务端（严格逆序） */
+    woodland_layer_finish(&server);
     woodland_workspace_finish(&server);
     woodland_shell_finish(&server);
     woodland_session_lock_finish(&server);
