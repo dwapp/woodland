@@ -89,6 +89,26 @@ echo "$output" | grep -q 'wl_compositor' || {
     echo "$output" >&2
     exit 1
 }
+echo "$output" | grep -q 'wp_cursor_shape_manager_v1' || {
+    echo "wp_cursor_shape_manager_v1 global missing from output:" >&2
+    echo "$output" >&2
+    exit 1
+}
+# 校验已升级协议的导出版本（匹配 wayland-info: interface: <name> version: <n>, name: <id>）
+for spec in "wl_compositor:6" \
+            "xdg_wm_base:7" \
+            "zwlr_layer_shell_v1:5" \
+            "wp_cursor_shape_manager_v1:2" \
+            "zxdg_decoration_manager_v1:2" \
+            "wp_presentation:2"; do
+    iface="${spec%%:*}"
+    ver="${spec##*:}"
+    echo "$output" | grep -Eq "interface:[[:space:]]+'?${iface}'?,?[[:space:]]+version:[[:space:]]+${ver}," || {
+        echo "$iface expected version $ver, got:" >&2
+        echo "$output" | grep "$iface" >&2 || echo "(missing)" >&2
+        exit 1
+    }
+done
 echo "$output" | grep -q 'xdg_wm_base' || {
     echo "xdg_wm_base global missing from output:" >&2
     echo "$output" >&2

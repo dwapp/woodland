@@ -19,7 +19,7 @@
 #include "woodland.h"
 #include "workspace.h"
 
-#define WOODLAND_LAYER_SHELL_VERSION 4
+#define WOODLAND_LAYER_SHELL_VERSION 5
 
 /* ==================== scope ==================== */
 
