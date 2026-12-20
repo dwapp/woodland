@@ -54,6 +54,12 @@ struct client_state {
     uint32_t compositor_version;
     struct wl_shm *shm;
     struct wl_seat *seat;
+    struct {
+        struct wl_output *output;
+        int32_t x, y;
+        int32_t mode_w, mode_h;
+    } outputs[4];
+    int output_count;
     struct xdg_wm_base *wm_base;
     uint32_t wm_base_version;
     /* xdg_wm_base bind 版本上限（0 表示取广播版本，低版本门控用例用 3） */
@@ -118,6 +124,77 @@ static const struct wl_seat_listener seat_listener = {
     .name = seat_name,
 };
 
+static void output_geometry(void *data, struct wl_output *output, int32_t x, int32_t y,
+                            int32_t pw, int32_t ph, int32_t subpixel, const char *make,
+                            const char *model, int32_t transform)
+{
+    (void)output;
+    (void)pw;
+    (void)ph;
+    (void)subpixel;
+    (void)make;
+    (void)model;
+    (void)transform;
+    struct client_state *st = data;
+    /* data 是 client_state，靠 output 指针找槽位 */
+    for (int i = 0; i < st->output_count; i++) {
+        if (st->outputs[i].output == output) {
+            st->outputs[i].x = x;
+            st->outputs[i].y = y;
+        }
+    }
+}
+
+static void output_mode(void *data, struct wl_output *output, uint32_t flags, int32_t w, int32_t h,
+                        int32_t refresh)
+{
+    (void)flags;
+    (void)refresh;
+    struct client_state *st = data;
+    for (int i = 0; i < st->output_count; i++) {
+        if (st->outputs[i].output == output) {
+            st->outputs[i].mode_w = w;
+            st->outputs[i].mode_h = h;
+        }
+    }
+}
+
+static void output_done(void *data, struct wl_output *output)
+{
+    (void)data;
+    (void)output;
+}
+
+static void output_scale(void *data, struct wl_output *output, int32_t factor)
+{
+    (void)data;
+    (void)output;
+    (void)factor;
+}
+
+static void output_name(void *data, struct wl_output *output, const char *name)
+{
+    (void)data;
+    (void)output;
+    (void)name;
+}
+
+static void output_description(void *data, struct wl_output *output, const char *description)
+{
+    (void)data;
+    (void)output;
+    (void)description;
+}
+
+static const struct wl_output_listener output_listener = {
+    .geometry = output_geometry,
+    .mode = output_mode,
+    .done = output_done,
+    .scale = output_scale,
+    .name = output_name,
+    .description = output_description,
+};
+
 static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
                             const char *interface, uint32_t version)
 {
@@ -128,6 +205,13 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         st->compositor = wl_registry_bind(reg, name, &wl_compositor_interface, bind_ver);
     } else if (strcmp(interface, "wl_shm") == 0) {
         st->shm = wl_registry_bind(reg, name, &wl_shm_interface, 1);
+    } else if (strcmp(interface, "wl_output") == 0) {
+        if (st->output_count < 4) {
+            uint32_t bind_ver = version < 4 ? version : 4;
+            int idx = st->output_count++;
+            st->outputs[idx].output = wl_registry_bind(reg, name, &wl_output_interface, bind_ver);
+            wl_output_add_listener(st->outputs[idx].output, &output_listener, st);
+        }
     } else if (strcmp(interface, "wl_seat") == 0) {
         uint32_t bind_ver = version < 5 ? version : 5;
         st->seat = wl_registry_bind(reg, name, &wl_seat_interface, bind_ver);
@@ -621,6 +705,75 @@ static void reposition_popup(struct woodland_server *server, struct wl_display *
     xdg_popup_reposition(pop->popup, pos, token);
     pump_roundtrip(server, disp);
     /* ack 已在 configure 监听里完成，commit 使新几何生效 */
+    wl_surface_commit(pop->surface);
+    pump_roundtrip(server, disp);
+    assert(wl_display_get_error(disp) == 0);
+}
+
+struct client_layer {
+    struct wl_surface *surface;
+    struct zwlr_layer_surface_v1 *ls;
+    struct wl_buffer *buffer;
+    struct layer_record rec;
+};
+
+static void create_mapped_layer(struct woodland_server *server, struct wl_display *disp,
+                                struct client_state *state, struct wl_output *output, int32_t w,
+                                int32_t h, uint32_t anchor, int32_t exclusive,
+                                struct client_layer *layer)
+{
+    memset(layer, 0, sizeof(*layer));
+    layer->surface = wl_compositor_create_surface(state->compositor);
+    wl_surface_add_listener(layer->surface, &wl_surface_listener, NULL);
+    layer->ls = zwlr_layer_shell_v1_get_layer_surface(state->layer_shell, layer->surface, output,
+                                                      ZWLR_LAYER_SHELL_V1_LAYER_TOP, "test-xmon");
+    assert(layer->ls != NULL);
+    zwlr_layer_surface_v1_add_listener(layer->ls, &layer_listener, &layer->rec);
+    zwlr_layer_surface_v1_set_size(layer->ls, w, h);
+    zwlr_layer_surface_v1_set_anchor(layer->ls, anchor);
+    zwlr_layer_surface_v1_set_exclusive_zone(layer->ls, exclusive);
+    wl_surface_commit(layer->surface);
+    pump_roundtrip(server, disp);
+    assert(layer->rec.configured);
+    layer->buffer = create_shm_buffer(state->shm, w, h);
+    wl_surface_attach(layer->surface, layer->buffer, 0, 0);
+    wl_surface_commit(layer->surface);
+    pump_roundtrip(server, disp);
+    assert(wl_display_get_error(disp) == 0);
+}
+
+static void destroy_client_layer(struct client_layer *layer)
+{
+    if (layer->ls) {
+        zwlr_layer_surface_v1_destroy(layer->ls);
+    }
+    if (layer->surface) {
+        wl_surface_destroy(layer->surface);
+    }
+    if (layer->buffer) {
+        wl_buffer_destroy(layer->buffer);
+    }
+}
+
+static void create_mapped_layer_popup(struct woodland_server *server, struct wl_display *disp,
+                                      struct client_state *state, struct client_layer *layer,
+                                      struct xdg_positioner *pos, int32_t w, int32_t h,
+                                      struct client_popup *pop)
+{
+    memset(pop, 0, sizeof(*pop));
+    pop->surface = wl_compositor_create_surface(state->compositor);
+    wl_surface_add_listener(pop->surface, &wl_surface_listener, NULL);
+    pop->xdg_surface = xdg_wm_base_get_xdg_surface(state->wm_base, pop->surface);
+    xdg_surface_add_listener(pop->xdg_surface, &popup_surface_listener, &pop->rec);
+    pop->popup = xdg_surface_get_popup(pop->xdg_surface, NULL, pos);
+    assert(pop->popup != NULL);
+    xdg_popup_add_listener(pop->popup, &popup_listener, &pop->rec);
+    zwlr_layer_surface_v1_get_popup(layer->ls, pop->popup);
+    wl_surface_commit(pop->surface);
+    pump_roundtrip(server, disp);
+    assert(pop->rec.configure_count >= 1);
+    pop->buffer = create_shm_buffer(state->shm, w, h);
+    wl_surface_attach(pop->surface, pop->buffer, 0, 0);
     wl_surface_commit(pop->surface);
     pump_roundtrip(server, disp);
     assert(wl_display_get_error(disp) == 0);
@@ -1316,6 +1469,120 @@ int main(void)
     destroy_client_popup(&pop_v3);
     destroy_client_window(&win_v3);
     disconnect_client(&server, &state_v3, disp_v3);
+
+    /* 11. 跨屏 reactive：选屏吃未约束候选、邻屏 workarea 变化、layer 菜单随输出位移 */
+    struct wl_output *client_wo2 = NULL;
+    for (int i = 0; i < state.output_count; i++) {
+        if (state.outputs[i].mode_w == 640 && state.outputs[i].mode_h == 480) {
+            client_wo2 = state.outputs[i].output;
+        }
+    }
+    assert(client_wo2 != NULL);
+
+    struct client_window qwin;
+    create_mapped_window(&server, client_display, &state, 800, 600, &qwin);
+    wlr_scene_node_set_position(&qwin.view->scene_tree->node, 0, 0);
+    wlr_scene_node_set_position(&qwin.view->root_tree->node, 0, 0);
+    woodland_view_update_outputs(qwin.view);
+    pump_roundtrip(&server, client_display);
+
+    /* 菜单 D：左屏上被 slide 到 (600,310) */
+    struct client_popup pop_d;
+    struct xdg_positioner *pos_d = make_positioner(
+        &state, 200, 100, 700, 300, 10, 10, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT,
+        XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT,
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X,
+        true);
+    create_mapped_popup(&server, client_display, &state, qwin.xdg_surface, pos_d, 200, 100, false,
+                        &pop_d);
+    xdg_positioner_destroy(pos_d);
+    assert(pop_d.rec.x == 600 && pop_d.rec.y == 310);
+
+    /* 窗口右移 100 跨过接缝：未约束候选 (810,310) 在右屏，应改用右屏盒子 (710,310)，
+     * 而不是被旧屏盒子 slide 回 (500,310) */
+    wlr_scene_node_set_position(&qwin.view->scene_tree->node, 100, 0);
+    woodland_view_update_outputs(qwin.view);
+    pump_roundtrip(&server, client_display);
+    wl_surface_commit(pop_d.surface);
+    pump_roundtrip(&server, client_display);
+    assert(pop_d.rec.x == 710 && pop_d.rec.y == 310);
+
+    /* 右屏底部面板预留 100：窗口中心在左屏，菜单在右屏，仍应 flip 到 (710,200) */
+    struct client_layer panel;
+    create_mapped_layer(&server, client_display, &state, client_wo2, 640, 100,
+                        ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                            ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT,
+                        100, &panel);
+    wl_surface_commit(pop_d.surface);
+    pump_roundtrip(&server, client_display);
+    assert(pop_d.rec.x == 710 && pop_d.rec.y == 200);
+
+    destroy_client_layer(&panel);
+    pump_roundtrip(&server, client_display);
+    wl_surface_commit(pop_d.surface);
+    pump_roundtrip(&server, client_display);
+    assert(pop_d.rec.x == 710 && pop_d.rec.y == 310);
+
+    wlr_scene_node_set_position(&qwin.view->scene_tree->node, 0, 0);
+    woodland_view_update_outputs(qwin.view);
+    pump_roundtrip(&server, client_display);
+    wl_surface_commit(pop_d.surface);
+    pump_roundtrip(&server, client_display);
+    assert(pop_d.rec.x == 600 && pop_d.rec.y == 310);
+    destroy_client_popup(&pop_d);
+    destroy_client_window(&qwin);
+    pump_roundtrip(&server, client_display);
+
+    /* layer 菜单：右屏顶栏的 reactive 菜单，输出纯位移后偏移不变、容器跟随 */
+    struct client_layer bar;
+    create_mapped_layer(&server, client_display, &state, client_wo2, 640, 40,
+                        ZWLR_LAYER_SURFACE_V1_ANCHOR_TOP | ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                            ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT,
+                        0, &bar);
+    struct client_popup pop_e;
+    struct xdg_positioner *pos_e = make_positioner(
+        &state, 200, 100, 500, 0, 10, 40, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT,
+        XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT,
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X,
+        true);
+    create_mapped_layer_popup(&server, client_display, &state, &bar, pos_e, 200, 100, &pop_e);
+    xdg_positioner_destroy(pos_e);
+    assert(pop_e.rec.x == 300 && pop_e.rec.y == 40);
+    int pop_e_configures = pop_e.rec.configure_count;
+
+    /* 对已有输出再次 add 即移动其 layout 坐标（wlroots 语义） */
+    wlr_output_layout_add(server.output_layout, wo2->wlr_output, 900, 0);
+    pump_roundtrip(&server, client_display);
+    wl_surface_commit(pop_e.surface);
+    pump_roundtrip(&server, client_display);
+    assert(pop_e.rec.x == 300 && pop_e.rec.y == 40);
+    assert(pop_e.rec.configure_count == pop_e_configures);
+
+    /* 容器全局坐标应随输出位移到 (900,0)，popup 场景坐标 (1200,40) */
+    bool found_e = false;
+    struct wlr_scene_node *lnode;
+    wl_list_for_each(lnode, &wo2->layer_tree[ZWLR_LAYER_SHELL_V1_LAYER_TOP]->children, link)
+    {
+        struct woodland_layer_surface *lsurf = lnode->data;
+        struct woodland_layer_popup *lpop;
+        wl_list_for_each(lpop, &lsurf->popups, link)
+        {
+            int lx = 0, ly = 0;
+            wlr_scene_node_coords(&lpop->container->node, &lx, &ly);
+            assert(lx == 900 && ly == 0);
+            wlr_scene_node_coords(&lpop->scene_tree->node, &lx, &ly);
+            assert(lx == 1200 && ly == 40);
+            found_e = true;
+        }
+    }
+    assert(found_e);
+
+    wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 0);
+    pump_roundtrip(&server, client_display);
+    destroy_client_popup(&pop_e);
+    destroy_client_layer(&bar);
+    pump_roundtrip(&server, client_display);
+    assert(wl_display_get_error(client_display) == 0);
 
     /* 清理客户端代理 */
     destroy_client_window(&priv_win);

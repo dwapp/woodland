@@ -244,9 +244,10 @@ static void sync_layer_surface_popups(struct woodland_layer_surface *surface)
     struct woodland_layer_popup *popup;
     wl_list_for_each(popup, &surface->popups, link) {
         if (popup->container) {
-            wlr_scene_node_set_position(&popup->container->node,
-                                        surface->scene_layer_surface->tree->node.x,
-                                        surface->scene_layer_surface->tree->node.y);
+            /* container 挂在全局 popup_tree 下，须用全局坐标而非 tree 的相对坐标 */
+            int lx = 0, ly = 0;
+            wlr_scene_node_coords(&surface->scene_layer_surface->tree->node, &lx, &ly);
+            wlr_scene_node_set_position(&popup->container->node, lx, ly);
         }
         /* arrange 改变了 layer 几何/输出盒：reactive popup 重新约束（差量下发） */
         woodland_popup_reconstrain_reactive(popup->xdg_popup);
@@ -280,6 +281,22 @@ void woodland_layer_arrange(struct woodland_server *server, struct woodland_outp
     wlr_output_effective_resolution(output->wlr_output, &full_area.width, &full_area.height);
     struct wlr_box usable_area = full_area;
 
+    /*
+     * layer tree 位置先同步到输出在 layout 中的坐标：arrange 遍用的是
+     * 输出局部 full_area，与 tree 全局位置无关；但 popup 的 reactive
+     * 重新约束经 wlr_scene_node_coords 读全局坐标，必须在位置同步之后
+     * 执行，否则输出纯位移时会把旧面板原点与新 layout 盒混算。
+     * 坐标取自 output_layout 而非 scene_output：layout change 信号的
+     * 监听顺序不保证 scene 已更新 scene_output 位置。
+     */
+    struct wlr_box layout_box = {0};
+    if (srv->output_layout) {
+        wlr_output_layout_get_box(srv->output_layout, output->wlr_output, &layout_box);
+    }
+    for (int i = 0; i < 4; i++) {
+        wlr_scene_node_set_position(&output->layer_tree[i]->node, layout_box.x, layout_box.y);
+    }
+
     /* 先 exclusive（overlay → background），再非 exclusive（background → overlay） */
     for (int i = 3; i >= 0; i--) {
         arrange_one_layer(&full_area, &usable_area, output->layer_tree[i], true);
@@ -300,12 +317,6 @@ void woodland_layer_arrange(struct woodland_server *server, struct woodland_outp
     bool was_valid = output->usable_area_valid;
     output->usable_area = usable_area;
     output->usable_area_valid = true;
-
-    /* 同步 layer tree 节点位置到输出在 layout 中的坐标 */
-    for (int i = 0; i < 4; i++) {
-        wlr_scene_node_set_position(&output->layer_tree[i]->node, output->scene_output->x,
-                                    output->scene_output->y);
-    }
 
     bool area_changed = !was_valid || old_usable.x != usable_area.x ||
                         old_usable.y != usable_area.y ||

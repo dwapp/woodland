@@ -847,11 +847,14 @@ struct woodland_popup {
 };
 
 /*
- * 计算 popup 的约束盒（根表面坐标空间）：普通视图取所在输出工作区，
- * 全屏视图与 layer 表面取输出完整盒（全屏时面板隐藏，layer 弹窗惯例
- * 约束到整屏）。找不到根表面/服务器/输出时返回 false。
+ * 计算 popup 的约束后候选几何：先按 positioner rules 算未约束几何，
+ * 用候选几何（而非已被上一轮约束改写的 scheduled.geometry）投影选
+ * 输出，避免跨屏移动时被旧屏的盒子继续 slide 回去；再用选中输出的
+ * 约束盒约束同一候选。约束盒：普通视图取输出工作区，全屏视图与
+ * layer 表面取输出完整盒（全屏时面板隐藏，layer 弹窗惯例约束到整屏）。
+ * 找不到根表面/服务器/输出时返回 false。
  */
-static bool popup_constraint_box(struct wlr_xdg_popup *popup, struct wlr_box *out_box)
+static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_box *out_candidate)
 {
     struct wlr_surface *root_surface = NULL;
     struct wlr_xdg_popup *p = popup;
@@ -902,11 +905,11 @@ static bool popup_constraint_box(struct wlr_xdg_popup *popup, struct wlr_box *ou
         return false;
     }
 
+    struct wlr_box candidate = {0};
+    wlr_xdg_positioner_rules_get_geometry(&popup->scheduled.rules, &candidate);
+
     int popup_sx = 0, popup_sy = 0;
-    wlr_xdg_popup_get_toplevel_coords(popup,
-                                      popup->scheduled.geometry.x,
-                                      popup->scheduled.geometry.y,
-                                      &popup_sx, &popup_sy);
+    wlr_xdg_popup_get_toplevel_coords(popup, candidate.x, candidate.y, &popup_sx, &popup_sy);
     int popup_lx = surface_lx + popup_sx;
     int popup_ly = surface_ly + popup_sy;
 
@@ -931,12 +934,25 @@ static bool popup_constraint_box(struct wlr_xdg_popup *popup, struct wlr_box *ou
         return false;
     }
 
-    *out_box = (struct wlr_box){
+    struct wlr_box toplevel_space_box = {
         .x = box_layout.x - surface_lx,
         .y = box_layout.y - surface_ly,
         .width = box_layout.width,
         .height = box_layout.height,
     };
+
+    int toplevel_sx = 0, toplevel_sy = 0;
+    wlr_xdg_popup_get_toplevel_coords(popup, 0, 0, &toplevel_sx, &toplevel_sy);
+    struct wlr_box popup_constraint = {
+        .x = toplevel_space_box.x - toplevel_sx,
+        .y = toplevel_space_box.y - toplevel_sy,
+        .width = toplevel_space_box.width,
+        .height = toplevel_space_box.height,
+    };
+    wlr_xdg_positioner_rules_unconstrain_box(&popup->scheduled.rules, &popup_constraint,
+                                             &candidate);
+
+    *out_candidate = candidate;
     return true;
 }
 
@@ -946,13 +962,14 @@ void woodland_popup_unconstrain(struct wlr_xdg_popup *popup)
         return;
     }
 
-    struct wlr_box toplevel_space_box;
-    if (!popup_constraint_box(popup, &toplevel_space_box)) {
+    struct wlr_box candidate;
+    if (!popup_constrain_candidate(popup, &candidate)) {
         wlr_xdg_surface_schedule_configure(popup->base);
         return;
     }
 
-    wlr_xdg_popup_unconstrain_from_box(popup, &toplevel_space_box);
+    popup->scheduled.geometry = candidate;
+    wlr_xdg_surface_schedule_configure(popup->base);
 }
 
 void woodland_popup_reconstrain_reactive(struct wlr_xdg_popup *popup)
@@ -966,24 +983,10 @@ void woodland_popup_reconstrain_reactive(struct wlr_xdg_popup *popup)
         return;
     }
 
-    struct wlr_box toplevel_space_box;
-    if (!popup_constraint_box(popup, &toplevel_space_box)) {
+    struct wlr_box candidate;
+    if (!popup_constrain_candidate(popup, &candidate)) {
         return;
     }
-
-    /* 与 wlr_xdg_popup_unconstrain_from_box 相同的候选几何计算，但先比对再下发 */
-    int toplevel_sx = 0, toplevel_sy = 0;
-    wlr_xdg_popup_get_toplevel_coords(popup, 0, 0, &toplevel_sx, &toplevel_sy);
-    struct wlr_box popup_constraint = {
-        .x = toplevel_space_box.x - toplevel_sx,
-        .y = toplevel_space_box.y - toplevel_sy,
-        .width = toplevel_space_box.width,
-        .height = toplevel_space_box.height,
-    };
-    struct wlr_box candidate = {0};
-    wlr_xdg_positioner_rules_get_geometry(&popup->scheduled.rules, &candidate);
-    wlr_xdg_positioner_rules_unconstrain_box(&popup->scheduled.rules, &popup_constraint,
-                                             &candidate);
 
     if (wlr_box_equal(&candidate, &popup->scheduled.geometry) &&
         wlr_box_equal(&candidate, &popup->current.geometry)) {
