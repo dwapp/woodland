@@ -287,6 +287,9 @@ uint32_t woodland_snap_determine_edges(struct woodland_view *view,
 /** 告诉客户端"当前被 tiled"（xdg 专用，X11 无对应语义）。 */
 void woodland_view_set_tiled(struct woodland_view *view, uint32_t edges);
 
+/** 告诉客户端"哪些边被约束、不应从该边触发 resize"（xdg v7 专用，X11 无对应语义）。 */
+void woodland_view_set_constrained(struct woodland_view *view, uint32_t edges);
+
 /**
  * 视图的尺寸上下限（客户端 hint）。
  *

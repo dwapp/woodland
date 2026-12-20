@@ -134,6 +134,7 @@ void woodland_layout_set_mode(struct woodland_layout *layout, enum woodland_layo
     if (mode == WOODLAND_LAYOUT_STACKING) {
         struct woodland_layout_member *member, *tmp;
         wl_list_for_each_safe(member, tmp, &layout->members, link) {
+            woodland_view_set_constrained(member->view, 0);
             wl_list_remove(&member->link);
             free(member);
         }
@@ -145,6 +146,9 @@ void woodland_layout_set_mode(struct woodland_layout *layout, enum woodland_layo
             wl_list_for_each(view, &server->views, link) {
                 if (view->workspace == layout->workspace) {
                     woodland_view_set_tiled(view, 0);
+                    if (view->snapped_edges == 0) {
+                        woodland_view_set_constrained(view, 0);
+                    }
                 }
             }
         }
@@ -324,6 +328,7 @@ void woodland_layout_remove(struct woodland_layout *layout, struct woodland_view
         layout->ops->detach(layout, member);
     }
     woodland_view_set_tiled(view, 0);
+    woodland_view_set_constrained(view, 0);
     wl_list_remove(&member->link);
     free(member);
     layout->revision++;
@@ -350,6 +355,7 @@ void woodland_layout_sync_members(struct woodland_layout *layout)
             /* 客户端必须同步退出 tiled 状态，否则最大化/最小化/迁出布局后
              * 仍会按平铺约束自己的尺寸。 */
             woodland_view_set_tiled(member->view, 0);
+            woodland_view_set_constrained(member->view, 0);
             wl_list_remove(&member->link);
             free(member);
             layout->revision++;

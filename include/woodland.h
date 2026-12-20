@@ -387,6 +387,7 @@ struct woodland_server {
     bool placement_specified;
     struct wl_listener new_xdg_toplevel;
     struct wl_listener new_xdg_popup;
+    struct wl_listener shell_lock_changed;
 
     /* xdg-dialog-v1：模态对话框标志（焦点分配要用） */
     struct wlr_xdg_wm_dialog_v1 *xdg_dialog_manager;

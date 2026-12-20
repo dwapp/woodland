@@ -46,8 +46,11 @@ void woodland_layout_apply(struct woodland_view *view, const struct wlr_box *out
     if (!view || !outer) {
         return;
     }
+    const uint32_t all_edges = WLR_EDGE_LEFT | WLR_EDGE_RIGHT |
+                               WLR_EDGE_TOP | WLR_EDGE_BOTTOM;
     woodland_view_apply_outer_geometry(view, outer);
     woodland_view_set_tiled(view, edges);
+    woodland_view_set_constrained(view, all_edges);
 }
 
 void woodland_layout_clamp(struct woodland_view *view, int *width, int *height)

@@ -399,6 +399,7 @@ void woodland_view_sync_special_state(struct woodland_view *view)
     if (!view->mapped || !view->scene_tree) {
         return;
     }
+    woodland_view_sync_suspended(view);
 
     struct wlr_scene_tree *target = tag_target_tree(view);
     bool restored = false; /* 目标树是工作区树 → 属于"撤销 tag"的分支 */

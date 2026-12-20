@@ -357,10 +357,12 @@ void woodland_workspace_sync_outputs(struct woodland_server *server)
         return;
     }
 
+    bool binding_changed = false;
     struct woodland_workspace_group *group, *tmp;
     wl_list_for_each_safe(group, tmp, &server->workspace_groups, link) {
         if (group->output && !output_is_live(server, group->output)) {
             workspace_group_unbind(group);
+            binding_changed = true;
         }
     }
 
@@ -385,6 +387,7 @@ void woodland_workspace_sync_outputs(struct woodland_server *server)
             }
             if (free_group) {
                 workspace_group_bind(free_group, output);
+                binding_changed = true;
             }
         }
     }
@@ -411,6 +414,9 @@ void woodland_workspace_sync_outputs(struct woodland_server *server)
         }
     }
     server->active_workspace = server->active_group ? server->active_group->active : NULL;
+    if (binding_changed) {
+        woodland_shell_sync_suspended(server);
+    }
 }
 
 /* ==================== 初始化/释放 ==================== */
@@ -668,6 +674,7 @@ void woodland_workspace_switch_focus(struct woodland_server *server,
         woodland_focus_fallback_in_group(server, group);
     }
 
+    woodland_shell_sync_suspended(server);
     woodland_signal_emit(&server->workspace_changed, target);
 }
 
