@@ -28,7 +28,7 @@ struct wlr_surface;
  *   idle.c    空闲与抑制：idle-notify / idle-inhibit / shortcuts-inhibit
  *   output.c  输出管理：output-management / output-power-management
  *   input.c   输入与选区：relative-pointer / pointer-gestures / primary-selection
- *   window.c  窗口：xdg-activation / xdg-toplevel-tag
+ *   window.c  窗口：xdg-activation / xdg-toplevel-tag / xdg-toplevel-icon
  *   decoration.c 窗口装饰：treeland-decoration（按窗口的 SSD 定制）
  *   background_effect.c 背景模糊：ext-background-effect-v1
  *   wallpaper.c 壁纸：treeland-wallpaper-shell / -manager / -notifier
@@ -47,7 +47,7 @@ struct wlr_surface;
  *             idle-notify、idle-inhibit、keyboard-shortcuts-inhibit、
  *             output-power-management、output-management、gamma-control、
  *             drm-lease、relative-pointer、pointer-constraints、pointer-gestures、
- *             linux-drm-syncobj、tearing-control、xdg-activation、
+ *             linux-drm-syncobj、tearing-control、xdg-activation、xdg-toplevel-icon、
  *             treeland-decoration 的边框/标题栏/圆角、
  *             treeland-appearance（bind 即推送 + 变化广播，9 项真生效）、
  *             treeland-appearance-manager 的 9 条 set_*（同上一一对应）、

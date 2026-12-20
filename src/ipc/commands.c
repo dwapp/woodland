@@ -190,6 +190,7 @@ static const struct ipc_field_doc get_tree_fields[] = {
      "ssd{present,active,margins,"
      "palette{dark,titlebar_active,titlebar_inactive,"
      "border_active,border_inactive}}, "
+     "icon{client_name,client_buffers,source}, "
      "deco{managed,titlebar,border_width,border_rgba,"
      "corner_radius,shadow_radius,shadow_offset,"
      "shadow_rgba,rendered[]}, "
@@ -794,6 +795,14 @@ static void append_view_details(struct woodland_server *server, struct woodland_
     obj_hex(&pal, "border_inactive", palette.border_inactive);
     woodland_json_obj_close(&pal);
     woodland_json_obj_close(&ssd);
+
+    woodland_json_obj_key(&obj, "icon");
+    struct woodland_json_obj icon_obj;
+    woodland_json_obj_open(&icon_obj, out);
+    woodland_json_obj_str(&icon_obj, "client_name", view->icon.name);
+    woodland_json_obj_int(&icon_obj, "client_buffers", (long long)view->icon.buffer_count);
+    woodland_json_obj_str(&icon_obj, "source", woodland_icon_source_name(view->icon.last_source));
+    woodland_json_obj_close(&icon_obj);
 
     /*
      * treeland-decoration 的每窗口覆盖。只回"客户端接管了什么"：

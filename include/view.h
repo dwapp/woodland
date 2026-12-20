@@ -14,6 +14,7 @@
 #include "view_anim.h" /* struct woodland_view_anim（按值内嵌） */
 #include "effect.h" /* struct woodland_effect_state（按值内嵌） */
 #include "focus.h"
+#include "icon.h" /* struct woodland_view_icon（按值内嵌） */
 #include "placement.h"
 #include "ssd.h" /* struct woodland_ssd_overrides（按值内嵌，必须完整定义） */
 #include "view_state.h"
@@ -163,6 +164,7 @@ struct woodland_view {
     bool always_on_top;
     char *title;
     char *app_id;
+    struct woodland_view_icon icon;
     /*
      * xdg-toplevel-tag 的原始 tag 字符串（客户端自报）。只用于 wctl 显示与
      * 规则匹配；行为一律走下面的 tag_kind。
@@ -540,6 +542,10 @@ static inline bool woodland_view_tag_is_special(const struct woodland_view *view
 /** 更新标题/应用标识（内部拷一份，不接管入参所有权）。 */
 void woodland_view_set_title(struct woodland_view *view, const char *title);
 void woodland_view_set_app_id(struct woodland_view *view, const char *app_id);
+/** 设置客户端图标（内部拷贝像素数据与名称，不接管入参所有权）。 */
+void woodland_view_set_icon(struct woodland_view *view, const char *name,
+                            const struct woodland_icon_buffer_input *buffers,
+                            size_t buffer_count);
 /** 记录 xdg-toplevel-tag（内部拷一份）。传 NULL 清空。会更新 tag_kind 并广播。 */
 void woodland_view_set_tag(struct woodland_view *view, const char *tag);
 

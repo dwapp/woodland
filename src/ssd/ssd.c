@@ -73,6 +73,8 @@ struct woodland_ssd {
     struct woodland_text_buffer *title_text;
     struct wlr_scene_buffer *title_icon; // 标题栏应用图标
     char *icon_key;                      // 当前加载图标使用的 app_id 键
+    uint64_t icon_serial;                // 当前加载的客户端图标版本
+    int icon_size;                       // 当前加载的图标逻辑边长
     enum woodland_ssd_part hover_part;   // 悬停的按钮（NONE = 无）
     enum woodland_ssd_part pressed_part; // 按下的按钮（NONE = 无）
     int width;                           /* 内容宽（缓存的几何，逻辑真值） */
@@ -820,15 +822,18 @@ static void ssd_layout(struct woodland_ssd *ssd)
 static void ssd_update_icon(struct woodland_ssd *ssd)
 {
     struct woodland_view *view = ssd->view;
+    int th = ssd_titlebar_height(view);
+    int icon_size = ssd_icon_size(th);
     const char *key = view->app_id ? view->app_id : (view->title ? view->title : "default");
-    if (ssd->title_icon && ssd->icon_key && strcmp(ssd->icon_key, key) == 0) {
+    if (ssd->title_icon && ssd->icon_key && strcmp(ssd->icon_key, key) == 0 &&
+        ssd->icon_serial == view->icon.serial && ssd->icon_size == icon_size) {
         return;
     }
     free(ssd->icon_key);
     ssd->icon_key = strdup(key);
+    ssd->icon_serial = view->icon.serial;
+    ssd->icon_size = icon_size;
 
-    int th = ssd_titlebar_height(view);
-    int icon_size = ssd_icon_size(th);
     struct wlr_buffer *icon_buf = woodland_ssd_get_icon_buffer(view, icon_size, ssd->scale);
     if (icon_buf) {
         if (ssd->title_icon) {
