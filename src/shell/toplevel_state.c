@@ -240,8 +240,30 @@ void woodland_view_set_icon(struct woodland_view *view, const char *name,
     woodland_view_commit_icon(view);
 }
 
+static bool view_has_ancestor(const struct woodland_view *view,
+                              const struct woodland_view *candidate)
+{
+    const struct woodland_view *cur = view;
+    for (int i = 0; i < 64 && cur; i++) {
+        if (cur == candidate) {
+            return true;
+        }
+        cur = cur->parent;
+    }
+    return false;
+}
+
 void woodland_view_set_parent(struct woodland_view *view, struct woodland_view *parent)
 {
+    if (!view || view->destroying) {
+        return;
+    }
+    if (parent && (parent == view || parent->destroying || view_has_ancestor(parent, view))) {
+        parent = NULL;
+    }
+    if (view->parent == parent) {
+        return;
+    }
     view->parent = parent;
     /* 同步 foreign-toplevel parent */
     if (view->toplevel_handle) {
@@ -249,7 +271,27 @@ void woodland_view_set_parent(struct woodland_view *view, struct woodland_view *
             (parent && parent->toplevel_handle) ? parent->toplevel_handle : NULL;
         wlr_foreign_toplevel_handle_v1_set_parent(view->toplevel_handle, parent_handle);
     }
-    woodland_signal_emit(&view->server->view_changed, view);
+    woodland_trace_add("parent", view->id, "parent=%u mapped=%d",
+                       parent ? parent->id : 0, view->mapped ? 1 : 0);
+    if (view->mapped) {
+        /* 跨工作区对齐：已映射子窗口挂到父窗口后跟随至父窗口所在工作区（特判 tag 窗口除外） */
+        if (parent && parent->mapped && parent->workspace &&
+            view->workspace != parent->workspace && !woodland_view_tag_is_special(view)) {
+            woodland_view_move_to_workspace(view, parent->workspace, false);
+        }
+        /* parent / parent_app_id 是窗口规则条件，变化后重新求值（内部已触发工作区布局重排） */
+        woodland_view_rules_reeval(view);
+        /* 已映射子窗口立即压在父窗口之上 */
+        if (parent && parent->mapped) {
+            woodland_view_restack(view);
+        }
+    } else {
+        /* 未映射阶段仅更新规则策略快照（first_map 会统一应用） */
+        woodland_view_rules_reeval(view);
+    }
+    if (view->server) {
+        woodland_signal_emit(&view->server->view_changed, view);
+    }
 }
 
 static void xdg_toplevel_set_title(struct wl_listener *listener, void *data)
@@ -271,7 +313,7 @@ static void xdg_toplevel_set_parent(struct wl_listener *listener, void *data)
     struct woodland_view *view = wl_container_of(listener, view, set_parent);
     struct wlr_xdg_toplevel *parent = view->xdg_toplevel->parent;
     struct woodland_view *parent_view = NULL;
-    if (parent && parent->base->data) {
+    if (parent && parent->base && parent->base->data) {
         struct wlr_scene_tree *parent_tree = parent->base->data;
         parent_view = parent_tree->node.data;
     }

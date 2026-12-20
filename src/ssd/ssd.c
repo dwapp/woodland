@@ -847,7 +847,7 @@ static void ssd_update_icon(struct woodland_ssd *ssd)
 
 void woodland_ssd_create(struct woodland_view *view)
 {
-    if (view->ssd) {
+    if (!view || view->ssd || !view->scene_tree) {
         return;
     }
     if (view->server && view->server->config && !view->server->config->ssd.enabled) {

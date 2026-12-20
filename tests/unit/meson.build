@@ -546,3 +546,40 @@ test_toplevel_icon = executable('test_toplevel_icon', test_toplevel_icon_srcs,
               ssd_lib, effect_lib, workspace_lib, session_lock_lib, capture_lib, util_lib,
               config_lib, trace_lib, dnd_lib] + xwayland_libs)
 test('toplevel_icon', test_toplevel_icon, suite: ['unit', 'quick'])
+
+# zxdg_exporter_v2 / zxdg_importer_v2：跨客户端 transient 父子映射、工作区跟随、Z 序与销毁解绑
+test_xdg_foreign_srcs = ['test_xdg_foreign.c']
+test_xdg_foreign_deps = [scene_deps, wayland_server, xkbcommon]
+test_xdg_foreign_c_args = []
+if wayland_client_dep.found() and wayland_scanner.found() and wp_datadir != ''
+  xf_xml = wp_datadir / 'unstable' / 'xdg-foreign' / 'xdg-foreign-unstable-v2.xml'
+  xf_xdg_xml = wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml'
+  if fs.exists(xf_xml) and fs.exists(xf_xdg_xml)
+    test_xdg_foreign_srcs += custom_target('test-xdg-foreign-v2-client-header',
+      input: xf_xml,
+      output: 'test-xdg-foreign-v2-client-protocol.h',
+      command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+    test_xdg_foreign_srcs += custom_target('test-xdg-foreign-v2-client-code',
+      input: xf_xml,
+      output: 'test-xdg-foreign-v2-protocol.c',
+      command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+    test_xdg_foreign_srcs += custom_target('test-xdg-foreign-xdg-shell-client-header',
+      input: xf_xdg_xml,
+      output: 'test-xdg-foreign-xdg-shell-client-protocol.h',
+      command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+    test_xdg_foreign_srcs += custom_target('test-xdg-foreign-xdg-shell-client-code',
+      input: xf_xdg_xml,
+      output: 'test-xdg-foreign-xdg-shell-protocol.c',
+      command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+    test_xdg_foreign_deps += [wayland_client_dep]
+    test_xdg_foreign_c_args += ['-DTEST_HAS_XDG_FOREIGN_CLIENT']
+  endif
+endif
+test_xdg_foreign = executable('test_xdg_foreign', test_xdg_foreign_srcs,
+  c_args: test_xdg_foreign_c_args,
+  dependencies: test_xdg_foreign_deps,
+  include_directories: woodland_inc,
+  link_with: [protocol_lib, shell_lib, layer_lib, output_lib, cursor_lib, seat_lib, ime_lib,
+              ssd_lib, effect_lib, workspace_lib, session_lock_lib, capture_lib, util_lib,
+              config_lib, trace_lib, dnd_lib] + xwayland_libs)
+test('xdg_foreign', test_xdg_foreign, suite: ['unit', 'quick'])

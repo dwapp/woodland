@@ -300,6 +300,8 @@ static void test_pure_functions(void)
         "xdg_wm_dialog_v1",
         "xdg_toplevel_tag_manager_v1",
         "xdg_toplevel_icon_manager_v1",
+        "zxdg_exporter_v2",
+        "zxdg_importer_v2",
         "zwp_idle_inhibit_manager_v1",
         "treeland_decoration_manager_v1",
         "ext_background_effect_manager_v1",
@@ -529,6 +531,8 @@ static void test_server_integration(void)
         "wl_shm",
         "xdg_wm_base",
         "xdg_toplevel_icon_manager_v1",
+        "zxdg_exporter_v2",
+        "zxdg_importer_v2",
     };
     for (size_t i = 0; i < sizeof(must_see_normal) / sizeof(must_see_normal[0]); i++) {
         assert(state_saw(&parent_state, must_see_normal[i]));
@@ -635,6 +639,8 @@ static void test_server_integration(void)
     assert(state_saw(&sandboxed_state, "wl_shm"));
     assert(state_saw(&sandboxed_state, "xdg_wm_base"));
     assert(state_saw(&sandboxed_state, "xdg_toplevel_icon_manager_v1"));
+    assert(state_saw(&sandboxed_state, "zxdg_exporter_v2"));
+    assert(state_saw(&sandboxed_state, "zxdg_importer_v2"));
     assert(state_saw(&sandboxed_state, "zwp_keyboard_shortcuts_inhibit_manager_v1"));
     assert(!state_saw(&sandboxed_state, "wp_security_context_manager_v1"));
     assert(!state_saw(&sandboxed_state, "zwlr_layer_shell_v1"));
