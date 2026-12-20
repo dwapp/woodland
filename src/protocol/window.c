@@ -1,20 +1,22 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
- * 窗口族：xdg-activation（把已有窗口拽到前台）与 xdg-toplevel-tag（窗口
- * 自带的分组标签）。
+ * 窗口族：xdg-activation（把已有窗口拽到前台）、xdg-toplevel-tag（窗口
+ * 自带的分组标签）与 xdg-toplevel-icon（客户端提供的窗口图标）。
  *
- * 两者都只作用于"已经存在的视图"，不改变生命周期，也不碰几何：激活就是
- * 一次焦点切换，tag 就是一次字段赋值。跟 shell.c 的关系是单向的——本文件
+ * 三者都只作用于"已经存在的视图"，不改变生命周期，也不碰几何：激活就是
+ * 一次焦点切换，tag/icon 就是一次元信息更新。跟 shell.c 的关系是单向的——本文件
  * 调 shell 的公开接口，shell 不反过来依赖这里。
  */
 #include "util/listener.h"
 #include <stdlib.h>
 
 #include <wlr/types/wlr_xdg_activation_v1.h>
+#include <wlr/types/wlr_xdg_toplevel_icon_v1.h>
 #include <wlr/types/wlr_xdg_toplevel_tag_v1.h>
 #include <wlr/util/log.h>
 
 #include "action.h"
+#include "icon.h"
 #include "protocol_internal.h"
 #include "view.h"
 #include "woodland.h"
@@ -27,6 +29,9 @@ struct woodland_proto_window {
 
     struct wlr_xdg_toplevel_tag_manager_v1 *toplevel_tag;
     struct wl_listener set_tag;
+
+    struct wlr_xdg_toplevel_icon_manager_v1 *toplevel_icon;
+    struct wl_listener set_icon;
 };
 
 /*
@@ -76,6 +81,50 @@ static void window_handle_set_tag(struct wl_listener *listener, void *data) {
     (void)window;
 }
 
+static void window_handle_set_icon(struct wl_listener *listener, void *data) {
+    struct woodland_proto_window *window =
+        wl_container_of(listener, window, set_icon);
+    struct wlr_xdg_toplevel_icon_manager_v1_set_icon_event *event = data;
+
+    if (!event || !event->toplevel || !event->toplevel->base ||
+        !event->toplevel->base->surface) {
+        return;
+    }
+
+    struct woodland_view *view =
+        woodland_view_from_surface(event->toplevel->base->surface);
+    if (!view) {
+        return;
+    }
+
+    if (!event->icon) {
+        woodland_view_set_icon(view, NULL, NULL, 0);
+        return;
+    }
+
+    size_t count = (size_t)wl_list_length(&event->icon->buffers);
+    struct woodland_icon_buffer_input *inputs = NULL;
+    size_t filled = 0;
+
+    if (count > 0) {
+        inputs = calloc(count, sizeof(*inputs));
+        if (inputs) {
+            struct wlr_xdg_toplevel_icon_v1_buffer *icon_buf;
+            wl_list_for_each(icon_buf, &event->icon->buffers, link) {
+                inputs[filled].buffer = icon_buf->buffer;
+                inputs[filled].scale = icon_buf->scale;
+                filled++;
+            }
+        } else {
+            wlr_log(WLR_ERROR, "failed to allocate toplevel icon buffer input array");
+        }
+    }
+
+    woodland_view_set_icon(view, event->icon->name, inputs, filled);
+    free(inputs);
+    (void)window;
+}
+
 bool woodland_proto_window_init(struct woodland_proto *proto) {
     struct woodland_server *server = proto->server;
 
@@ -105,6 +154,19 @@ bool woodland_proto_window_init(struct woodland_proto *proto) {
     woodland_listener_connect(&window->set_tag, &window->toplevel_tag->events.set_tag,
                           window_handle_set_tag, "window.set_tag");
 
+    window->toplevel_icon = wlr_xdg_toplevel_icon_manager_v1_create(
+        server->display, 1);
+    if (!window->toplevel_icon) {
+        wlr_log(WLR_ERROR, "failed to create xdg-toplevel-icon");
+        return false;
+    }
+    int icon_sizes[] = {16, 20, 24, 32, 48};
+    wlr_xdg_toplevel_icon_manager_v1_set_sizes(
+        window->toplevel_icon, icon_sizes,
+        sizeof(icon_sizes) / sizeof(icon_sizes[0]));
+    woodland_listener_connect(&window->set_icon, &window->toplevel_icon->events.set_icon,
+                          window_handle_set_icon, "window.set_icon");
+
     return true;
 }
 
@@ -118,6 +180,9 @@ void woodland_proto_window_finish(struct woodland_proto *proto) {
     }
     if (window->set_tag.link.prev) {
         wl_list_remove(&window->set_tag.link);
+    }
+    if (window->set_icon.link.prev) {
+        wl_list_remove(&window->set_icon.link);
     }
     free(window);
     proto->window = NULL;

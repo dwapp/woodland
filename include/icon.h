@@ -3,10 +3,54 @@
 #define WOODLAND_SSD_ICON_H
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <wlr/types/wlr_buffer.h>
 
 struct woodland_view;
+
+enum woodland_icon_source {
+    WOODLAND_ICON_SOURCE_NONE = 0,
+    WOODLAND_ICON_SOURCE_CLIENT_NAME,
+    WOODLAND_ICON_SOURCE_CLIENT_BUFFER,
+    WOODLAND_ICON_SOURCE_DESKTOP,
+    WOODLAND_ICON_SOURCE_FALLBACK,
+};
+
+struct woodland_icon_buffer_input {
+    struct wlr_buffer *buffer;
+    int scale;
+};
+
+struct woodland_view_icon_buffer {
+    struct wlr_buffer *buffer;
+    int width;
+    int height;
+    int scale;
+};
+
+struct woodland_view_icon {
+    char *name;
+    struct woodland_view_icon_buffer *buffers;
+    size_t buffer_count;
+    uint64_t serial;
+    enum woodland_icon_source last_source;
+    struct wlr_buffer *cached_buffer;
+    int cached_size;
+    float cached_scale;
+    uint64_t cached_serial;
+};
+
+void woodland_view_icon_set(struct woodland_view_icon *icon, const char *name,
+                            const struct woodland_icon_buffer_input *buffers,
+                            size_t buffer_count);
+
+void woodland_view_icon_finish(struct woodland_view_icon *icon);
+
+const struct woodland_view_icon_buffer *
+woodland_icon_choose_buffer(const struct woodland_view_icon *icon, int target_px);
+
+const char *woodland_icon_source_name(enum woodland_icon_source source);
 
 /**
  * 为指定视图加载/创建标题栏应用图标 buffer。

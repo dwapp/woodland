@@ -682,6 +682,53 @@ if get_option('test').enabled()
            is_parallel: false,
            timeout: 90)
 
+      # xdg-toplevel-icon-v1：preferred sizes + 客户端像素图标渲染到 SSD 标题栏 + 清除回退。
+      icon_probe_path = ''
+      icon_xml = wp_datadir / 'staging' / 'xdg-toplevel-icon' / 'xdg-toplevel-icon-v1.xml'
+      icon_xdg_xml = wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml'
+      icon_deco_xml = wp_datadir / 'unstable' / 'xdg-decoration' / 'xdg-decoration-unstable-v1.xml'
+      if fs.exists(icon_xml) and fs.exists(icon_xdg_xml) and fs.exists(icon_deco_xml)
+        icon_probe_srcs = [
+          'smoke/icon_probe.c',
+          custom_target('icon-probe-xdg-shell-header',
+            input: icon_xdg_xml,
+            output: 'icon-probe-xdg-shell-client-protocol.h',
+            command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+          custom_target('icon-probe-xdg-shell-code',
+            input: icon_xdg_xml,
+            output: 'icon-probe-xdg-shell-protocol.c',
+            command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+          custom_target('icon-probe-deco-header',
+            input: icon_deco_xml,
+            output: 'icon-probe-xdg-decoration-unstable-v1-client-protocol.h',
+            command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+          custom_target('icon-probe-deco-code',
+            input: icon_deco_xml,
+            output: 'icon-probe-xdg-decoration-unstable-v1-protocol.c',
+            command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+          custom_target('icon-probe-icon-header',
+            input: icon_xml,
+            output: 'icon-probe-xdg-toplevel-icon-v1-client-protocol.h',
+            command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@']),
+          custom_target('icon-probe-icon-code',
+            input: icon_xml,
+            output: 'icon-probe-xdg-toplevel-icon-v1-protocol.c',
+            command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@']),
+        ]
+        icon_probe_bin = executable('icon_probe', icon_probe_srcs,
+                                    dependencies: [wayland_client_dep])
+        icon_probe_path = icon_probe_bin.full_path()
+      endif
+      test('smoke-icon',
+           find_program('sh'),
+           args: [meson.current_source_dir() / 'smoke' / 'run_icon_smoke.sh',
+                  woodland_bin.full_path(),
+                  wctl_bin.full_path(),
+                  icon_probe_path],
+           suite: ['smoke', 'quick'],
+           is_parallel: false,
+           timeout: 90)
+
       # 无障碍放大镜：写命令 + seat 键位路径
       test('smoke-magnifier',
            find_program('sh'),

@@ -509,3 +509,40 @@ test_animation = executable('test_animation', 'test_animation.c',
   include_directories: woodland_inc,
   link_with: [anim_lib, config_lib, util_lib, trace_lib, output_lib, cursor_lib, shell_lib, seat_lib, session_lock_lib, ime_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, capture_lib, ipc_lib, protocol_lib, magnifier_lib])
 test('animation', test_animation, suite: ['unit', 'quick'])
+
+# xdg_toplevel_icon_manager_v1：优先/回退策略、像素格式转换、缩放、缓存隔离与真实客户端协议闭环
+test_toplevel_icon_srcs = ['test_toplevel_icon.c']
+test_toplevel_icon_deps = [scene_deps, wayland_server, cairo, xkbcommon]
+test_toplevel_icon_c_args = []
+if wayland_client_dep.found() and wayland_scanner.found() and wp_datadir != ''
+  ti_xml = wp_datadir / 'staging' / 'xdg-toplevel-icon' / 'xdg-toplevel-icon-v1.xml'
+  ti_xdg_xml = wp_datadir / 'stable' / 'xdg-shell' / 'xdg-shell.xml'
+  if fs.exists(ti_xml) and fs.exists(ti_xdg_xml)
+    test_toplevel_icon_srcs += custom_target('test-toplevel-icon-client-header',
+      input: ti_xml,
+      output: 'xdg-toplevel-icon-v1-client-protocol.h',
+      command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+    test_toplevel_icon_srcs += custom_target('test-toplevel-icon-client-code',
+      input: ti_xml,
+      output: 'xdg-toplevel-icon-v1-protocol.c',
+      command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+    test_toplevel_icon_srcs += custom_target('test-toplevel-icon-xdg-shell-client-header',
+      input: ti_xdg_xml,
+      output: 'test-toplevel-icon-xdg-shell-client-protocol.h',
+      command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+    test_toplevel_icon_srcs += custom_target('test-toplevel-icon-xdg-shell-client-code',
+      input: ti_xdg_xml,
+      output: 'test-toplevel-icon-xdg-shell-protocol.c',
+      command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+    test_toplevel_icon_deps += [wayland_client_dep]
+    test_toplevel_icon_c_args += ['-DTEST_HAS_TOPLEVEL_ICON_CLIENT']
+  endif
+endif
+test_toplevel_icon = executable('test_toplevel_icon', test_toplevel_icon_srcs,
+  c_args: test_toplevel_icon_c_args,
+  dependencies: test_toplevel_icon_deps,
+  include_directories: woodland_inc,
+  link_with: [protocol_lib, shell_lib, layer_lib, output_lib, cursor_lib, seat_lib, ime_lib,
+              ssd_lib, effect_lib, workspace_lib, session_lock_lib, capture_lib, util_lib,
+              config_lib, trace_lib, dnd_lib] + xwayland_libs)
+test('toplevel_icon', test_toplevel_icon, suite: ['unit', 'quick'])

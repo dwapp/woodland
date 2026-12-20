@@ -659,6 +659,7 @@ void woodland_view_destroy(struct woodland_view *view)
     if (server) {
         woodland_selfcheck_schedule(server, "destroy");
     }
+    woodland_view_icon_finish(&view->icon);
     free(view->title);
     free(view->app_id);
     free(view->tag);

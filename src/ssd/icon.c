@@ -8,6 +8,8 @@
 
 #include <cairo.h>
 #include <ctype.h>
+#include <drm_fourcc.h>
+#include <limits.h>
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -262,72 +264,67 @@ static bool find_in_theme(const char *theme, const char *target, char **out)
 }
 
 /* theme 为 NULL 时就是旧行为：只走 pixmaps + 内置主题表 */
-static char *icon_find_path(const char *app_id, const char *theme)
+static char *icon_find_path_by_name(const char *target, const char *theme)
 {
-    if (!app_id || !*app_id) {
+    if (!target || !*target) {
         return NULL;
     }
 
-    /* 1. 先从 .desktop 获取实际 Icon 声明 */
-    char *desktop_icon = resolve_icon_name_from_desktop(app_id);
-    const char *target = desktop_icon ? desktop_icon : app_id;
-
-    /* 2. 若直接为绝对路径且存在 */
+    /* 1. 若直接为绝对路径且存在 */
     if (*target == '/') {
         if (access(target, R_OK) == 0) {
-            char *ret = strdup(target);
-            free(desktop_icon);
-            return ret;
+            return strdup(target);
         }
     }
 
     char *result = NULL;
     char path[1024];
 
-    /* 2.5 协议指定的图标主题：它排在通用主题表之前，这样 set_icon_theme
+    /* 2. 协议指定的图标主题：它排在通用主题表之前，这样 set_icon_theme
      * 才真的改变图标，而不是"没找到时才有区别" */
     if (find_in_theme(theme, target, &result)) {
-        goto done;
+        return result;
     }
 
     /* 3. 在 /usr/share/pixmaps/ 查找 */
     snprintf(path, sizeof(path), "/usr/share/pixmaps/%s.svg", target);
     if (check_path_exists(path, &result))
-        goto done;
+        return result;
     snprintf(path, sizeof(path), "/usr/share/pixmaps/%s.png", target);
     if (check_path_exists(path, &result))
-        goto done;
+        return result;
     snprintf(path, sizeof(path), "/usr/share/pixmaps/%s", target);
     if (check_path_exists(path, &result))
-        goto done;
+        return result;
 
-    /* 4. 在标准主题目录检索 (hicolor / 系统常见主题) */
-    static const char *const theme_roots[] = {
-        "/usr/share/icons/hicolor",
-        "/usr/share/icons/Adwaita",
-        "/usr/share/icons/breeze",
-        "/usr/share/icons/bloom",
+    /* 4. 在标准主题目录检索 (hicolor / 系统常见主题；复用 find_in_theme 以
+     * 先查 ~/.local/share/icons 再查系统目录，符合 XDG 规范) */
+    static const char *const theme_names[] = {
+        "hicolor",
+        "Adwaita",
+        "breeze",
+        "bloom",
     };
 
-    static const char *const subdirs[] = {
-        "scalable/apps", "48x48/apps", "32x32/apps", "24x24/apps", "16x16/apps",
-    };
-
-    for (size_t t = 0; t < sizeof(theme_roots) / sizeof(theme_roots[0]); t++) {
-        for (size_t s = 0; s < sizeof(subdirs) / sizeof(subdirs[0]); s++) {
-            snprintf(path, sizeof(path), "%s/%s/%s.svg", theme_roots[t], subdirs[s], target);
-            if (check_path_exists(path, &result))
-                goto done;
-            snprintf(path, sizeof(path), "%s/%s/%s.png", theme_roots[t], subdirs[s], target);
-            if (check_path_exists(path, &result))
-                goto done;
-            snprintf(path, sizeof(path), "%s/%s/%s", theme_roots[t], subdirs[s], target);
-            if (check_path_exists(path, &result))
-                goto done;
+    for (size_t t = 0; t < sizeof(theme_names) / sizeof(theme_names[0]); t++) {
+        if (find_in_theme(theme_names[t], target, &result)) {
+            return result;
         }
     }
 
-done:
+    return NULL;
+}
+
+static char *icon_find_path(const char *app_id, const char *theme)
+{
+    if (!app_id || !*app_id) {
+        return NULL;
+    }
+
+    /* 先从 .desktop 获取实际 Icon 声明 */
+    char *desktop_icon = resolve_icon_name_from_desktop(app_id);
+    const char *target = desktop_icon ? desktop_icon : app_id;
+    char *result = icon_find_path_by_name(target, theme);
     free(desktop_icon);
     return result;
 }
@@ -397,6 +394,285 @@ static cairo_surface_t *load_image_surface(const char *filepath, int size, float
     return NULL;
 }
 
+/* ==================== 客户端图标拷贝与缩放 ==================== */
+
+static void release_wlr_buffer(struct wlr_buffer *buf)
+{
+    if (!buf) {
+        return;
+    }
+    if (!buf->dropped) {
+        wlr_buffer_drop(buf);
+    }
+    wlr_buffer_unlock(buf);
+}
+
+static struct wlr_buffer *copy_client_icon_buffer(struct wlr_buffer *src)
+{
+    if (!src || src->width <= 0 || src->height <= 0 || src->width != src->height ||
+        src->width > 1024) {
+        return NULL;
+    }
+
+    int w = src->width;
+    int h = src->height;
+
+    void *data = NULL;
+    uint32_t format = 0;
+    size_t src_stride = 0;
+    if (!wlr_buffer_begin_data_ptr_access(src, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format,
+                                          &src_stride)) {
+        wlr_log(WLR_DEBUG, "client icon: failed to map wlr_buffer %dx%d", w, h);
+        return NULL;
+    }
+
+    if (!data || src_stride < (size_t)w * 4) {
+        wlr_buffer_end_data_ptr_access(src);
+        return NULL;
+    }
+
+    if (format != DRM_FORMAT_ARGB8888 && format != DRM_FORMAT_XRGB8888 &&
+        format != DRM_FORMAT_ABGR8888 && format != DRM_FORMAT_XBGR8888) {
+        wlr_buffer_end_data_ptr_access(src);
+        wlr_log(WLR_DEBUG, "client icon: unsupported shm format 0x%x", format);
+        return NULL;
+    }
+
+    cairo_surface_t *surf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, w, h);
+    if (cairo_surface_status(surf) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(surf);
+        wlr_buffer_end_data_ptr_access(src);
+        return NULL;
+    }
+
+    unsigned char *dst_base = cairo_image_surface_get_data(surf);
+    int dst_stride = cairo_image_surface_get_stride(surf);
+    const unsigned char *src_base = data;
+
+    for (int y = 0; y < h; y++) {
+        const uint8_t *src_row = src_base + (size_t)y * src_stride;
+        uint8_t *dst_row = dst_base + (size_t)y * (size_t)dst_stride;
+        if (format == DRM_FORMAT_ARGB8888) {
+            memcpy(dst_row, src_row, (size_t)w * 4);
+        } else {
+            const uint32_t *sp = (const uint32_t *)src_row;
+            uint32_t *dp = (uint32_t *)dst_row;
+            for (int x = 0; x < w; x++) {
+                uint32_t px = sp[x];
+                switch (format) {
+                case DRM_FORMAT_XRGB8888:
+                    dp[x] = px | 0xFF000000u;
+                    break;
+                case DRM_FORMAT_ABGR8888:
+                    dp[x] = (px & 0xFF00FF00u) | ((px & 0x00FF0000u) >> 16) |
+                            ((px & 0x000000FFu) << 16);
+                    break;
+                case DRM_FORMAT_XBGR8888:
+                    dp[x] = 0xFF000000u | (px & 0x0000FF00u) | ((px & 0x00FF0000u) >> 16) |
+                            ((px & 0x000000FFu) << 16);
+                    break;
+                default:
+                    dp[x] = px;
+                    break;
+                }
+            }
+        }
+    }
+
+    cairo_surface_mark_dirty(surf);
+    wlr_buffer_end_data_ptr_access(src);
+
+    struct wlr_buffer *buf = woodland_ui_wrap_cairo_surface(surf, w, h);
+    if (!buf) {
+        return NULL;
+    }
+    return wlr_buffer_lock(buf);
+}
+
+static cairo_surface_t *scale_wlr_buffer(struct wlr_buffer *src, int px)
+{
+    if (!src || px <= 0 || src->width <= 0 || src->height <= 0) {
+        return NULL;
+    }
+
+    void *data = NULL;
+    uint32_t format = 0;
+    size_t src_stride = 0;
+    if (!wlr_buffer_begin_data_ptr_access(src, WLR_BUFFER_DATA_PTR_ACCESS_READ, &data, &format,
+                                          &src_stride)) {
+        return NULL;
+    }
+    if (!data || format != DRM_FORMAT_ARGB8888 || src_stride < (size_t)src->width * 4 ||
+        src_stride > (size_t)INT_MAX) {
+        wlr_buffer_end_data_ptr_access(src);
+        return NULL;
+    }
+
+    cairo_surface_t *tmp = cairo_image_surface_create_for_data(
+        data, CAIRO_FORMAT_ARGB32, src->width, src->height, (int)src_stride);
+    if (cairo_surface_status(tmp) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(tmp);
+        wlr_buffer_end_data_ptr_access(src);
+        return NULL;
+    }
+
+    cairo_surface_t *dest = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, px, px);
+    if (cairo_surface_status(dest) != CAIRO_STATUS_SUCCESS) {
+        cairo_surface_destroy(dest);
+        cairo_surface_destroy(tmp);
+        wlr_buffer_end_data_ptr_access(src);
+        return NULL;
+    }
+
+    cairo_t *cr = cairo_create(dest);
+    cairo_scale(cr, (double)px / src->width, (double)px / src->height);
+    cairo_set_source_surface(cr, tmp, 0, 0);
+    cairo_pattern_set_filter(cairo_get_source(cr), CAIRO_FILTER_GOOD);
+    cairo_set_operator(cr, CAIRO_OPERATOR_SOURCE);
+    cairo_paint(cr);
+    cairo_destroy(cr);
+    cairo_surface_flush(dest);
+
+    cairo_surface_destroy(tmp);
+    wlr_buffer_end_data_ptr_access(src);
+    return dest;
+}
+
+const char *woodland_icon_source_name(enum woodland_icon_source source)
+{
+    switch (source) {
+    case WOODLAND_ICON_SOURCE_CLIENT_NAME:
+        return "client_name";
+    case WOODLAND_ICON_SOURCE_CLIENT_BUFFER:
+        return "client_buffer";
+    case WOODLAND_ICON_SOURCE_DESKTOP:
+        return "desktop";
+    case WOODLAND_ICON_SOURCE_FALLBACK:
+        return "fallback";
+    case WOODLAND_ICON_SOURCE_NONE:
+    default:
+        return "none";
+    }
+}
+
+const struct woodland_view_icon_buffer *
+woodland_icon_choose_buffer(const struct woodland_view_icon *icon, int target_px)
+{
+    if (!icon || !icon->buffers || icon->buffer_count == 0) {
+        return NULL;
+    }
+    if (target_px <= 0) {
+        target_px = 1;
+    }
+
+    const struct woodland_view_icon_buffer *best = NULL;
+    int best_dist = -INT_MAX;
+
+    for (size_t i = 0; i < icon->buffer_count; i++) {
+        const struct woodland_view_icon_buffer *cur = &icon->buffers[i];
+        if (!cur->buffer || cur->width <= 0) {
+            continue;
+        }
+        int curr_dist = cur->width - target_px;
+        bool curr_is_better;
+        if (!best) {
+            curr_is_better = true;
+        } else if ((curr_dist < 0 && best_dist >= 0) || (curr_dist >= 0 && best_dist < 0)) {
+            /* 优先选 >= 目标像素的图（向下缩放比放大更清晰） */
+            curr_is_better = curr_dist >= 0;
+        } else {
+            curr_is_better = abs(curr_dist) < abs(best_dist);
+        }
+        if (curr_is_better) {
+            best_dist = curr_dist;
+            best = cur;
+        }
+    }
+
+    return best;
+}
+
+static void clear_view_icon_cache(struct woodland_view_icon *icon)
+{
+    if (icon->cached_buffer) {
+        release_wlr_buffer(icon->cached_buffer);
+        icon->cached_buffer = NULL;
+    }
+    icon->cached_size = 0;
+    icon->cached_scale = 0.0f;
+    icon->cached_serial = 0;
+}
+
+void woodland_view_icon_finish(struct woodland_view_icon *icon)
+{
+    if (!icon) {
+        return;
+    }
+    clear_view_icon_cache(icon);
+    for (size_t i = 0; i < icon->buffer_count; i++) {
+        release_wlr_buffer(icon->buffers[i].buffer);
+    }
+    free(icon->buffers);
+    icon->buffers = NULL;
+    icon->buffer_count = 0;
+    free(icon->name);
+    icon->name = NULL;
+    icon->last_source = WOODLAND_ICON_SOURCE_NONE;
+}
+
+void woodland_view_icon_set(struct woodland_view_icon *icon, const char *name,
+                            const struct woodland_icon_buffer_input *buffers,
+                            size_t buffer_count)
+{
+    if (!icon) {
+        return;
+    }
+
+    const char *norm_name = (name && name[0] != '\0') ? name : NULL;
+    char *new_name = norm_name ? strdup(norm_name) : NULL;
+    if (norm_name && !new_name) {
+        wlr_log(WLR_ERROR, "client icon: failed to copy icon name");
+    }
+
+    struct woodland_view_icon_buffer *new_buffers = NULL;
+    size_t new_count = 0;
+    if (buffers && buffer_count > 0) {
+        new_buffers = calloc(buffer_count, sizeof(*new_buffers));
+        if (new_buffers) {
+            for (size_t i = 0; i < buffer_count; i++) {
+                struct wlr_buffer *copy = copy_client_icon_buffer(buffers[i].buffer);
+                if (!copy) {
+                    continue;
+                }
+                new_buffers[new_count].buffer = copy;
+                new_buffers[new_count].width = copy->width;
+                new_buffers[new_count].height = copy->height;
+                new_buffers[new_count].scale = buffers[i].scale > 0 ? buffers[i].scale : 1;
+                new_count++;
+            }
+            if (new_count == 0) {
+                free(new_buffers);
+                new_buffers = NULL;
+            }
+        } else {
+            wlr_log(WLR_ERROR, "client icon: failed to allocate buffer list");
+        }
+    }
+
+    clear_view_icon_cache(icon);
+    for (size_t i = 0; i < icon->buffer_count; i++) {
+        release_wlr_buffer(icon->buffers[i].buffer);
+    }
+    free(icon->buffers);
+    free(icon->name);
+
+    icon->name = new_name;
+    icon->buffers = new_buffers;
+    icon->buffer_count = new_count;
+    icon->serial++;
+    icon->last_source = WOODLAND_ICON_SOURCE_NONE;
+}
+
 /* ==================== 简易 LRU 图标缓存 ==================== */
 
 struct icon_cache_entry {
@@ -405,6 +681,8 @@ struct icon_cache_entry {
     /* 图标主题：同一个 app_id 在不同主题下是不同的图，缓存键必须带上它，
      * 否则切主题后老窗口还拿着旧图标（看着像只对了一部分窗口生效） */
     char *theme;
+    bool direct_name;
+    bool is_fallback;
     int size;
     float scale;
     struct wlr_buffer *buffer;
@@ -417,12 +695,7 @@ static void free_cache_entry(struct icon_cache_entry *entry)
     wl_list_remove(&entry->link);
     free(entry->app_id);
     free(entry->theme);
-    if (entry->buffer) {
-        if (!entry->buffer->dropped) {
-            wlr_buffer_drop(entry->buffer);
-        }
-        wlr_buffer_unlock(entry->buffer);
-    }
+    release_wlr_buffer(entry->buffer);
     free(entry);
 }
 
@@ -435,56 +708,28 @@ void woodland_icon_cache_finish(void)
     }
 }
 
-struct wlr_buffer *woodland_ssd_get_icon_buffer(struct woodland_view *view, int size, float scale)
+static struct wlr_buffer *cache_lookup(const char *key, const char *theme, bool direct_name,
+                                       int size, float scale, bool *out_fallback)
 {
-    if (!view || size <= 0) {
-        return NULL;
-    }
-
-    const char *app_id = view->app_id ? view->app_id : view->title;
-    if (!app_id) {
-        app_id = "default";
-    }
-    /* 图标主题来自 treeland-appearance-manager（写进 config）；没设过就是 NULL，
-     * 走内置主题表的老路径 */
-    const char *theme = (view->server && view->server->config)
-                            ? view->server->config->appearance.icon_theme
-                            : NULL;
-
-    /* 1. 查找缓存 */
+    const char *want_theme = theme ? theme : "";
     struct icon_cache_entry *entry;
     wl_list_for_each(entry, &icon_cache, link)
     {
         const char *entry_theme = entry->theme ? entry->theme : "";
-        const char *want_theme = theme ? theme : "";
-        if (entry->size == size && entry->scale == scale && strcmp(entry->app_id, app_id) == 0 &&
-            strcmp(entry_theme, want_theme) == 0) {
+        if (entry->direct_name == direct_name && entry->size == size && entry->scale == scale &&
+            strcmp(entry->app_id, key) == 0 && strcmp(entry_theme, want_theme) == 0) {
+            if (out_fallback) {
+                *out_fallback = entry->is_fallback;
+            }
             return entry->buffer;
         }
     }
+    return NULL;
+}
 
-    /* 2. 检索文件路径并解码 */
-    char *icon_path = icon_find_path(app_id, theme);
-    cairo_surface_t *surf = NULL;
-    if (icon_path) {
-        surf = load_image_surface(icon_path, size, scale);
-        free(icon_path);
-    }
-
-    /* 3. 未找到或解码失败时绘制优雅回退图标 */
-    if (!surf) {
-        surf = create_fallback_icon(size, scale);
-    }
-
-    int px = (int)(size * scale);
-    if (px <= 0)
-        px = 1;
-    struct wlr_buffer *buf = woodland_ui_wrap_cairo_surface(surf, px, px);
-    if (!buf) {
-        return NULL;
-    }
-
-    /* 4. 存入缓存（限制最多 64 项） */
+static void cache_store(const char *key, const char *theme, bool direct_name, bool is_fallback,
+                        int size, float scale, struct wlr_buffer *buf)
+{
     if (wl_list_length(&icon_cache) >= 64) {
         struct icon_cache_entry *oldest = wl_container_of(icon_cache.prev, oldest, link);
         free_cache_entry(oldest);
@@ -492,13 +737,121 @@ struct wlr_buffer *woodland_ssd_get_icon_buffer(struct woodland_view *view, int 
 
     struct icon_cache_entry *new_entry = calloc(1, sizeof(*new_entry));
     if (new_entry) {
-        new_entry->app_id = strdup(app_id);
+        new_entry->app_id = strdup(key);
         new_entry->theme = theme ? strdup(theme) : NULL;
+        new_entry->direct_name = direct_name;
+        new_entry->is_fallback = is_fallback;
         new_entry->size = size;
         new_entry->scale = scale;
         new_entry->buffer = wlr_buffer_lock(buf);
         wl_list_insert(&icon_cache, &new_entry->link);
     }
+}
 
+struct wlr_buffer *woodland_ssd_get_icon_buffer(struct woodland_view *view, int size, float scale)
+{
+    if (!view || size <= 0) {
+        return NULL;
+    }
+
+    int px = (int)(size * scale);
+    if (px <= 0) {
+        px = 1;
+    }
+
+    /* 图标主题来自 treeland-appearance-manager（写进 config）；没设过就是 NULL，
+     * 走内置主题表的老路径 */
+    const char *theme = (view->server && view->server->config)
+                            ? view->server->config->appearance.icon_theme
+                            : NULL;
+
+    /* 1a. 客户端 icon_name（直接按 XDG 图标名查找，不走 .desktop；失败不缓存 fallback） */
+    if (view->icon.name && view->icon.name[0]) {
+        struct wlr_buffer *hit = cache_lookup(view->icon.name, theme, true, size, scale, NULL);
+        if (hit) {
+            view->icon.last_source = WOODLAND_ICON_SOURCE_CLIENT_NAME;
+            return hit;
+        }
+        char *icon_path = icon_find_path_by_name(view->icon.name, theme);
+        cairo_surface_t *surf = NULL;
+        if (icon_path) {
+            surf = load_image_surface(icon_path, size, scale);
+            free(icon_path);
+        }
+        if (surf) {
+            struct wlr_buffer *buf = woodland_ui_wrap_cairo_surface(surf, px, px);
+            if (buf) {
+                cache_store(view->icon.name, theme, true, false, size, scale, buf);
+                view->icon.last_source = WOODLAND_ICON_SOURCE_CLIENT_NAME;
+                return buf;
+            }
+        }
+    }
+
+    /* 1b. 客户端像素 buffer（按目标物理像素选最佳分辨率，必要时缩放并缓存在视图自身） */
+    if (view->icon.buffer_count > 0) {
+        if (view->icon.cached_buffer && view->icon.cached_size == size &&
+            view->icon.cached_scale == scale && view->icon.cached_serial == view->icon.serial) {
+            view->icon.last_source = WOODLAND_ICON_SOURCE_CLIENT_BUFFER;
+            return view->icon.cached_buffer;
+        }
+        const struct woodland_view_icon_buffer *best =
+            woodland_icon_choose_buffer(&view->icon, px);
+        if (best) {
+            if (best->width == px && best->height == px) {
+                view->icon.last_source = WOODLAND_ICON_SOURCE_CLIENT_BUFFER;
+                return best->buffer;
+            }
+            cairo_surface_t *scaled = scale_wlr_buffer(best->buffer, px);
+            if (scaled) {
+                struct wlr_buffer *buf = woodland_ui_wrap_cairo_surface(scaled, px, px);
+                if (buf) {
+                    clear_view_icon_cache(&view->icon);
+                    view->icon.cached_buffer = wlr_buffer_lock(buf);
+                    view->icon.cached_size = size;
+                    view->icon.cached_scale = scale;
+                    view->icon.cached_serial = view->icon.serial;
+                    view->icon.last_source = WOODLAND_ICON_SOURCE_CLIENT_BUFFER;
+                    return buf;
+                }
+            }
+        }
+    }
+
+    /* 2. 服务端 .desktop / app_id 查找与内置回退 */
+    const char *app_id = view->app_id ? view->app_id : view->title;
+    if (!app_id) {
+        app_id = "default";
+    }
+
+    bool is_fallback = false;
+    struct wlr_buffer *hit = cache_lookup(app_id, theme, false, size, scale, &is_fallback);
+    if (hit) {
+        view->icon.last_source =
+            is_fallback ? WOODLAND_ICON_SOURCE_FALLBACK : WOODLAND_ICON_SOURCE_DESKTOP;
+        return hit;
+    }
+
+    char *icon_path = icon_find_path(app_id, theme);
+    cairo_surface_t *surf = NULL;
+    if (icon_path) {
+        surf = load_image_surface(icon_path, size, scale);
+        free(icon_path);
+    }
+
+    is_fallback = false;
+    if (!surf) {
+        surf = create_fallback_icon(size, scale);
+        is_fallback = true;
+    }
+
+    struct wlr_buffer *buf = woodland_ui_wrap_cairo_surface(surf, px, px);
+    if (!buf) {
+        return NULL;
+    }
+
+    cache_store(app_id, theme, false, is_fallback, size, scale, buf);
+    view->icon.last_source =
+        is_fallback ? WOODLAND_ICON_SOURCE_FALLBACK : WOODLAND_ICON_SOURCE_DESKTOP;
     return buf;
 }
