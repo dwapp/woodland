@@ -1561,6 +1561,84 @@ int main(void)
     destroy_client_window(&qwin2);
     pump_roundtrip(&server, client_display);
 
+    /* 错落空隙：右屏下移到 (800,300)，窗口在右屏 (810,300)。菜单只允许
+     * slide_x，未约束原点 (650,200) 贴附窗口且在左屏部分可见；左屏试
+     * 约束 slide 到 600 脱离窗口，右屏试约束 slide 到 800 贴附但落在
+     * 右屏上方空隙不可见——未调整几何应作为兜底胜出 */
+    wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 300);
+    pump_roundtrip(&server, client_display);
+
+    struct client_window qwin3;
+    create_mapped_window(&server, client_display, &state, 400, 300, &qwin3);
+    wlr_scene_node_set_position(&qwin3.view->scene_tree->node, 810, 300);
+    woodland_view_update_outputs(qwin3.view);
+    pump_roundtrip(&server, client_display);
+
+    struct client_popup pop_i;
+    struct xdg_positioner *pos_i = make_positioner(
+        &state, 200, 100, 30, -10, 10, 10, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT,
+        XDG_POSITIONER_GRAVITY_TOP_LEFT, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X, true);
+    create_mapped_popup(&server, client_display, &state, qwin3.xdg_surface, pos_i, 200, 100, false,
+                        &pop_i);
+    xdg_positioner_destroy(pos_i);
+    assert(pop_i.rec.x == -160 && pop_i.rec.y == -100);
+
+    destroy_client_popup(&pop_i);
+    destroy_client_window(&qwin3);
+    wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 0);
+    pump_roundtrip(&server, client_display);
+
+    /* 面板 ack 窄 configure 但不 resize：左屏底栏期望 900 宽，configure
+     * 被钳到 800，表面仍 900 宽，悬垂部分在错落的右屏上可见。菜单在
+     * 悬垂处向下打开应贴附已提交面板落在右屏，不得被左屏的贴附但
+     * 不可见试约束抢走 */
+    wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 300);
+    pump_roundtrip(&server, client_display);
+
+    struct wl_output *client_wo = NULL;
+    for (int i = 0; i < state.output_count; i++) {
+        if (state.outputs[i].mode_w == 800 && state.outputs[i].mode_h == 600) {
+            client_wo = state.outputs[i].output;
+        }
+    }
+    assert(client_wo != NULL);
+
+    /* 期望宽度 0（拉伸）得到 800 的 configure，ack 后仍提交 900 宽表面 */
+    struct client_layer panel2;
+    memset(&panel2, 0, sizeof(panel2));
+    panel2.surface = wl_compositor_create_surface(state.compositor);
+    wl_surface_add_listener(panel2.surface, &wl_surface_listener, NULL);
+    panel2.ls = zwlr_layer_shell_v1_get_layer_surface(state.layer_shell, panel2.surface, client_wo,
+                                                      ZWLR_LAYER_SHELL_V1_LAYER_TOP, "test-panel2");
+    assert(panel2.ls != NULL);
+    zwlr_layer_surface_v1_add_listener(panel2.ls, &layer_listener, &panel2.rec);
+    zwlr_layer_surface_v1_set_size(panel2.ls, 0, 40);
+    zwlr_layer_surface_v1_set_anchor(panel2.ls, ZWLR_LAYER_SURFACE_V1_ANCHOR_BOTTOM |
+                                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_LEFT |
+                                                     ZWLR_LAYER_SURFACE_V1_ANCHOR_RIGHT);
+    zwlr_layer_surface_v1_set_exclusive_zone(panel2.ls, 0);
+    wl_surface_commit(panel2.surface);
+    pump_roundtrip(&server, client_display);
+    assert(panel2.rec.configured && panel2.rec.width == 800);
+    panel2.buffer = create_shm_buffer(state.shm, 900, 40);
+    wl_surface_attach(panel2.surface, panel2.buffer, 0, 0);
+    wl_surface_commit(panel2.surface);
+    pump_roundtrip(&server, client_display);
+    assert(wl_display_get_error(client_display) == 0);
+
+    struct client_popup pop_j;
+    struct xdg_positioner *pos_j = make_positioner(
+        &state, 100, 100, 820, 0, 10, 40, XDG_POSITIONER_ANCHOR_BOTTOM_LEFT,
+        XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X, true);
+    create_mapped_layer_popup(&server, client_display, &state, &panel2, pos_j, 100, 100, &pop_j);
+    xdg_positioner_destroy(pos_j);
+    assert(pop_j.rec.x == 820 && pop_j.rec.y == 40);
+
+    destroy_client_popup(&pop_j);
+    destroy_client_layer(&panel2);
+    wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 0);
+    pump_roundtrip(&server, client_display);
+
     destroy_client_window(&qwin);
     pump_roundtrip(&server, client_display);
 

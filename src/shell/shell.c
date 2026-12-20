@@ -846,6 +846,24 @@ struct woodland_popup {
     struct wl_listener reposition;
 };
 
+/* popup 布局几何是否与父表面相交或共边相邻（协议要求至少部分相邻） */
+static bool popup_box_attached(const struct wlr_box *popup_box, const struct wlr_box *parent_box)
+{
+    struct wlr_box inter;
+    if (wlr_box_intersection(&inter, popup_box, parent_box)) {
+        return true;
+    }
+    bool x_touch = popup_box->x + popup_box->width == parent_box->x ||
+                   parent_box->x + parent_box->width == popup_box->x;
+    bool y_overlap = popup_box->y < parent_box->y + parent_box->height &&
+                     parent_box->y < popup_box->y + popup_box->height;
+    bool y_touch = popup_box->y + popup_box->height == parent_box->y ||
+                   parent_box->y + parent_box->height == popup_box->y;
+    bool x_overlap = popup_box->x < parent_box->x + parent_box->width &&
+                     parent_box->x < popup_box->x + popup_box->width;
+    return (x_touch && y_overlap) || (y_touch && x_overlap);
+}
+
 /*
  * 计算 popup 的约束后候选几何：先按 positioner rules 算未约束几何
  * （而非已被上一轮约束改写的 scheduled.geometry），逐输出试约束
@@ -950,13 +968,16 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
         have_parent = g->width > 0 && g->height > 0;
     } else if (layer && layer->scene_layer_surface && layer->scene_layer_surface->layer_surface) {
         struct wlr_layer_surface_v1 *ls = layer->scene_layer_surface->layer_surface;
+        /* actual_width/height 是已 ack 的 configure 尺寸，客户端可以 ack
+         * 而不 resize；贴附判定须用已提交表面的实际尺寸，否则面板超出
+         * configure 盒的可见悬垂部分会被误判为父表面之外。 */
         parent_layout = (struct wlr_box){
             .x = surface_lx,
             .y = surface_ly,
-            .width = (int32_t)ls->current.actual_width,
-            .height = (int32_t)ls->current.actual_height,
+            .width = ls->surface->current.width,
+            .height = ls->surface->current.height,
         };
-        have_parent = ls->current.actual_width > 0 && ls->current.actual_height > 0;
+        have_parent = ls->surface->current.width > 0 && ls->surface->current.height > 0;
     }
 
     struct wlr_box best_candidate = {0};
@@ -1027,20 +1048,7 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
             dist = dx * dx + dy * dy;
         }
 
-        bool attached = true;
-        if (have_parent) {
-            struct wlr_box pinter;
-            bool x_touch = trial_layout.x + trial_layout.width == parent_layout.x ||
-                           parent_layout.x + parent_layout.width == trial_layout.x;
-            bool y_overlap = trial_layout.y < parent_layout.y + parent_layout.height &&
-                             parent_layout.y < trial_layout.y + trial_layout.height;
-            bool y_touch = trial_layout.y + trial_layout.height == parent_layout.y ||
-                           parent_layout.y + parent_layout.height == trial_layout.y;
-            bool x_overlap = trial_layout.x < parent_layout.x + parent_layout.width &&
-                             parent_layout.x < trial_layout.x + trial_layout.width;
-            attached = wlr_box_intersection(&pinter, &trial_layout, &parent_layout) ||
-                       (x_touch && y_overlap) || (y_touch && x_overlap);
-        }
+        bool attached = !have_parent || popup_box_attached(&trial_layout, &parent_layout);
 
         if (!have_best || (attached && !best_attached) ||
             (attached == best_attached &&
@@ -1050,6 +1058,57 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
             best_area = area;
             best_dist = dist;
             best_candidate = trial;
+        }
+    }
+
+    /* 未调整几何作为兜底候选参与同一排名：错落排布下试约束可能把菜单
+     * slide 进无显示器的空隙（贴附但面积为 0），而原位置贴附且部分
+     * 可见。面积取与任一输出约束盒相交的最大值，与试约束同口径。 */
+    {
+        int raw_sx = 0, raw_sy = 0;
+        wlr_xdg_popup_get_toplevel_coords(popup, candidate.x, candidate.y, &raw_sx, &raw_sy);
+        struct wlr_box raw_layout = {
+            .x = surface_lx + raw_sx,
+            .y = surface_ly + raw_sy,
+            .width = candidate.width,
+            .height = candidate.height,
+        };
+        int64_t raw_area = 0;
+        struct woodland_output *wo2;
+        wl_list_for_each(wo2, &server->outputs, link)
+        {
+            if (!wo2->wlr_output) {
+                continue;
+            }
+            struct wlr_box full_box = {0};
+            if (server->output_layout) {
+                wlr_output_layout_get_box(server->output_layout, wo2->wlr_output, &full_box);
+            }
+            if (full_box.width <= 0 || full_box.height <= 0) {
+                continue;
+            }
+            struct wlr_box box_layout = {0};
+            if (view && !is_fullscreen) {
+                woodland_output_workarea(wo2, &box_layout);
+            }
+            if (box_layout.width <= 0 || box_layout.height <= 0) {
+                box_layout = full_box;
+            }
+            struct wlr_box inter;
+            if (wlr_box_intersection(&inter, &raw_layout, &box_layout)) {
+                int64_t area = (int64_t)inter.width * inter.height;
+                if (area > raw_area) {
+                    raw_area = area;
+                }
+            }
+        }
+        bool raw_attached = !have_parent || popup_box_attached(&raw_layout, &parent_layout);
+        if (!have_best || (raw_attached && !best_attached) ||
+            (raw_attached == best_attached && raw_area > best_area)) {
+            have_best = true;
+            best_attached = raw_attached;
+            best_area = raw_area;
+            best_candidate = candidate;
         }
     }
 
