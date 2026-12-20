@@ -50,6 +50,8 @@ struct woodland_layer_popup {
     struct wlr_xdg_popup *xdg_popup;
     struct wlr_scene_tree *scene_tree;
     struct wlr_scene_tree *container; // 挂在 server->popup_tree 下的容器节点（若未提升为 NULL）
+    struct wlr_box last_geometry;     // 上次 commit 生效的几何，嵌套 popup 重新约束判据
+    bool geometry_valid;
     struct wl_list link;              // woodland_layer_surface.popups
     struct wl_listener commit;
     struct wl_listener destroy;

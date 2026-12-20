@@ -1167,6 +1167,8 @@ void woodland_shell_handle_output_workarea_change(struct woodland_server *server
             continue;
         }
         woodland_view_sync_bounds(view);
+        /* 工作区变化改变约束盒：浮动视图未移动也要重新约束 reactive popup */
+        woodland_view_sync_popups(view);
         /* 布局成员的几何已经由上面重排过，浮动那套目标计算会跟它打架。 */
         if (view->workspace &&
             woodland_layout_member_of(&view->workspace->layout, view)) {

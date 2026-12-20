@@ -248,6 +248,9 @@ static void sync_layer_surface_popups(struct woodland_layer_surface *surface)
                                         surface->scene_layer_surface->tree->node.x,
                                         surface->scene_layer_surface->tree->node.y);
         }
+        /* arrange 改变了 layer 几何/输出盒：reactive popup 重新约束（差量下发） */
+        woodland_popup_reconstrain_reactive(popup->xdg_popup);
+        woodland_popup_reconstrain_reactive_tree(popup->xdg_popup->base);
     }
 }
 
@@ -704,6 +707,13 @@ static void handle_popup_commit(struct wl_listener *listener, void *data)
             }
             woodland_seat_focus_surface(server, popup->xdg_popup->base->surface);
         }
+    }
+    /* 本 popup 几何生效后，嵌套子 popup 的根坐标随之变化，reactive 的要重约束 */
+    struct wlr_box geometry = popup->xdg_popup->current.geometry;
+    if (!popup->geometry_valid || !wlr_box_equal(&geometry, &popup->last_geometry)) {
+        popup->last_geometry = geometry;
+        popup->geometry_valid = true;
+        woodland_popup_reconstrain_reactive_tree(popup->xdg_popup->base);
     }
     woodland_effect_popup_update(popup->xdg_popup);
     (void)data;
