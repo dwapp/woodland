@@ -993,6 +993,7 @@ static void xwl_new_view(struct woodland_server *server,
     view->id = ++server->next_view_id;
     view->type = WOODLAND_VIEW_XWAYLAND;
     view->xwayland_surface = xsurface;
+    wl_list_init(&view->popups);
     view->root_tree = wlr_scene_tree_create(&server->scene->tree);
     view->scene_tree = view->root_tree ? wlr_scene_tree_create(view->root_tree) : NULL;
     if (!view->scene_tree) {
