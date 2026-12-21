@@ -607,6 +607,10 @@ void woodland_view_unmap(struct woodland_view *view)
     woodland_selfcheck_schedule(server, "unmap");
 }
 
+/* 定义在 popup 段（struct woodland_popup 之后）；视图销毁时先摘除全部
+ * 直接子 popup 的链表节点再 free(view) */
+static void view_detach_popups(struct woodland_view *view);
+
 void woodland_view_destroy(struct woodland_view *view)
 {
     if (!view || view->destroying) {
@@ -679,6 +683,11 @@ void woodland_view_destroy(struct woodland_view *view)
     if (server) {
         woodland_selfcheck_schedule(server, "destroy");
     }
+    /* wlroots 在 toplevel destroy 事件之后才销毁子 popup（reset_xdg_surface），
+     * popup 的 destroy 回调会 wl_list_remove 自己的 link；先把全部直接子
+     * popup 从 view->popups 摘下并重初始化各自的 link，否则回调会写穿
+     * 已 free 的链表头（客户端带菜单断开即触发） */
+    view_detach_popups(view);
     woodland_view_icon_finish(&view->icon);
     free(view->title);
     free(view->app_id);
@@ -1050,13 +1059,19 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
         }
 
         bool attached = !have_parent || popup_box_attached(&trial_layout, &parent_layout);
+        bool contained = area == (int64_t)trial.width * trial.height;
 
+        /* 排名顺序：贴附 > 完整包含 > 可见面积 > 距离。完整包含必须排在
+         * 面积之前，否则不等高输出上面积更大的被裁剪试约束会压过完整
+         * 可见的 resize 结果，菜单内容仍落在屏外 */
         if (!have_best || (attached && !best_attached) ||
             (attached == best_attached &&
-             (area > best_area || (area == best_area && dist < best_dist)))) {
+             ((contained && !best_contained) ||
+              (contained == best_contained &&
+               (area > best_area || (area == best_area && dist < best_dist)))))) {
             have_best = true;
             best_attached = attached;
-            best_contained = area == (int64_t)trial.width * trial.height;
+            best_contained = contained;
             best_area = area;
             best_dist = dist;
             best_candidate = trial;
@@ -1105,15 +1120,18 @@ static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_bo
             }
         }
         bool raw_attached = !have_parent || popup_box_attached(&raw_layout, &parent_layout);
-        /* 完整包含的贴附试约束（如 resize 后全可见）优先于被裁剪的原位置：
-         * 原位置像素更多但仍有内容落在显示器空隙里。原位置自身完整
-         * 包含时不受此限。 */
+        /* 与试约束同一排名：贴附 > 完整包含 > 可见面积。完整包含的原位置
+         * 优先于面积更大的被裁剪试约束；被裁剪的原位置不得压过完整
+         * 可见的试约束（resize 后全可见时原位置像素再多也仍有内容落在
+         * 显示器空隙里） */
         bool raw_contained = raw_area == (int64_t)candidate.width * candidate.height;
         if (!have_best || (raw_attached && !best_attached) ||
-            (raw_attached == best_attached && raw_area > best_area &&
-             !(best_attached && best_contained && !raw_contained))) {
+            (raw_attached == best_attached &&
+             ((raw_contained && !best_contained) ||
+              (raw_contained == best_contained && raw_area > best_area)))) {
             have_best = true;
             best_attached = raw_attached;
+            best_contained = raw_contained;
             best_area = raw_area;
             best_candidate = candidate;
         }
@@ -1178,6 +1196,19 @@ void woodland_popup_reconstrain_reactive_tree(struct wlr_xdg_surface *parent)
     {
         woodland_popup_reconstrain_reactive(child);
         woodland_popup_reconstrain_reactive_tree(child->base);
+    }
+}
+
+static void view_detach_popups(struct woodland_view *view)
+{
+    if (!view->popups.next) {
+        return;
+    }
+    struct woodland_popup *popup, *tmp;
+    wl_list_for_each_safe(popup, tmp, &view->popups, link)
+    {
+        wl_list_remove(&popup->link);
+        wl_list_init(&popup->link);
     }
 }
 
