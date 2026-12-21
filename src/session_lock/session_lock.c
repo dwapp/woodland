@@ -477,6 +477,22 @@ void woodland_session_lock_finish(struct woodland_server *server)
     wl_list_remove(&session_lock->new_lock.link);
     wl_list_remove(&session_lock->manager_destroy.link);
     wl_list_remove(&session_lock->layout_change.link);
+
+    /*
+     * lock_changed 的信号头在本结构内，监听者（shell、window_switcher、
+     * wallpaper）各把 wl_listener 嵌在自己的对象里。释放本结构前先把
+     * 全部监听链节摘下并重初始化：否则监听者稍后 finish 时
+     * wl_list_remove 会经已释放的信号头写内存（heap-use-after-free）。
+     * 摘下后监听者的 link 自环，其 finish 的 remove 只是写自身、安全，
+     * 因此本 finish 与监听者 finish 的先后顺序不再敏感。
+     */
+    struct wl_listener *listener, *tmp_listener;
+    wl_list_for_each_safe(listener, tmp_listener, &session_lock->lock_changed.listener_list, link)
+    {
+        wl_list_remove(&listener->link);
+        wl_list_init(&listener->link);
+    }
+
     server->session_lock = NULL;
     free(session_lock);
 }

@@ -1564,11 +1564,16 @@ void woodland_shell_finish(struct woodland_server *server)
         wl_list_remove(&server->shell_lock_changed.link);
         wl_list_init(&server->shell_lock_changed.link);
     }
+    /* prev 判空使重复 finish 幂等：wl_list_remove 后 prev 置 NULL，二次调用跳过 */
     if (server->xdg_shell) {
-        wl_list_remove(&server->new_xdg_toplevel.link);
-        wl_list_remove(&server->new_xdg_popup.link);
+        if (server->new_xdg_toplevel.link.prev) {
+            wl_list_remove(&server->new_xdg_toplevel.link);
+        }
+        if (server->new_xdg_popup.link.prev) {
+            wl_list_remove(&server->new_xdg_popup.link);
+        }
     }
-    if (server->xdg_decoration_manager) {
+    if (server->xdg_decoration_manager && server->new_toplevel_decoration.link.prev) {
         wl_list_remove(&server->new_toplevel_decoration.link);
     }
     woodland_show_desktop_finish(server);
