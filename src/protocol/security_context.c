@@ -99,6 +99,7 @@ static const char *const allowed_protocols[] = {
     "xdg_wm_dialog_v1",
     "xdg_toplevel_tag_manager_v1",
     "xdg_toplevel_icon_manager_v1",
+    "xdg_system_bell_v1",
     "zxdg_exporter_v2",
     "zxdg_importer_v2",
     "zwp_idle_inhibit_manager_v1",

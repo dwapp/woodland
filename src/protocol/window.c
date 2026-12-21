@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-2.0-only
 /*
  * 窗口族：xdg-activation（把已有窗口拽到前台）、xdg-toplevel-tag（窗口
- * 自带的分组标签）、xdg-toplevel-icon（客户端提供的窗口图标）与
- * xdg-foreign-v2（跨客户端 transient 父子关联）。
+ * 自带的分组标签）、xdg-toplevel-icon（客户端提供的窗口图标）、
+ * xdg-foreign-v2（跨客户端 transient 父子关联）与 xdg-system-bell
+ * （客户端请求响铃）。
  *
- * 四者都只作用于"已经存在的视图"，不改变生命周期：激活就是一次焦点切换，
- * tag/icon 就是一次元信息更新，xdg-foreign-v2 由 wlroots 转发为
+ * 五者都只作用于"已经存在的视图"，不改变生命周期：激活就是一次焦点切换，
+ * tag/icon 就是一次元信息更新，响铃就是一次 attention 置位，
+ * xdg-foreign-v2 由 wlroots 转发为
  * xdg_toplevel.set_parent 事件。跟 shell.c 的关系是单向的——本文件
  * 调 shell 的公开接口，shell 不反过来依赖这里。
  */
@@ -16,6 +18,7 @@
 #include <wlr/types/wlr_xdg_foreign_registry.h>
 #include <wlr/types/wlr_xdg_foreign_v2.h>
 #include <wlr/types/wlr_xdg_toplevel_icon_v1.h>
+#include <wlr/types/wlr_xdg_system_bell_v1.h>
 #include <wlr/types/wlr_xdg_toplevel_tag_v1.h>
 #include <wlr/util/log.h>
 
@@ -39,6 +42,10 @@ struct woodland_proto_window {
 
     struct wlr_xdg_foreign_registry *foreign_registry;
     struct wlr_xdg_foreign_v2 *foreign_v2;
+
+    struct wlr_xdg_system_bell_v1 *system_bell;
+    struct wl_listener ring;
+    uint32_t ring_count;
 };
 
 /*
@@ -132,6 +139,34 @@ static void window_handle_set_icon(struct wl_listener *listener, void *data) {
     (void)window;
 }
 
+/*
+ * xdg-system-bell：协议把"响铃长什么样"完全留给合成器（声音、视觉反馈、
+ * 甚至什么都不做）。Woodland 没有声音子系统，视觉反馈走现成的 attention
+ * 状态机——未激活窗口响铃即置 attention，foreign-toplevel 的 attention
+ * 位与任务栏闪烁随之投影，用户聚焦该窗口时由 set_activated 清除。
+ *
+ * 已激活窗口响铃不置 attention：用户正看着它，置位只会让任务栏闪一个
+ * 已聚焦的窗口。无关联 surface（ring(NULL)）或 surface 不属于任何视图
+ * （layer surface 等）时只计数、不置位——协议允许无关联响铃，但没有
+ * 可归属的窗口就没有可闪烁的对象。重复响铃由 set_attention 的同值
+ * 短路天然幂等，不需要额外的节流状态。
+ */
+static void window_handle_ring(struct wl_listener *listener, void *data) {
+    struct woodland_proto_window *window =
+        wl_container_of(listener, window, ring);
+    struct wlr_xdg_system_bell_v1_ring_event *event = data;
+
+    window->ring_count++;
+    if (!event || !event->surface) {
+        return;
+    }
+    struct woodland_view *view = woodland_view_from_surface(event->surface);
+    if (!view || view->activated) {
+        return;
+    }
+    woodland_view_set_attention(view, true);
+}
+
 bool woodland_proto_window_init(struct woodland_proto *proto) {
     struct woodland_server *server = proto->server;
 
@@ -194,6 +229,14 @@ bool woodland_proto_window_init(struct woodland_proto *proto) {
         return false;
     }
 
+    window->system_bell = wlr_xdg_system_bell_v1_create(server->display, 1);
+    if (!window->system_bell) {
+        wlr_log(WLR_ERROR, "failed to create xdg-system-bell");
+        return false;
+    }
+    woodland_listener_connect(&window->ring, &window->system_bell->events.ring,
+                          window_handle_ring, "window.ring");
+
     return true;
 }
 
@@ -210,6 +253,9 @@ void woodland_proto_window_finish(struct woodland_proto *proto) {
     }
     if (window->set_icon.link.prev) {
         wl_list_remove(&window->set_icon.link);
+    }
+    if (window->ring.link.prev) {
+        wl_list_remove(&window->ring.link);
     }
     free(window);
     proto->window = NULL;
