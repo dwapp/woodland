@@ -401,6 +401,13 @@ int main(void)
     pump_roundtrip(&server, client3_display);
     assert(server.session_lock->focused_surface != NULL);
 
+    /*
+     * shutdown 顺序与生产 woodland_server_finish 一致：先 shell_finish
+     * （摘掉挂在 session_lock->lock_changed 上的监听），再
+     * session_lock_finish。此前顺序写反，shell_finish 的 wl_list_remove
+     * 会经已释放的信号头写内存（ASan heap-use-after-free）。
+     */
+    woodland_shell_finish(&server);
     woodland_session_lock_finish(&server);
     assert(server.session_lock == NULL);
     wl_proxy_destroy((struct wl_proxy *)c3.lock_surface);
@@ -420,7 +427,7 @@ int main(void)
     wlr_keyboard_finish(&keyboard);
 
     woodland_cursor_finish_events(&server);
-    woodland_shell_finish(&server);
+    /* shell_finish 已在上方 session_lock shutdown 处调用，此处不再重复 */
     woodland_seat_finish(&server);
     woodland_cursor_finish(&server);
     woodland_output_finish(&server);
