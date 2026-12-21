@@ -1398,6 +1398,36 @@ int main(void)
     destroy_client_window(&pwin);
     pump_roundtrip(&server, client_display);
 
+    /* 先销毁父 toplevel、再销毁仍打开的 popup（客户端带菜单退出时的
+     * 资源销毁顺序）：wlroots 在 toplevel destroy 事件之后才销毁子
+     * popup，视图销毁须先摘除 popup 链表节点，否则 popup 的 destroy
+     * 回调会写穿已释放的链表头（ASan 下可检出） */
+    struct client_window dwin;
+    create_mapped_window(&server, client_display, &state, 300, 200, &dwin);
+    struct client_popup pop_n;
+    struct xdg_positioner *pos_n = make_positioner(
+        &state, 120, 80, 10, 10, 10, 10, XDG_POSITIONER_ANCHOR_BOTTOM_RIGHT,
+        XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT,
+        XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_X | XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_FLIP_Y |
+            XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_X |
+            XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_SLIDE_Y,
+        true);
+    create_mapped_popup(&server, client_display, &state, dwin.xdg_surface, pos_n, 120, 80, false,
+                        &pop_n);
+    xdg_positioner_destroy(pos_n);
+    destroy_client_window(&dwin);
+    pump_roundtrip(&server, client_display);
+    assert(wl_display_get_error(client_display) == 0);
+    destroy_client_popup(&pop_n);
+    pump_roundtrip(&server, client_display);
+    assert(wl_display_get_error(client_display) == 0);
+
+    /* 父先销毁后服务器仍可正常建窗 */
+    struct client_window dwin2;
+    create_mapped_window(&server, client_display, &state, 200, 150, &dwin2);
+    destroy_client_window(&dwin2);
+    pump_roundtrip(&server, client_display);
+
     /* v3 客户端：popup 可正常弹出（不发送 since-4 的 reposition 请求） */
     struct client_state state_v3;
     struct wl_display *disp_v3 = connect_client(&server, 3, &state_v3);
@@ -1609,6 +1639,31 @@ int main(void)
     destroy_client_popup(&pop_k);
     destroy_client_window(&qwin4);
     wlr_output_layout_add(server.output_layout, wo2->wlr_output, 800, 0);
+    pump_roundtrip(&server, client_display);
+
+    /* 不等高输出上完整包含优先于可见面积：左屏工作区 (0,0,800,550)、
+     * 右屏 (800,0,640,480)，窗口在 (700,0) 大小 400x480，菜单
+     * 200x200 原点 (750,300) 只允许 resize_x。左屏试约束裁到 50 宽
+     * 完整可见（10000 像素）；右屏试约束裁到 150 宽但底部 20 像素
+     * 落在屏外（可见 27000 像素）。两者都贴附——应选左屏完整结果 */
+    struct client_window qwin5;
+    create_mapped_window(&server, client_display, &state, 400, 480, &qwin5);
+    wlr_scene_node_set_position(&qwin5.view->scene_tree->node, 700, 0);
+    woodland_view_update_outputs(qwin5.view);
+    pump_roundtrip(&server, client_display);
+
+    struct client_popup pop_l;
+    struct xdg_positioner *pos_l = make_positioner(
+        &state, 200, 200, 50, 300, 10, 10, XDG_POSITIONER_ANCHOR_TOP_LEFT,
+        XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT, XDG_POSITIONER_CONSTRAINT_ADJUSTMENT_RESIZE_X, true);
+    create_mapped_popup(&server, client_display, &state, qwin5.xdg_surface, pos_l, 200, 200, false,
+                        &pop_l);
+    xdg_positioner_destroy(pos_l);
+    assert(pop_l.rec.x == 50 && pop_l.rec.y == 300 && pop_l.rec.width == 50 &&
+           pop_l.rec.height == 200);
+
+    destroy_client_popup(&pop_l);
+    destroy_client_window(&qwin5);
     pump_roundtrip(&server, client_display);
 
     /* 面板 ack 窄 configure 但不 resize：左屏底栏期望 900 宽，configure
