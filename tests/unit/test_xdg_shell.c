@@ -34,6 +34,7 @@
 #include "layout.h"
 #include "multitask_view.h"
 #include "output.h"
+#include "protocol.h"
 #include "placement.h"
 #include "seat.h"
 #include "session_lock.h"
@@ -47,6 +48,7 @@
 #include "test-xdg-shell-client-protocol.h"
 #include "test-xdg-deco-client-protocol.h"
 #include "test-xdg-layer-shell-client-protocol.h"
+#include "test-xdg-system-bell-client-protocol.h"
 
 struct client_state {
     struct wl_registry *registry;
@@ -68,6 +70,8 @@ struct client_state {
     uint32_t deco_mgr_version;
     struct zwlr_layer_shell_v1 *layer_shell;
     uint32_t layer_shell_version;
+    struct xdg_system_bell_v1 *system_bell;
+    uint32_t system_bell_version;
 };
 
 struct toplevel_record {
@@ -226,6 +230,10 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         uint32_t bind_ver = version < 2 ? version : 2;
         st->deco_mgr =
             wl_registry_bind(reg, name, &zxdg_decoration_manager_v1_interface, bind_ver);
+    } else if (strcmp(interface, "xdg_system_bell_v1") == 0) {
+        st->system_bell_version = version;
+        uint32_t bind_ver = version < 1 ? version : 1;
+        st->system_bell = wl_registry_bind(reg, name, &xdg_system_bell_v1_interface, bind_ver);
     } else if (strcmp(interface, "zwlr_layer_shell_v1") == 0) {
         st->layer_shell_version = version;
         uint32_t bind_ver = version < 5 ? version : 5;
@@ -867,6 +875,7 @@ int main(void)
     assert(woodland_shell_init(&server));
     assert(woodland_workspace_init(&server));
     assert(woodland_layer_init(&server));
+    assert(woodland_protocol_init(&server));
 
     struct wlr_output *out = wlr_headless_add_output(server.backend, 800, 600);
     assert(out != NULL);
@@ -899,6 +908,8 @@ int main(void)
     assert(state.deco_mgr_version == 2);
     assert(state.layer_shell != NULL);
     assert(state.layer_shell_version == 5);
+    assert(state.system_bell != NULL);
+    assert(state.system_bell_version == 1);
     xdg_wm_base_add_listener(state.wm_base, &wm_base_listener, NULL);
 
     /* 创建第一个顶层窗口 */
@@ -1900,6 +1911,28 @@ int main(void)
     destroy_client_window(&v3_win);
     disconnect_client(&server, &v3_state, v3_disp);
 
+    /* 11. xdg-system-bell：未激活窗口响铃置 attention，聚焦清除，
+     *     已激活窗口与无关联响铃不置位，重复响铃幂等。 */
+    woodland_view_set_activated(win1.view, false);
+    assert(!win1.view->attention);
+    xdg_system_bell_v1_ring(state.system_bell, win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->attention);
+    xdg_system_bell_v1_ring(state.system_bell, win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert(win1.view->attention);
+    woodland_view_set_activated(win1.view, true);
+    assert(!win1.view->attention);
+    xdg_system_bell_v1_ring(state.system_bell, win1.surface);
+    pump_roundtrip(&server, client_display);
+    assert(!win1.view->attention);
+    woodland_view_set_activated(win1.view, false);
+    xdg_system_bell_v1_ring(state.system_bell, NULL);
+    pump_roundtrip(&server, client_display);
+    assert(!win1.view->attention);
+    assert(wl_display_get_error(client_display) == 0);
+    xdg_system_bell_v1_destroy(state.system_bell);
+
     /* 清理客户端代理 */
     destroy_client_window(&priv_win);
     destroy_client_window(&win1);
@@ -1913,6 +1946,7 @@ int main(void)
     wl_display_disconnect(client_display);
 
     /* 清理服务端（严格逆序） */
+    woodland_protocol_finish(&server);
     woodland_layer_finish(&server);
     woodland_workspace_finish(&server);
     woodland_shell_finish(&server);

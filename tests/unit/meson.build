@@ -379,6 +379,15 @@ if wayland_client_dep.found() and wayland_scanner.found() and wp_datadir != ''
       test_xdg_shell_srcs += custom_target('test-xdg-layer-shell-client-code',
         output: 'test-xdg-layer-shell-protocol.c',
         command: [wayland_scanner, 'private-code', layer_shell_xml, '@OUTPUT@'])
+      system_bell_xml = wp_datadir / 'staging' / 'xdg-system-bell' / 'xdg-system-bell-v1.xml'
+      if fs.exists(system_bell_xml)
+        test_xdg_shell_srcs += custom_target('test-xdg-system-bell-client-header',
+          output: 'test-xdg-system-bell-client-protocol.h',
+          command: [wayland_scanner, 'client-header', system_bell_xml, '@OUTPUT@'])
+        test_xdg_shell_srcs += custom_target('test-xdg-system-bell-client-code',
+          output: 'test-xdg-system-bell-protocol.c',
+          command: [wayland_scanner, 'private-code', system_bell_xml, '@OUTPUT@'])
+      endif
 
       test_xdg_shell = executable('test_xdg_shell', test_xdg_shell_srcs,
         dependencies: [scene_deps, wayland_server, wayland_client_dep, xkbcommon, cairo, pangocairo],
