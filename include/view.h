@@ -132,6 +132,7 @@ struct woodland_view {
     struct wlr_scene_tree *root_tree;
     struct wlr_scene_tree *scene_tree;
     struct woodland_view *parent; // 父视图（transient 对话框）
+    struct wl_list popups;        // 直接子 popup（struct woodland_popup.link，shell.c 维护）
 
     /* ---- 1. Lifecycle State（由 shell.c 统一维护）---- */
     bool mapped;
@@ -587,6 +588,22 @@ void woodland_shell_finish(struct woodland_server *server);
  * 兼容嵌套 popup（子菜单）、layer-shell 派生 popup 及全屏状态。
  */
 void woodland_popup_unconstrain(struct wlr_xdg_popup *popup);
+
+/**
+ * reactive popup 的重新约束：父几何/输出/工作区变化后，按当前约束盒重算
+ * popup 几何；结果与已下发几何相同则不发 configure（避免无谓重绘）。
+ * 非 reactive popup 直接跳过。
+ */
+void woodland_popup_reconstrain_reactive(struct wlr_xdg_popup *popup);
+
+/** 对 parent 的全部直接子 popup 及其嵌套子 popup 做 reactive 重新约束。 */
+void woodland_popup_reconstrain_reactive_tree(struct wlr_xdg_surface *parent);
+
+/**
+ * 同步视图全部 popup 的场景容器位置（跟随视图移动），并对 reactive
+ * popup 做重新约束。视图几何/输出归属变化后调用。
+ */
+void woodland_view_sync_popups(struct woodland_view *view);
 
 /** 命中测试：返回 (lx,ly) 处的视图及其 surface 局部坐标。 */
 struct woodland_view *woodland_view_at(struct woodland_server *server, double lx, double ly,

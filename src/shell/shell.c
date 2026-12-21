@@ -800,6 +800,7 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data)
     view->id = ++server->next_view_id;
     view->type = WOODLAND_VIEW_XDG;
     view->xdg_toplevel = xdg_toplevel;
+    wl_list_init(&view->popups);
     /* 默认 CSD：未协商 zxdg-decoration 的客户端（如大多数 GTK 应用）默认自己画标题栏，
      * 避免合成器默认叠加 SSD 导致双标题栏；若客户端通过 zxdg_decoration 请求了
      * SERVER_SIDE，会在 deco_apply_mode 中转为 SSD */
@@ -837,17 +838,48 @@ static void server_new_xdg_toplevel(struct wl_listener *listener, void *data)
 struct woodland_popup {
     struct wlr_xdg_popup *xdg_popup;
     struct wlr_scene_tree *container;
+    struct wl_list link; // woodland_view.popups（仅直接子 popup 入列）
+    struct wlr_box last_geometry; // 上次 commit 生效的几何，嵌套 popup 重新约束判据
+    bool geometry_valid;
     struct wl_listener commit;
     struct wl_listener destroy;
     struct wl_listener reposition;
 };
 
-void woodland_popup_unconstrain(struct wlr_xdg_popup *popup)
+/* popup 布局几何是否与父表面相交或共边相邻（协议要求至少部分相邻） */
+static bool popup_box_attached(const struct wlr_box *popup_box, const struct wlr_box *parent_box)
 {
-    if (!popup || !popup->base) {
-        return;
+    struct wlr_box inter;
+    if (wlr_box_intersection(&inter, popup_box, parent_box)) {
+        return true;
     }
+    bool x_touch = popup_box->x + popup_box->width == parent_box->x ||
+                   parent_box->x + parent_box->width == popup_box->x;
+    bool y_overlap = popup_box->y < parent_box->y + parent_box->height &&
+                     parent_box->y < popup_box->y + popup_box->height;
+    bool y_touch = popup_box->y + popup_box->height == parent_box->y ||
+                   parent_box->y + parent_box->height == popup_box->y;
+    bool x_overlap = popup_box->x < parent_box->x + parent_box->width &&
+                     parent_box->x < popup_box->x + popup_box->width;
+    return (x_touch && y_overlap) || (y_touch && x_overlap);
+}
 
+/*
+ * 计算 popup 的约束后候选几何：先按 positioner rules 算未约束几何
+ * （而非已被上一轮约束改写的 scheduled.geometry），逐输出试约束
+ * 选优：先比是否仍与直接父表面相交/相邻（协议要求），再比约束后
+ * 几何与该输出约束盒的相交面积，面积相同取离未约束候选最近的
+ * 输出。只取最近输出在错落排布（staggered）下会选错：候选离错落
+ * 屏最近，但其允许的调整（如 flip_y）无法把 popup 带进该屏（相交
+ * 面积为 0），而原屏 slide 后完全可见；只比面积则会把高菜单 slide
+ * 到更高的邻屏上与父窗口脱离。无布局盒的输出（已禁用）先排除：
+ * 其 workarea 仍回填缓存尺寸，会以满面积胜出。约束盒：普通视图
+ * 取输出工作区，全屏视图与 layer 表面取输出完整盒（全屏时面板
+ * 隐藏，layer 弹窗惯例约束到整屏）。找不到根表面/服务器/输出时
+ * 返回 false。
+ */
+static bool popup_constrain_candidate(struct wlr_xdg_popup *popup, struct wlr_box *out_candidate)
+{
     struct wlr_surface *root_surface = NULL;
     struct wlr_xdg_popup *p = popup;
     int depth = 0;
@@ -865,8 +897,7 @@ void woodland_popup_unconstrain(struct wlr_xdg_popup *popup)
     }
 
     if (!root_surface) {
-        wlr_xdg_surface_schedule_configure(popup->base);
-        return;
+        return false;
     }
 
     struct woodland_server *server = NULL;
@@ -874,6 +905,7 @@ void woodland_popup_unconstrain(struct wlr_xdg_popup *popup)
     bool is_fullscreen = false;
 
     struct woodland_view *view = woodland_view_from_surface(root_surface);
+    struct woodland_layer_surface *layer = NULL;
     if (view) {
         server = view->server;
         is_fullscreen = woodland_view_is_fullscreen(view);
@@ -885,7 +917,7 @@ void woodland_popup_unconstrain(struct wlr_xdg_popup *popup)
             surface_ly -= view->xdg_toplevel->base->geometry.y;
         }
     } else {
-        struct woodland_layer_surface *layer = woodland_layer_surface_from_wlr_surface(root_surface);
+        layer = woodland_layer_surface_from_wlr_surface(root_surface);
         if (layer) {
             server = layer->server;
             if (layer->scene_layer_surface && layer->scene_layer_surface->tree) {
@@ -895,49 +927,284 @@ void woodland_popup_unconstrain(struct wlr_xdg_popup *popup)
     }
 
     if (!server) {
-        wlr_xdg_surface_schedule_configure(popup->base);
-        return;
+        return false;
     }
 
+    struct wlr_box candidate = {0};
+    wlr_xdg_positioner_rules_get_geometry(&popup->scheduled.rules, &candidate);
+
     int popup_sx = 0, popup_sy = 0;
-    wlr_xdg_popup_get_toplevel_coords(popup,
-                                      popup->scheduled.geometry.x,
-                                      popup->scheduled.geometry.y,
-                                      &popup_sx, &popup_sy);
+    wlr_xdg_popup_get_toplevel_coords(popup, candidate.x, candidate.y, &popup_sx, &popup_sy);
     int popup_lx = surface_lx + popup_sx;
     int popup_ly = surface_ly + popup_sy;
 
-    struct woodland_output *output = woodland_output_nearest(server, popup_lx, popup_ly);
-    if (!output && !wl_list_empty(&server->outputs)) {
-        output = wl_container_of(server->outputs.next, output, link);
-    }
-    if (!output || !output->wlr_output) {
-        wlr_xdg_surface_schedule_configure(popup->base);
-        return;
+    int toplevel_sx = 0, toplevel_sy = 0;
+    wlr_xdg_popup_get_toplevel_coords(popup, 0, 0, &toplevel_sx, &toplevel_sy);
+
+    /* 直接父表面的布局几何：协议要求 popup 与父表面相交或至少部分相邻，
+     * 选优时贴附父表面的候选优先于脱离的候选（哪怕可见面积更小）。 */
+    struct wlr_box parent_layout = {0};
+    bool have_parent = false;
+    struct wlr_xdg_surface *parent_xdg = wlr_xdg_surface_try_from_wlr_surface(popup->parent);
+    if (parent_xdg && parent_xdg->role == WLR_XDG_SURFACE_ROLE_POPUP && parent_xdg->popup) {
+        struct wlr_box *g = &parent_xdg->popup->current.geometry;
+        int px = 0, py = 0;
+        wlr_xdg_popup_get_toplevel_coords(parent_xdg->popup, g->x, g->y, &px, &py);
+        parent_layout = (struct wlr_box){
+            .x = surface_lx + px,
+            .y = surface_ly + py,
+            .width = g->width,
+            .height = g->height,
+        };
+        have_parent = g->width > 0 && g->height > 0;
+    } else if (view && view->xdg_toplevel && view->xdg_toplevel->base) {
+        struct wlr_box *g = &view->xdg_toplevel->base->geometry;
+        parent_layout = (struct wlr_box){
+            .x = surface_lx + g->x,
+            .y = surface_ly + g->y,
+            .width = g->width,
+            .height = g->height,
+        };
+        have_parent = g->width > 0 && g->height > 0;
+    } else if (layer && layer->scene_layer_surface && layer->scene_layer_surface->layer_surface) {
+        struct wlr_layer_surface_v1 *ls = layer->scene_layer_surface->layer_surface;
+        /* actual_width/height 是已 ack 的 configure 尺寸，客户端可以 ack
+         * 而不 resize；贴附判定须用已提交表面的实际尺寸，否则面板超出
+         * configure 盒的可见悬垂部分会被误判为父表面之外。 */
+        parent_layout = (struct wlr_box){
+            .x = surface_lx,
+            .y = surface_ly,
+            .width = ls->surface->current.width,
+            .height = ls->surface->current.height,
+        };
+        have_parent = ls->surface->current.width > 0 && ls->surface->current.height > 0;
     }
 
-    struct wlr_box box_layout = {0};
-    if (view && !is_fullscreen) {
-        woodland_output_workarea(output, &box_layout);
-    }
-    if (box_layout.width <= 0 || box_layout.height <= 0) {
+    struct wlr_box best_candidate = {0};
+    int64_t best_area = -1;
+    double best_dist = 0;
+    bool best_attached = false;
+    bool best_contained = false;
+    bool have_best = false;
+
+    struct woodland_output *wo;
+    wl_list_for_each(wo, &server->outputs, link)
+    {
+        if (!wo->wlr_output) {
+            continue;
+        }
+
+        struct wlr_box full_box = {0};
         if (server->output_layout) {
-            wlr_output_layout_get_box(server->output_layout, output->wlr_output, &box_layout);
+            wlr_output_layout_get_box(server->output_layout, wo->wlr_output, &full_box);
+        }
+        /* 已禁用/已摘除布局的输出没有布局盒，但 workarea 仍会回填缓存的
+         * usable_area 尺寸（落在原点），必须先排除，否则其试约束会以
+         * 满面积 + 零距离胜出，把菜单放到不存在的显示器上。 */
+        if (full_box.width <= 0 || full_box.height <= 0) {
+            continue;
+        }
+
+        struct wlr_box box_layout = {0};
+        if (view && !is_fullscreen) {
+            woodland_output_workarea(wo, &box_layout);
+        }
+        if (box_layout.width <= 0 || box_layout.height <= 0) {
+            box_layout = full_box;
+        }
+        if (box_layout.width <= 0 || box_layout.height <= 0) {
+            continue;
+        }
+
+        struct wlr_box popup_constraint = {
+            .x = box_layout.x - surface_lx - toplevel_sx,
+            .y = box_layout.y - surface_ly - toplevel_sy,
+            .width = box_layout.width,
+            .height = box_layout.height,
+        };
+        struct wlr_box trial = candidate;
+        wlr_xdg_positioner_rules_unconstrain_box(&popup->scheduled.rules, &popup_constraint,
+                                                 &trial);
+
+        int trial_sx = 0, trial_sy = 0;
+        wlr_xdg_popup_get_toplevel_coords(popup, trial.x, trial.y, &trial_sx, &trial_sy);
+        struct wlr_box trial_layout = {
+            .x = surface_lx + trial_sx,
+            .y = surface_ly + trial_sy,
+            .width = trial.width,
+            .height = trial.height,
+        };
+        struct wlr_box inter;
+        int64_t area = 0;
+        if (wlr_box_intersection(&inter, &trial_layout, &box_layout)) {
+            area = (int64_t)inter.width * inter.height;
+        }
+
+        double dist = 0;
+        if (full_box.width > 0 && full_box.height > 0) {
+            double px, py;
+            wlr_box_closest_point(&full_box, popup_lx, popup_ly, &px, &py);
+            double dx = popup_lx - px;
+            double dy = popup_ly - py;
+            dist = dx * dx + dy * dy;
+        }
+
+        bool attached = !have_parent || popup_box_attached(&trial_layout, &parent_layout);
+
+        if (!have_best || (attached && !best_attached) ||
+            (attached == best_attached &&
+             (area > best_area || (area == best_area && dist < best_dist)))) {
+            have_best = true;
+            best_attached = attached;
+            best_contained = area == (int64_t)trial.width * trial.height;
+            best_area = area;
+            best_dist = dist;
+            best_candidate = trial;
         }
     }
-    if (box_layout.width <= 0 || box_layout.height <= 0) {
+
+    /* 未调整几何作为兜底候选参与同一排名：错落排布下试约束可能把菜单
+     * slide 进无显示器的空隙（贴附但面积为 0），而原位置贴附且部分
+     * 可见。面积取与任一输出约束盒相交的最大值，与试约束同口径。 */
+    {
+        int raw_sx = 0, raw_sy = 0;
+        wlr_xdg_popup_get_toplevel_coords(popup, candidate.x, candidate.y, &raw_sx, &raw_sy);
+        struct wlr_box raw_layout = {
+            .x = surface_lx + raw_sx,
+            .y = surface_ly + raw_sy,
+            .width = candidate.width,
+            .height = candidate.height,
+        };
+        int64_t raw_area = 0;
+        struct woodland_output *wo2;
+        wl_list_for_each(wo2, &server->outputs, link)
+        {
+            if (!wo2->wlr_output) {
+                continue;
+            }
+            struct wlr_box full_box = {0};
+            if (server->output_layout) {
+                wlr_output_layout_get_box(server->output_layout, wo2->wlr_output, &full_box);
+            }
+            if (full_box.width <= 0 || full_box.height <= 0) {
+                continue;
+            }
+            struct wlr_box box_layout = {0};
+            if (view && !is_fullscreen) {
+                woodland_output_workarea(wo2, &box_layout);
+            }
+            if (box_layout.width <= 0 || box_layout.height <= 0) {
+                box_layout = full_box;
+            }
+            struct wlr_box inter;
+            if (wlr_box_intersection(&inter, &raw_layout, &box_layout)) {
+                int64_t area = (int64_t)inter.width * inter.height;
+                if (area > raw_area) {
+                    raw_area = area;
+                }
+            }
+        }
+        bool raw_attached = !have_parent || popup_box_attached(&raw_layout, &parent_layout);
+        /* 完整包含的贴附试约束（如 resize 后全可见）优先于被裁剪的原位置：
+         * 原位置像素更多但仍有内容落在显示器空隙里。原位置自身完整
+         * 包含时不受此限。 */
+        bool raw_contained = raw_area == (int64_t)candidate.width * candidate.height;
+        if (!have_best || (raw_attached && !best_attached) ||
+            (raw_attached == best_attached && raw_area > best_area &&
+             !(best_attached && best_contained && !raw_contained))) {
+            have_best = true;
+            best_attached = raw_attached;
+            best_area = raw_area;
+            best_candidate = candidate;
+        }
+    }
+
+    if (!have_best) {
+        return false;
+    }
+
+    *out_candidate = best_candidate;
+    return true;
+}
+
+void woodland_popup_unconstrain(struct wlr_xdg_popup *popup)
+{
+    if (!popup || !popup->base) {
+        return;
+    }
+
+    struct wlr_box candidate;
+    if (!popup_constrain_candidate(popup, &candidate)) {
         wlr_xdg_surface_schedule_configure(popup->base);
         return;
     }
 
-    struct wlr_box toplevel_space_box = {
-        .x = box_layout.x - surface_lx,
-        .y = box_layout.y - surface_ly,
-        .width = box_layout.width,
-        .height = box_layout.height,
-    };
+    popup->scheduled.geometry = candidate;
+    wlr_xdg_surface_schedule_configure(popup->base);
+}
 
-    wlr_xdg_popup_unconstrain_from_box(popup, &toplevel_space_box);
+void woodland_popup_reconstrain_reactive(struct wlr_xdg_popup *popup)
+{
+    if (!popup || !popup->base || !popup->base->initialized) {
+        return;
+    }
+    /* reactive 以已提交状态为准；scheduled/pending 覆盖 ack 前的窗口期 */
+    if (!popup->current.reactive && !popup->pending.reactive &&
+        !popup->scheduled.rules.reactive) {
+        return;
+    }
+
+    struct wlr_box candidate;
+    if (!popup_constrain_candidate(popup, &candidate)) {
+        return;
+    }
+
+    if (wlr_box_equal(&candidate, &popup->scheduled.geometry) &&
+        wlr_box_equal(&candidate, &popup->current.geometry)) {
+        return;
+    }
+
+    popup->scheduled.geometry = candidate;
+    wlr_xdg_surface_schedule_configure(popup->base);
+}
+
+void woodland_popup_reconstrain_reactive_tree(struct wlr_xdg_surface *parent)
+{
+    if (!parent) {
+        return;
+    }
+    struct wlr_xdg_popup *child, *tmp;
+    wl_list_for_each_safe(child, tmp, &parent->popups, link)
+    {
+        woodland_popup_reconstrain_reactive(child);
+        woodland_popup_reconstrain_reactive_tree(child->base);
+    }
+}
+
+void woodland_view_sync_popups(struct woodland_view *view)
+{
+    if (!view || view->type != WOODLAND_VIEW_XDG || !view->xdg_toplevel ||
+        !view->xdg_toplevel->base) {
+        return;
+    }
+    /* 未初始化的链表（next 为 NULL）按空处理，兼容测试里栈上构造的 view */
+    if (!view->popups.next) {
+        return;
+    }
+
+    struct woodland_popup *popup, *tmp;
+    wl_list_for_each_safe(popup, tmp, &view->popups, link)
+    {
+        /* 容器挂在 popup_tree 下，视图移动后须重新对齐父表面原点 */
+        if (popup->container && view->xdg_toplevel->base->data) {
+            struct wlr_scene_tree *parent_tree = view->xdg_toplevel->base->data;
+            int lx = 0, ly = 0;
+            wlr_scene_node_coords(&parent_tree->node, &lx, &ly);
+            wlr_scene_node_set_position(&popup->container->node, lx, ly);
+        }
+        woodland_popup_reconstrain_reactive(popup->xdg_popup);
+        woodland_popup_reconstrain_reactive_tree(popup->xdg_popup->base);
+    }
 }
 
 static void xdg_popup_commit(struct wl_listener *listener, void *data)
@@ -945,6 +1212,13 @@ static void xdg_popup_commit(struct wl_listener *listener, void *data)
     struct woodland_popup *popup = wl_container_of(listener, popup, commit);
     if (popup->xdg_popup->base->initial_commit) {
         woodland_popup_unconstrain(popup->xdg_popup);
+    }
+    /* 本 popup 几何生效后，嵌套子 popup 的根坐标随之变化，reactive 的要重约束 */
+    struct wlr_box geometry = popup->xdg_popup->current.geometry;
+    if (!popup->geometry_valid || !wlr_box_equal(&geometry, &popup->last_geometry)) {
+        popup->last_geometry = geometry;
+        popup->geometry_valid = true;
+        woodland_popup_reconstrain_reactive_tree(popup->xdg_popup->base);
     }
     woodland_effect_popup_update(popup->xdg_popup);
     (void)data;
@@ -964,6 +1238,7 @@ static void xdg_popup_destroy(struct wl_listener *listener, void *data)
         wlr_scene_node_destroy(&popup->container->node);
         popup->container = NULL;
     }
+    wl_list_remove(&popup->link);
     wl_list_remove(&popup->commit.link);
     wl_list_remove(&popup->reposition.link);
     wl_list_remove(&popup->destroy.link);
@@ -989,6 +1264,7 @@ static void server_new_xdg_popup(struct wl_listener *listener, void *data)
         wlr_log(WLR_ERROR, "failed to allocate woodland_popup");
         return;
     }
+    wl_list_init(&popup->link);
     popup->xdg_popup = xdg_popup;
 
     struct wlr_xdg_surface *parent = wlr_xdg_surface_try_from_wlr_surface(xdg_popup->parent);
@@ -1009,6 +1285,11 @@ static void server_new_xdg_popup(struct wl_listener *listener, void *data)
         }
     }
     xdg_popup->base->data = wlr_scene_xdg_surface_create(parent_tree, xdg_popup->base);
+
+    /* 直接子 popup 入视图链表，供视图移动/工作区变化时同步容器与重新约束 */
+    if (parent->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL && view) {
+        wl_list_insert(&view->popups, &popup->link);
+    }
 
     /* 弹出 popup 时提升所属普通窗口至最顶层 */
     if (view) {

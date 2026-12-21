@@ -1163,6 +1163,12 @@ void woodland_shell_handle_output_workarea_change(struct woodland_server *server
         if (!view->mapped || !view->scene_tree) {
             continue;
         }
+        /*
+         * popup 的约束盒按 popup 所在输出取，可能与窗口中心所在输出不同：
+         * 跨屏菜单在邻屏面板预留变化时也要重新约束，故 popup 同步不进
+         * 下面的输出过滤（reconstrain 差量下发，无变化不发 configure）。
+         */
+        woodland_view_sync_popups(view);
         if (woodland_output_for_view(view) != output) {
             continue;
         }

@@ -750,6 +750,8 @@ void woodland_view_update_outputs(struct woodland_view *view)
     }
     if (view->mapped) {
         woodland_view_sync_bounds(view);
+        /* 视图移动/缩放/输出归属变化后，popup 容器跟随并重新约束 reactive popup */
+        woodland_view_sync_popups(view);
     }
 
     /* 3. X11 滤波与 SSD 缩放：内部自带有 scale 比对闸门 */
