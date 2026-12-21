@@ -28,7 +28,7 @@ struct wlr_surface;
  *   idle.c    空闲与抑制：idle-notify / idle-inhibit / shortcuts-inhibit
  *   output.c  输出管理：output-management / output-power-management
  *   input.c   输入与选区：relative-pointer / pointer-gestures / primary-selection
- *   window.c  窗口：xdg-activation / xdg-toplevel-tag / xdg-toplevel-icon / xdg-foreign-v2
+ *   window.c  窗口：xdg-activation / xdg-toplevel-tag / xdg-toplevel-icon / xdg-foreign-v2 / xdg-system-bell
  *   decoration.c 窗口装饰：treeland-decoration（按窗口的 SSD 定制）
  *   background_effect.c 背景模糊：ext-background-effect-v1
  *   wallpaper.c 壁纸：treeland-wallpaper-shell / -manager / -notifier
