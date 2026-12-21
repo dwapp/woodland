@@ -188,6 +188,7 @@ for iface in zwlr_screencopy_manager_v1 \
              xdg_activation_v1 \
              xdg_toplevel_tag_manager_v1 \
              xdg_toplevel_icon_manager_v1 \
+             xdg_system_bell_v1 \
              zxdg_exporter_v2 \
              zxdg_importer_v2 \
              wp_tearing_control_manager_v1 \
