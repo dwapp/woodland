@@ -635,10 +635,24 @@ bool woodland_output_reinit_render(struct woodland_server *server,
                         wlr_output->name);
                 return false;
             }
-            /* swapchain 已换，旧 damage 不可信：全量标脏并排一帧，
-             * 让活跃捕获 session 尽快拿到新 renderer 渲的帧 */
-            wlr_damage_ring_add_whole(&scene_output->damage_ring);
-            wlr_output_schedule_frame(wlr_output);
+            /*
+             * swapchain 已换，旧 damage 不可信：全量标脏让活跃捕获
+             * session 尽快拿到新 renderer 渲的帧。必须走 output 的
+             * damage 事件而不是直接加 damage_ring——捕获源的帧回调
+             * 只看 scene_output->pending_commit_damage 是否非空，
+             * damage_ring 不填充它，静止窗口的 session 会一直等不到
+             * 恢复后的第一帧。damage 事件经 scene 的监听同时填充
+             * 两处并排帧。
+             */
+            pixman_region32_t damage;
+            pixman_region32_init_rect(&damage, 0, 0,
+                                      wlr_output->width, wlr_output->height);
+            struct wlr_output_event_damage event = {
+                .output = wlr_output,
+                .damage = &damage,
+            };
+            wl_signal_emit_mutable(&wlr_output->events.damage, &event);
+            pixman_region32_fini(&damage);
         }
     }
     return true;
