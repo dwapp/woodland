@@ -83,6 +83,7 @@ struct ipc_command {
 
 static const struct ipc_field_doc ping_fields[] = {
     {"pid", "int", "compositor process id"},
+    {"renderer_recoveries", "int", "completed GPU reset renderer recoveries"},
 };
 
 static const struct ipc_field_doc magnifier_fields[] = {
@@ -1382,13 +1383,14 @@ static bool ipc_cmd_help(struct woodland_server *server, const char *args,
 static bool ipc_cmd_ping(struct woodland_server *server, const char *args,
                          struct woodland_json *out)
 {
-    (void)server;
     (void)args;
     struct woodland_json_obj obj;
     woodland_json_obj_open(&obj, out);
     woodland_json_obj_bool(&obj, "ok", true);
     woodland_json_obj_str(&obj, "cmd", "ping");
     woodland_json_obj_int(&obj, "pid", (long long)getpid());
+    woodland_json_obj_int(&obj, "renderer_recoveries",
+                          (long long)server->renderer_recoveries);
     woodland_json_obj_close(&obj);
     return true;
 }

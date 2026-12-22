@@ -132,6 +132,181 @@ static void handle_new_output_broadcast(struct wl_listener *listener, void *data
     woodland_protocol_output_added(server, wlr_output);
 }
 
+/* ==================== GPU reset 恢复 ==================== */
+
+/*
+ * 建 renderer 的唯一入口（init 与 reset 恢复共用）。
+ *
+ * 有 effects 时必须用 scenefx 的 fx renderer：scenefx 的 scene 把
+ * output->renderer 直接当 fx_renderer 用，塞一个 wlroots 的
+ * pixman/gles2 renderer 进去会按错误的结构布局读内存。
+ */
+static struct wlr_renderer *server_create_renderer(struct woodland_server *server)
+{
+#if WOODLAND_HAVE_EFFECTS
+    struct wlr_renderer *renderer = fx_renderer_create(server->backend);
+    if (!renderer) {
+        /*
+         * 软件渲染再试一次。能救回来的是"有 DRM 节点、但 GPU 开不出
+         * GLES2 上下文"：EGL 换 llvmpipe，buffer 照样从 gbm 出。
+         * 没有 DRM 节点的机器救不回来，见 init 里 allocator 的注释。
+         */
+        wlr_log(WLR_INFO, "fx renderer creation failed, retrying with llvmpipe");
+        setenv("WLR_RENDERER_FORCE_SOFTWARE", "1", 1);
+        renderer = fx_renderer_create(server->backend);
+    }
+    return renderer;
+#else
+    return wlr_renderer_autocreate(server->backend);
+#endif
+}
+
+static void handle_renderer_lost(struct wl_listener *listener, void *data);
+
+static void watch_renderer_lost(struct woodland_server *server)
+{
+    if (server->renderer_lost.link.prev) {
+        wl_list_remove(&server->renderer_lost.link);
+        wl_list_init(&server->renderer_lost.link);
+    }
+    woodland_listener_connect(&server->renderer_lost,
+                              &server->renderer->events.lost,
+                              handle_renderer_lost, "server.renderer_lost");
+}
+
+/*
+ * idle 里真正换 renderer。顺序对齐 kywc 的 do_renderer_recreate：
+ * 先建新的一对、重绑全部输出，任一步失败回滚到旧的一对并重挂
+ * lost 监听，等下一次 reset 再试；成功才切换 server 指针、
+ * set_renderer、广播，最后先销毁旧 renderer 再销毁旧 allocator
+ * （renderer 的监听拆 swapchain 时还引用旧 allocator 的 buffer）。
+ *
+ * 已知限制（骨架阶段不假装解决）：
+ * - dmabuf/syncobj 全局仍绑在旧 renderer 上。wlr_renderer_init_wl_display
+ *   不能对新 renderer 再调一次（会多出一个 wl_shm 全局，见 init 注释），
+ *   而 wlroots 没有给 linux-dmabuf 全局换 renderer 的入口；新旧
+ *   renderer 同设备同驱动时 formats 一致，沿用旧全局可工作，
+ *   不一致时客户端拿到的 feedback 可能过期。
+ * - 静态 surface 的纹理不重导入：wlr_compositor_set_renderer 只换
+ *   指针，client_buffer 的 texture 在旧 renderer 销毁时被置 NULL，
+ *   只有客户端再次 commit 才重建，壁纸/面板这类静态 layer-shell
+ *   可能空白到下一次 commit。这是 wlroots 上游问题，绕法待定。
+ */
+static void renderer_recovery_idle(void *data)
+{
+    struct woodland_server *server = data;
+    server->renderer_recovery_idle = NULL;
+    server->renderer_recovery_pending = false;
+
+    if (!server->renderer || !server->backend) {
+        return;
+    }
+    wlr_log(WLR_ERROR, "GPU reset: re-creating renderer");
+
+    struct wlr_renderer *renderer = server_create_renderer(server);
+    if (!renderer) {
+        wlr_log(WLR_ERROR, "GPU reset: failed to re-create renderer, keeping the lost one");
+        watch_renderer_lost(server);
+        return;
+    }
+    struct wlr_allocator *allocator = wlr_allocator_autocreate(server->backend, renderer);
+    if (!allocator) {
+        wlr_log(WLR_ERROR, "GPU reset: failed to re-create allocator, keeping the lost one");
+        wlr_renderer_destroy(renderer);
+        watch_renderer_lost(server);
+        return;
+    }
+
+    struct wlr_renderer *old_renderer = server->renderer;
+    struct wlr_allocator *old_allocator = server->allocator;
+
+    if (!woodland_output_reinit_render(server, allocator, renderer)) {
+        wlr_log(WLR_ERROR, "GPU reset: failed to rebind outputs, rolling back");
+        woodland_output_reinit_render(server, old_allocator, old_renderer);
+        wlr_allocator_destroy(allocator);
+        wlr_renderer_destroy(renderer);
+        watch_renderer_lost(server);
+        return;
+    }
+
+    server->renderer = renderer;
+    server->allocator = allocator;
+    watch_renderer_lost(server);
+    if (server->compositor) {
+        wlr_compositor_set_renderer(server->compositor, renderer);
+    }
+    server->renderer_recoveries++;
+
+    /* 广播在旧的一对销毁之前：订阅者重建缓存用新 renderer，
+     * 旧缓存若需显式释放，此时旧 renderer 还活着。 */
+    woodland_signal_emit(&server->renderer_changed, renderer);
+#if WOODLAND_HAVE_EFFECTS
+    /* 预模糊缓存的内容随 reset 丢失，标脏让下一帧重采 */
+    woodland_effect_mark_blur_dirty(server);
+#endif
+
+    wlr_renderer_destroy(old_renderer);
+    if (old_allocator) {
+        wlr_allocator_destroy(old_allocator);
+    }
+
+    /*
+     * 光标图像的纹理在旧 renderer 上。客户端 surface 光标同属
+     * "静态纹理不重导入"问题，这里先退回默认 xcursor 保证可见，
+     * 客户端下一次 set_cursor 会恢复自己的形状。
+     */
+    woodland_cursor_set(server, "default");
+
+    /* 全量重绘：reset 前的 damage 状态不可信 */
+    if (server->outputs.next) {
+        struct woodland_output *output;
+        wl_list_for_each(output, &server->outputs, link) {
+            if (output->scene_output) {
+                wlr_damage_ring_add_whole(&output->scene_output->damage_ring);
+            }
+            if (output->wlr_output) {
+                wlr_output_schedule_frame(output->wlr_output);
+            }
+        }
+    }
+    wlr_log(WLR_INFO, "GPU reset: renderer recovered (total %llu)",
+            (unsigned long long)server->renderer_recoveries);
+}
+
+static void handle_renderer_lost(struct wl_listener *listener, void *data)
+{
+    (void)data;
+    struct woodland_server *server = wl_container_of(listener, server, renderer_lost);
+    /*
+     * 只排 idle，绝不当场销毁：wl_signal_emit_mutable 迭代时往
+     * 监听链表塞临时 link，回调里 destroy 会撞"监听链表须为空"
+     * 的断言，失败的那次渲染调用也还在栈上（river 同此处理）。
+     * reset 持续期间每次 begin pass 都重复 emit，pending 标志
+     * 把它们合并成一次恢复。
+     */
+    if (server->renderer_recovery_pending) {
+        return;
+    }
+    server->renderer_recovery_pending = true;
+    server->renderer_recovery_idle =
+        wl_event_loop_add_idle(server->event_loop, renderer_recovery_idle, server);
+    if (!server->renderer_recovery_idle) {
+        server->renderer_recovery_pending = false;
+        wlr_log(WLR_ERROR, "GPU reset: failed to schedule renderer recovery");
+    }
+}
+
+bool woodland_server_debug_renderer_lost(struct woodland_server *server)
+{
+    if (!server || !server->renderer) {
+        return false;
+    }
+    /* 连发两次：第二次必须被合并，冒烟测试断言 recoveries 只 +1 */
+    wl_signal_emit_mutable(&server->renderer->events.lost, NULL);
+    wl_signal_emit_mutable(&server->renderer->events.lost, NULL);
+    return server->renderer_recovery_pending;
+}
+
 static const struct woodland_animation_ops animation_ops = {
     .tick = woodland_animation_tick,
     .active = woodland_animation_active,
@@ -140,6 +315,10 @@ static const struct woodland_animation_ops animation_ops = {
 
 static const struct woodland_config_ops config_ops = {
     .appearance_save = woodland_server_appearance_save,
+};
+
+static const struct woodland_server_ops server_ops = {
+    .debug_renderer_lost = woodland_server_debug_renderer_lost,
 };
 
 bool woodland_server_init(struct woodland_server *server)
@@ -167,6 +346,7 @@ bool woodland_server_init(struct woodland_server *server)
     wl_list_init(&server->touch_devices);
     wl_list_init(&server->touch_points);
     wl_list_init(&server->touchpads);
+    wl_signal_init(&server->renderer_changed);
     woodland_selfcheck_init(server);
 
     server->display = wl_display_create();
@@ -209,30 +389,13 @@ bool woodland_server_init(struct woodland_server *server)
      */
     server->session = session;
 
-    /*
-     * 有 effects 时必须用 scenefx 的 fx renderer：scenefx 的 scene 把
-     * output->renderer 直接当 fx_renderer 用，塞一个 wlroots 的 pixman/gles2
-     * renderer 进去会按错误的结构布局读内存。
-     */
-#if WOODLAND_HAVE_EFFECTS
-    server->renderer = fx_renderer_create(server->backend);
-    if (!server->renderer) {
-        /*
-         * 软件渲染再试一次。能救回来的是"有 DRM 节点、但 GPU 开不出 GLES2
-         * 上下文"：EGL 换 llvmpipe，buffer 照样从 gbm 出。没有 DRM 节点的机器
-         * 救不回来，原因见下面 allocator 那段的注释。
-         */
-        wlr_log(WLR_INFO, "fx renderer creation failed, retrying with llvmpipe");
-        setenv("WLR_RENDERER_FORCE_SOFTWARE", "1", 1);
-        server->renderer = fx_renderer_create(server->backend);
-    }
-#else
-    server->renderer = wlr_renderer_autocreate(server->backend);
-#endif
+    server->renderer = server_create_renderer(server);
     if (!server->renderer) {
         wlr_log(WLR_ERROR, "failed to create renderer");
         return false;
     }
+    /* GPU reset 恢复：lost 监听从 renderer 出生就挂上，恢复时重挂到新的一对 */
+    watch_renderer_lost(server);
 
     wlr_renderer_init_wl_display(server->renderer, server->display);
 
@@ -444,6 +607,7 @@ bool woodland_server_init(struct woodland_server *server)
      * 链接 config_lib 成环（见 woodland.h 的 woodland_config_ops 注释）。 */
     server->hooks.config = &config_ops;
     server->hooks.animation = &animation_ops;
+    server->hooks.server = &server_ops;
     return true;
 }
 
@@ -868,13 +1032,25 @@ void woodland_server_finish(struct woodland_server *server)
         wlr_scene_node_destroy(&server->scene->tree.node);
         server->scene = NULL;
     }
-    if (server->allocator) {
-        wlr_allocator_destroy(server->allocator);
-        server->allocator = NULL;
+    /* 还没跑的恢复 idle 必须先取消：server 正在拆，回调再碰它就是 UAF */
+    if (server->renderer_recovery_idle) {
+        wl_event_source_remove(server->renderer_recovery_idle);
+        server->renderer_recovery_idle = NULL;
+        server->renderer_recovery_pending = false;
     }
+    if (server->renderer_lost.link.prev) {
+        wl_list_remove(&server->renderer_lost.link);
+        wl_list_init(&server->renderer_lost.link);
+    }
+    /* 先 renderer 后 allocator：renderer 的监听拆 swapchain 时
+     * 还引用 allocator 的 buffer（与 reset 恢复同一顺序） */
     if (server->renderer) {
         wlr_renderer_destroy(server->renderer);
         server->renderer = NULL;
+    }
+    if (server->allocator) {
+        wlr_allocator_destroy(server->allocator);
+        server->allocator = NULL;
     }
     if (server->backend) {
         wlr_backend_destroy(server->backend);
