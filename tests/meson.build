@@ -638,6 +638,17 @@ if get_option('test').enabled()
            is_parallel: false,
            timeout: 90)
 
+      # GPU reset 恢复骨架：wctl gpu_reset 模拟 lost（连发两次验合并），
+      # headless 软件渲染下断言 recoveries 计数与合成器存活
+      test('smoke-gpu-reset',
+           find_program('sh'),
+           args: [meson.current_source_dir() / 'smoke' / 'run_gpu_reset_smoke.sh',
+                  woodland_bin.full_path(),
+                  wctl_bin.full_path()],
+           suite: ['smoke', 'quick'],
+           is_parallel: false,
+           timeout: 60)
+
       # xdg-toplevel-tag：tag 特判的整条链（专用场景树归属、z 序、焦点回落）。
       # 探针在 map **之后**设/清 tag——这正是"tag 晚于 first_map 到达"的路径，
       # 也是规则重求值与 set_tag 收敛逻辑唯一能被真实客户端走到的入口。
