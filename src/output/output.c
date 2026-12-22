@@ -602,6 +602,45 @@ bool woodland_output_reinit_render(struct woodland_server *server,
             return false;
         }
     }
+    /*
+     * scene 里还有不在 server->outputs 的私有输出：窗口捕获源
+     * （create_with_scene_node）为每个源建一个 wlr_output 并绑创建时的
+     * allocator/renderer，源缓存在 view 上跨截图复用。只重绑真实输出
+     * 的话，恢复销毁旧的一对后下一次抓同一窗口会踩已释放的 renderer。
+     * 把 scene 的全部 scene_output 过一遍，跳过已重绑的真实输出，
+     * 其余（捕获私有输出）一并换绑；init_render 会销毁旧 swapchain，
+     * 下一帧捕获时按新 allocator 重建并经 constraints_update 刷新
+     * 广告的格式，活跃 session 不需要失效重建。回滚路径同样走这里，
+     * 换回旧的一对，语义对称。
+     */
+    if (server->scene && server->scene->outputs.next) {
+        struct wlr_scene_output *scene_output;
+        wl_list_for_each(scene_output, &server->scene->outputs, link) {
+            struct wlr_output *wlr_output = scene_output->output;
+            if (!wlr_output) {
+                continue;
+            }
+            bool managed = false;
+            wl_list_for_each(output, &server->outputs, link) {
+                if (output->wlr_output == wlr_output) {
+                    managed = true;
+                    break;
+                }
+            }
+            if (managed) {
+                continue;
+            }
+            if (!wlr_output_init_render(wlr_output, allocator, renderer)) {
+                wlr_log(WLR_ERROR, "failed to re-init render for capture output %s",
+                        wlr_output->name);
+                return false;
+            }
+            /* swapchain 已换，旧 damage 不可信：全量标脏并排一帧，
+             * 让活跃捕获 session 尽快拿到新 renderer 渲的帧 */
+            wlr_damage_ring_add_whole(&scene_output->damage_ring);
+            wlr_output_schedule_frame(wlr_output);
+        }
+    }
     return true;
 }
 

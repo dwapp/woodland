@@ -602,6 +602,12 @@ bool woodland_ipc_ctl_dispatch(struct woodland_server *server, const char *cmd, 
     } else if (strcmp(cmd, "key") == 0) {
         *ok = ctl_key(server, args, out);
     } else if (strcmp(cmd, "gpu_reset") == 0) {
+        char extra[2];
+        if (args && next_token(args, extra, sizeof(extra))) {
+            respond(out, cmd, false, "usage: gpu_reset");
+            *ok = false;
+            return true;
+        }
         bool scheduled = server->hooks.server &&
                          server->hooks.server->debug_renderer_lost(server);
         respond(out, cmd, scheduled,

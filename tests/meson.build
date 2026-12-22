@@ -639,12 +639,14 @@ if get_option('test').enabled()
            timeout: 90)
 
       # GPU reset 恢复骨架：wctl gpu_reset 模拟 lost（连发两次验合并），
-      # headless 软件渲染下断言 recoveries 计数与合成器存活
+      # headless 软件渲染下断言 recoveries 计数与合成器存活；带
+      # wltop/simple_ssd 时再验窗口捕获源跨恢复复用（恢复前后各抓一次）
       test('smoke-gpu-reset',
            find_program('sh'),
            args: [meson.current_source_dir() / 'smoke' / 'run_gpu_reset_smoke.sh',
                   woodland_bin.full_path(),
-                  wctl_bin.full_path()],
+                  wctl_bin.full_path(),
+                  wltop_path] + capture_client_args,
            suite: ['smoke', 'quick'],
            is_parallel: false,
            timeout: 60)
