@@ -163,7 +163,14 @@ struct woodland_animation_ops {
     void (*output_destroyed)(struct woodland_server *server, struct woodland_output *output);
 };
 
+/** server 主干提供的调试入口（ipc_lib 不能反链 server 本体）。 */
+struct woodland_server_ops {
+    /** 模拟 GPU reset：连发两次 renderer lost，返回是否已排上恢复。 */
+    bool (*debug_renderer_lost)(struct woodland_server *server);
+};
+
 struct woodland_hooks {
+    const struct woodland_server_ops *server;
     const struct woodland_shortcut_ops *shortcut;
     const struct woodland_xwayland_ops *xwayland;
     const struct woodland_shell_ops *shell;
@@ -187,6 +194,25 @@ struct woodland_server {
     struct wlr_session *session;
     struct wlr_renderer *renderer;
     struct wlr_allocator *allocator;
+    /*
+     * GPU reset 恢复（server.c）：renderer->events.lost 的监听器与
+     * idle 合并状态。reset 持续期间 scenefx/wlroots 每次 begin pass
+     * 都会重复 emit lost，pending 标志保证只排一次恢复；idle_source
+     * 留句柄是为了 finish 时能取消还没跑的恢复（server 已在拆，
+     * 回调再碰它就是 use-after-free）。
+     */
+    struct wl_listener renderer_lost;
+    struct wl_event_source *renderer_recovery_idle;
+    bool renderer_recovery_pending;
+    /* 成功完成的恢复次数（wctl ping 暴露，冒烟测试据此断言合并生效） */
+    uint64_t renderer_recoveries;
+    /*
+     * renderer 已更换的广播：参数是新的 struct wlr_renderer*，发出时
+     * server->renderer/allocator 已指向新的一对、旧的还没销毁。
+     * 持有 GPU 缓存的模块（预模糊缓存等）挂这条信号重建/失效缓存；
+     * 和 view_mapped 同理，信号在 server_init 里 wl_signal_init。
+     */
+    struct wl_signal renderer_changed;
     struct wlr_scene *scene;
     struct wl_list outputs;        // struct woodland_output.link 链表头
     struct wl_listener new_output; // backend->events.new_output 监听器

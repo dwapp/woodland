@@ -50,6 +50,15 @@ struct woodland_output {
 bool woodland_output_init(struct woodland_server *server);
 void woodland_output_finish(struct woodland_server *server);
 
+/*
+ * GPU reset 恢复时把全部输出（含禁用中的）重绑到新的
+ * allocator/renderer。任一输出失败即返回 false，此时已重绑的输出
+ * 停在新的一对上，调用方负责用旧的一对再调一次回滚。
+ */
+bool woodland_output_reinit_render(struct woodland_server *server,
+                                   struct wlr_allocator *allocator,
+                                   struct wlr_renderer *renderer);
+
 /**
  * 把配置里 [[output]] 的 scale 应用到已存在的输出。
  *

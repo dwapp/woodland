@@ -575,6 +575,36 @@ err_listeners:
     free(output);
 }
 
+bool woodland_output_reinit_render(struct woodland_server *server,
+                                   struct wlr_allocator *allocator,
+                                   struct wlr_renderer *renderer)
+{
+    if (!server || !allocator || !renderer || !server->outputs.next) {
+        return false;
+    }
+    /*
+     * 禁用中的输出也要重绑：它仍在 server->outputs 里，wlr_output
+     * 内部的 renderer/swapchain 状态还指着旧的一对，重新启用时
+     * 第一帧就会踩到已销毁的 renderer（kywc 同此处理）。
+     * 恢复在 idle 里跑、与 frame 回调不重叠，热插拔的新输出在
+     * handle_new_output 里读的是 server->renderer 当前值——切换
+     * 前后接入的输出分别绑旧/新一对，但切换瞬间 server 指针已
+     * 更新且本函数遍历的是当下链表，不会漏掉中途接入者之外的。
+     */
+    struct woodland_output *output;
+    wl_list_for_each(output, &server->outputs, link) {
+        if (!output->wlr_output) {
+            continue;
+        }
+        if (!wlr_output_init_render(output->wlr_output, allocator, renderer)) {
+            wlr_log(WLR_ERROR, "failed to re-init render for output %s",
+                    output->wlr_output->name);
+            return false;
+        }
+    }
+    return true;
+}
+
 bool woodland_output_init(struct woodland_server *server)
 {
     wl_list_init(&server->outputs);

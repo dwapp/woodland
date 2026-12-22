@@ -77,6 +77,8 @@ static const struct ctl_cmd_doc ctl_docs[] = {
      "send a key to the focused client only (bypasses compositor shortcuts)"},
     {"key", "key <linux_keycode> <press|release|tap>",
      "emit a real key event on the debug virtual keyboard (goes through shortcuts, switcher, menu, IME, and client)"},
+    {"gpu_reset", "gpu_reset",
+     "simulate a GPU reset (emit renderer lost twice; recovery must coalesce to one)"},
 };
 
 #define CTL_CMD_COUNT (sizeof(ctl_docs) / sizeof(ctl_docs[0]))
@@ -599,6 +601,12 @@ bool woodland_ipc_ctl_dispatch(struct woodland_server *server, const char *cmd, 
         *ok = ctl_inject_key(server, args, out);
     } else if (strcmp(cmd, "key") == 0) {
         *ok = ctl_key(server, args, out);
+    } else if (strcmp(cmd, "gpu_reset") == 0) {
+        bool scheduled = server->hooks.server &&
+                         server->hooks.server->debug_renderer_lost(server);
+        respond(out, cmd, scheduled,
+                scheduled ? NULL : "renderer unavailable or recovery not scheduled");
+        *ok = scheduled;
     } else {
         *ok = ctl_view_cmd(server, cmd, args, out);
     }
