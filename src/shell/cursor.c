@@ -241,6 +241,16 @@ void woodland_cursor_process_motion(struct woodland_server *server, uint32_t tim
         wlr_seat_pointer_notify_clear_focus(server->seat);
         return;
     }
+    /* dock preview popover 正显示时，悬停归它（列表行高亮），不给窗口/SSD */
+    if (server->hooks.dock_preview && server->hooks.dock_preview->active(server)) {
+        server->hooks.dock_preview->handle_motion(server, server->cursor->x, server->cursor->y);
+        woodland_cursor_set(server, "default");
+        ssd_update_hover(server, NULL, WOODLAND_SSD_NONE);
+        if (server->seat) {
+            wlr_seat_pointer_notify_clear_focus(server->seat);
+        }
+        return;
+    }
     if (woodland_window_switcher_is_active(server) && !woodland_dnd_active(server)) {
         ssd_update_hover(server, NULL, WOODLAND_SSD_NONE);
         woodland_cursor_set(server, "default");
@@ -448,6 +458,13 @@ void woodland_cursor_handle_button(struct woodland_server *server, uint32_t time
     if (woodland_window_menu_is_active(server)) {
         if (woodland_window_menu_handle_button(server, button, state,
                                               server->cursor->x, server->cursor->y)) {
+            return;
+        }
+    }
+    /* dock preview popover：命中行/关闭按钮时消费，不穿透到窗口/SSD */
+    if (server->hooks.dock_preview && server->hooks.dock_preview->active(server)) {
+        if (server->hooks.dock_preview->handle_button(server, button, state,
+                                                      server->cursor->x, server->cursor->y)) {
             return;
         }
     }
