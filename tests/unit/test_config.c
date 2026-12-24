@@ -59,7 +59,6 @@ static void test_default_config(void)
     assert(cfg->touchpad.middle_emulation == WOODLAND_TRI_UNSET);
     assert(cfg->touchpad.left_handed == WOODLAND_TRI_UNSET);
     assert(cfg->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET);
-    assert(cfg->touchpad.scroll_button == -1);
     assert(cfg->touchpad.send_events_mode == WOODLAND_TOUCHPAD_SEND_EVENTS_UNSET);
 
     assert(strcmp(cfg->cursor.theme, "default") == 0);
@@ -129,7 +128,6 @@ static void test_parse_valid_toml(void)
                        "middle_emulation = true\n"
                        "left_handed = false\n"
                        "scroll_method = \"twofinger\"\n"
-                       "scroll_button = 274\n"
                        "send_events_mode = \"disabled_on_external_mouse\"\n"
                        "\n"
                        "[cursor]\n"
@@ -212,7 +210,6 @@ static void test_parse_valid_toml(void)
     assert(cfg->touchpad.middle_emulation == WOODLAND_TRI_TRUE);
     assert(cfg->touchpad.left_handed == WOODLAND_TRI_FALSE);
     assert(cfg->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_2FG);
-    assert(cfg->touchpad.scroll_button == 274);
     assert(cfg->touchpad.send_events_mode == WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE);
 
     assert(strcmp(cfg->cursor.theme, "default") == 0); /* 已迁移到 appearance.json */
@@ -475,7 +472,6 @@ static void test_json_dump(void)
     assert(strstr(data, "\"middle_emulation\":\"unset\"") != NULL);
     assert(strstr(data, "\"left_handed\":\"unset\"") != NULL);
     assert(strstr(data, "\"scroll_method\":\"unset\"") != NULL);
-    assert(strstr(data, "\"scroll_button\":-1") != NULL);
     assert(strstr(data, "\"send_events_mode\":\"unset\"") != NULL);
     assert(strstr(data, "\"cursor\":") != NULL);
     assert(strstr(data, "\"active_border_color\":") != NULL);
@@ -498,7 +494,6 @@ static void test_touchpad_extended_config(void)
                        "middle_emulation = false\n"
                        "left_handed = true\n"
                        "scroll_method = \"edge\"\n"
-                       "scroll_button = 272\n"
                        "send_events_mode = \"disabled\"\n";
     struct woodland_config *cfg =
         woodland_config_parse_string(toml, strlen(toml), "touchpad_ext");
@@ -512,7 +507,6 @@ static void test_touchpad_extended_config(void)
     assert(cfg->touchpad.middle_emulation == WOODLAND_TRI_FALSE);
     assert(cfg->touchpad.left_handed == WOODLAND_TRI_TRUE);
     assert(cfg->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_EDGE);
-    assert(cfg->touchpad.scroll_button == 272);
     assert(cfg->touchpad.send_events_mode == WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED);
 
     struct woodland_json json;
@@ -529,7 +523,6 @@ static void test_touchpad_extended_config(void)
     assert(strstr(js, "\"middle_emulation\":\"false\"") != NULL);
     assert(strstr(js, "\"left_handed\":\"true\"") != NULL);
     assert(strstr(js, "\"scroll_method\":\"edge\"") != NULL);
-    assert(strstr(js, "\"scroll_button\":272") != NULL);
     assert(strstr(js, "\"send_events_mode\":\"disabled\"") != NULL);
     woodland_json_finish(&json);
     woodland_config_destroy(cfg);
@@ -550,8 +543,22 @@ static void test_touchpad_extended_config(void)
     assert(c2->touchpad.click_method == WOODLAND_TOUCHPAD_CLICK_METHOD_UNSET);
     assert(c2->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET);
     assert(c2->touchpad.send_events_mode == WOODLAND_TOUCHPAD_SEND_EVENTS_UNSET);
-    assert(c2->touchpad.scroll_button == -1);
     woodland_config_destroy(c2);
+
+    /*
+     * 触摸板不支持按钮滚动：libinput 的触摸板只报 2FG / EDGE（实测
+     * ELAN06FA scroll_get_methods() == 0x3）。旧实现会把 onbutton 写进
+     * 配置却永远被能力检查跳过，等于提供一个假装存在的选项。
+     * 现在 onbutton / scroll_button 一律视为非法值：保留 unset 并记 ERROR。
+     */
+    const char *onbutton = "[input.touchpad]\n"
+                           "scroll_method = \"onbutton\"\n"
+                           "scroll_button = 274\n";
+    struct woodland_config *c3 =
+        woodland_config_parse_string(onbutton, strlen(onbutton), "touchpad_onbutton");
+    assert(c3 != NULL);
+    assert(c3->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET);
+    woodland_config_destroy(c3);
 }
 
 static void test_hot_reload_file(void)

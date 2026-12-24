@@ -147,8 +147,6 @@ static const char *touchpad_scroll_method_name(enum woodland_touchpad_scroll_met
         return "twofinger";
     case WOODLAND_TOUCHPAD_SCROLL_METHOD_EDGE:
         return "edge";
-    case WOODLAND_TOUCHPAD_SCROLL_METHOD_ON_BUTTON_DOWN:
-        return "onbutton";
     case WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET:
         break;
     }
@@ -239,19 +237,17 @@ static void parse_touchpad_extended(const struct toml_table *tp,
         } else if (strcmp(s, "edge") == 0) {
             out->scroll_method = WOODLAND_TOUCHPAD_SCROLL_METHOD_EDGE;
         } else if (strcmp(s, "onbutton") == 0) {
-            out->scroll_method = WOODLAND_TOUCHPAD_SCROLL_METHOD_ON_BUTTON_DOWN;
+            /*
+             * libinput 的触摸板只报 2FG / EDGE（实测 ELAN06FA:
+             * scroll_get_methods() == 0x3），上游触摸板实现从不提供
+             * ON_BUTTON_DOWN。接受这个值只会让用户以为按住某键能滚动，
+             * 实际永远被能力检查跳过。
+             */
+            wlr_log(WLR_ERROR,
+                    "config: touchpad scroll_method 'onbutton' is not supported by "
+                    "touchpad devices (only none/twofinger/edge), ignored");
         } else {
             wlr_log(WLR_ERROR, "config: invalid touchpad scroll_method '%s'", s);
-        }
-    }
-
-    /* scroll_button 是 evdev 按钮码（如 274 = BTN_MIDDLE），非正整数视为无效 */
-    const struct toml_value *sb = toml_get(tp, "scroll_button");
-    if (sb) {
-        if (sb->type == TOML_INT && sb->i > 0 && sb->i <= 0xFFFF) {
-            out->scroll_button = (int32_t)sb->i;
-        } else {
-            wlr_log(WLR_ERROR, "config: invalid touchpad scroll_button (expect button code)");
         }
     }
 
@@ -329,7 +325,6 @@ void woodland_config_default_init(struct woodland_config *config)
     config->touchpad.middle_emulation = WOODLAND_TRI_UNSET;
     config->touchpad.left_handed = WOODLAND_TRI_UNSET;
     config->touchpad.scroll_method = WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET;
-    config->touchpad.scroll_button = -1;
     config->touchpad.send_events_mode = WOODLAND_TOUCHPAD_SEND_EVENTS_UNSET;
 
     /* [cursor] */
@@ -1003,7 +998,6 @@ void woodland_config_dump_json(const struct woodland_config *config, struct wood
     woodland_json_obj_str(&tp, "left_handed", woodland_tri_name(config->touchpad.left_handed));
     woodland_json_obj_str(&tp, "scroll_method",
                           touchpad_scroll_method_name(config->touchpad.scroll_method));
-    woodland_json_obj_int(&tp, "scroll_button", config->touchpad.scroll_button);
     woodland_json_obj_str(&tp, "send_events_mode",
                           touchpad_send_events_name(config->touchpad.send_events_mode));
     woodland_json_obj_close(&tp);

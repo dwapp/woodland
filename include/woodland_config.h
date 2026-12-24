@@ -114,7 +114,6 @@ enum woodland_touchpad_scroll_method {
     WOODLAND_TOUCHPAD_SCROLL_METHOD_NONE,
     WOODLAND_TOUCHPAD_SCROLL_METHOD_2FG,
     WOODLAND_TOUCHPAD_SCROLL_METHOD_EDGE,
-    WOODLAND_TOUCHPAD_SCROLL_METHOD_ON_BUTTON_DOWN,
 };
 
 enum woodland_touchpad_send_events {
@@ -139,7 +138,6 @@ struct woodland_config_touchpad {
     enum woodland_tri middle_emulation;
     enum woodland_tri left_handed;
     enum woodland_touchpad_scroll_method scroll_method;
-    int32_t scroll_button; /* -1 = 未配置 */
     enum woodland_touchpad_send_events send_events_mode;
 };
 

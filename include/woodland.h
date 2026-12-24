@@ -148,9 +148,15 @@ struct woodland_dde_shell_ops {
     void (*init_view)(struct woodland_view *view);
 };
 
-/** config_lib 提供的持久化入口（protocol_lib 不能反链 config_lib）。 */
+/** config_lib 提供的持久化入口与重载后置步骤（protocol_lib / ipc_lib 不能反链 config_lib）。 */
 struct woodland_config_ops {
     bool (*appearance_save)(struct woodland_server *server);
+    /*
+     * 重载成功后的设备刷新（缩放、触摸板等“只在设备接入时读一次”的项）。
+     * 由 server 层实现并同时给 SIGHUP 与 wctl reload 使用——两条入口必须
+     * 走同一段代码，否则 wctl reload 会回 “ok:true” 却什么设备都没动。
+     */
+    void (*apply_side_effects)(struct woodland_server *server);
 };
 
 /** shell 提供的窗口动画入口（output_lib 不能反链 shell_lib）。 */

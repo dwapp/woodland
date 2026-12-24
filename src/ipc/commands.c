@@ -1308,6 +1308,14 @@ static void ipc_get_config(struct woodland_server *server, struct woodland_json 
 static bool ipc_reload_config(struct woodland_server *server, struct woodland_json *out)
 {
     bool ok = woodland_config_reload(server);
+    /*
+     * 与 SIGHUP 走同一个后置步骤：[[output]] 的缩放、[input.touchpad] 都
+     * 只在设备接入时读过一次。之前这里只调 woodland_config_reload，导致
+     * wctl reload 回报 ok:true 但在线触摸板/输出一个都没刷新。
+     */
+    if (ok && server->hooks.config && server->hooks.config->apply_side_effects) {
+        server->hooks.config->apply_side_effects(server);
+    }
     struct woodland_json_obj obj;
     woodland_json_obj_open(&obj, out);
     woodland_json_obj_bool(&obj, "ok", ok);
