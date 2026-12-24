@@ -97,6 +97,178 @@ static enum wl_output_transform parse_transform(const char *name)
     return WL_OUTPUT_TRANSFORM_NORMAL;
 }
 
+static const char *touchpad_tap_map_name(enum woodland_touchpad_tap_map v)
+{
+    switch (v) {
+    case WOODLAND_TOUCHPAD_TAP_MAP_LRM:
+        return "lrm";
+    case WOODLAND_TOUCHPAD_TAP_MAP_LMR:
+        return "lmr";
+    case WOODLAND_TOUCHPAD_TAP_MAP_UNSET:
+        break;
+    }
+    return "unset";
+}
+
+static const char *touchpad_click_method_name(enum woodland_touchpad_click_method v)
+{
+    switch (v) {
+    case WOODLAND_TOUCHPAD_CLICK_METHOD_NONE:
+        return "none";
+    case WOODLAND_TOUCHPAD_CLICK_METHOD_BUTTON_AREAS:
+        return "button_areas";
+    case WOODLAND_TOUCHPAD_CLICK_METHOD_CLICKFINGER:
+        return "clickfinger";
+    case WOODLAND_TOUCHPAD_CLICK_METHOD_UNSET:
+        break;
+    }
+    return "unset";
+}
+
+static const char *touchpad_clickfinger_map_name(enum woodland_touchpad_clickfinger_map v)
+{
+    switch (v) {
+    case WOODLAND_TOUCHPAD_CLICKFINGER_MAP_LRM:
+        return "lrm";
+    case WOODLAND_TOUCHPAD_CLICKFINGER_MAP_LMR:
+        return "lmr";
+    case WOODLAND_TOUCHPAD_CLICKFINGER_MAP_UNSET:
+        break;
+    }
+    return "unset";
+}
+
+static const char *touchpad_scroll_method_name(enum woodland_touchpad_scroll_method v)
+{
+    switch (v) {
+    case WOODLAND_TOUCHPAD_SCROLL_METHOD_NONE:
+        return "none";
+    case WOODLAND_TOUCHPAD_SCROLL_METHOD_2FG:
+        return "twofinger";
+    case WOODLAND_TOUCHPAD_SCROLL_METHOD_EDGE:
+        return "edge";
+    case WOODLAND_TOUCHPAD_SCROLL_METHOD_ON_BUTTON_DOWN:
+        return "onbutton";
+    case WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET:
+        break;
+    }
+    return "unset";
+}
+
+static const char *touchpad_send_events_name(enum woodland_touchpad_send_events v)
+{
+    switch (v) {
+    case WOODLAND_TOUCHPAD_SEND_EVENTS_ENABLED:
+        return "enabled";
+    case WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED:
+        return "disabled";
+    case WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE:
+        return "disabled_on_external_mouse";
+    case WOODLAND_TOUCHPAD_SEND_EVENTS_UNSET:
+        break;
+    }
+    return "unset";
+}
+
+/* 三态布尔：只有键存在且确实是 bool 才覆盖；类型写错当没写（保留 unset） */
+static enum woodland_tri parse_tri(const struct toml_table *tbl, const char *key,
+                                   enum woodland_tri def)
+{
+    const struct toml_value *v = toml_get(tbl, key);
+    if (!v || v->type != TOML_BOOL) {
+        return def;
+    }
+    return v->b ? WOODLAND_TRI_TRUE : WOODLAND_TRI_FALSE;
+}
+
+/*
+ * [input.touchpad] 扩展项：枚举字符串/三态布尔/按钮号。
+ * 认不出的值一律忽略（保留 unset），不把设备改成奇怪状态；写错类型同理。
+ * 对应 labwc src/config/rcxml.c fill_libinput_category() 的语义。
+ */
+static void parse_touchpad_extended(const struct toml_table *tp,
+                                    struct woodland_config_touchpad *out)
+{
+    const char *s = toml_get_string(tp, "tap_button_map", NULL);
+    if (s) {
+        if (strcmp(s, "lrm") == 0) {
+            out->tap_button_map = WOODLAND_TOUCHPAD_TAP_MAP_LRM;
+        } else if (strcmp(s, "lmr") == 0) {
+            out->tap_button_map = WOODLAND_TOUCHPAD_TAP_MAP_LMR;
+        } else {
+            wlr_log(WLR_ERROR, "config: invalid touchpad tap_button_map '%s'", s);
+        }
+    }
+
+    out->tap_and_drag = parse_tri(tp, "tap_and_drag", out->tap_and_drag);
+    out->drag_lock = parse_tri(tp, "drag_lock", out->drag_lock);
+    out->dwt = parse_tri(tp, "dwt", out->dwt);
+    out->middle_emulation = parse_tri(tp, "middle_emulation", out->middle_emulation);
+    out->left_handed = parse_tri(tp, "left_handed", out->left_handed);
+
+    s = toml_get_string(tp, "click_method", NULL);
+    if (s) {
+        if (strcmp(s, "none") == 0) {
+            out->click_method = WOODLAND_TOUCHPAD_CLICK_METHOD_NONE;
+        } else if (strcmp(s, "button_areas") == 0) {
+            out->click_method = WOODLAND_TOUCHPAD_CLICK_METHOD_BUTTON_AREAS;
+        } else if (strcmp(s, "clickfinger") == 0) {
+            out->click_method = WOODLAND_TOUCHPAD_CLICK_METHOD_CLICKFINGER;
+        } else {
+            wlr_log(WLR_ERROR, "config: invalid touchpad click_method '%s'", s);
+        }
+    }
+
+    s = toml_get_string(tp, "clickfinger_button_map", NULL);
+    if (s) {
+        if (strcmp(s, "lrm") == 0) {
+            out->clickfinger_button_map = WOODLAND_TOUCHPAD_CLICKFINGER_MAP_LRM;
+        } else if (strcmp(s, "lmr") == 0) {
+            out->clickfinger_button_map = WOODLAND_TOUCHPAD_CLICKFINGER_MAP_LMR;
+        } else {
+            wlr_log(WLR_ERROR, "config: invalid touchpad clickfinger_button_map '%s'", s);
+        }
+    }
+
+    s = toml_get_string(tp, "scroll_method", NULL);
+    if (s) {
+        if (strcmp(s, "none") == 0) {
+            out->scroll_method = WOODLAND_TOUCHPAD_SCROLL_METHOD_NONE;
+        } else if (strcmp(s, "twofinger") == 0) {
+            out->scroll_method = WOODLAND_TOUCHPAD_SCROLL_METHOD_2FG;
+        } else if (strcmp(s, "edge") == 0) {
+            out->scroll_method = WOODLAND_TOUCHPAD_SCROLL_METHOD_EDGE;
+        } else if (strcmp(s, "onbutton") == 0) {
+            out->scroll_method = WOODLAND_TOUCHPAD_SCROLL_METHOD_ON_BUTTON_DOWN;
+        } else {
+            wlr_log(WLR_ERROR, "config: invalid touchpad scroll_method '%s'", s);
+        }
+    }
+
+    /* scroll_button 是 evdev 按钮码（如 274 = BTN_MIDDLE），非正整数视为无效 */
+    const struct toml_value *sb = toml_get(tp, "scroll_button");
+    if (sb) {
+        if (sb->type == TOML_INT && sb->i > 0 && sb->i <= 0xFFFF) {
+            out->scroll_button = (int32_t)sb->i;
+        } else {
+            wlr_log(WLR_ERROR, "config: invalid touchpad scroll_button (expect button code)");
+        }
+    }
+
+    s = toml_get_string(tp, "send_events_mode", NULL);
+    if (s) {
+        if (strcmp(s, "enabled") == 0) {
+            out->send_events_mode = WOODLAND_TOUCHPAD_SEND_EVENTS_ENABLED;
+        } else if (strcmp(s, "disabled") == 0) {
+            out->send_events_mode = WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED;
+        } else if (strcmp(s, "disabled_on_external_mouse") == 0) {
+            out->send_events_mode = WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE;
+        } else {
+            wlr_log(WLR_ERROR, "config: invalid touchpad send_events_mode '%s'", s);
+        }
+    }
+}
+
 void woodland_config_default_init(struct woodland_config *config)
 {
     if (!config) {
@@ -147,6 +319,18 @@ void woodland_config_default_init(struct woodland_config *config)
     config->touchpad.natural_scroll = false;
     config->touchpad.accel_speed = 0.0;
     config->touchpad.accel_profile = strdup("adaptive");
+    /* 扩展项：零值 = UNSET，不覆盖 libinput 设备默认 */
+    config->touchpad.tap_button_map = WOODLAND_TOUCHPAD_TAP_MAP_UNSET;
+    config->touchpad.tap_and_drag = WOODLAND_TRI_UNSET;
+    config->touchpad.drag_lock = WOODLAND_TRI_UNSET;
+    config->touchpad.dwt = WOODLAND_TRI_UNSET;
+    config->touchpad.click_method = WOODLAND_TOUCHPAD_CLICK_METHOD_UNSET;
+    config->touchpad.clickfinger_button_map = WOODLAND_TOUCHPAD_CLICKFINGER_MAP_UNSET;
+    config->touchpad.middle_emulation = WOODLAND_TRI_UNSET;
+    config->touchpad.left_handed = WOODLAND_TRI_UNSET;
+    config->touchpad.scroll_method = WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET;
+    config->touchpad.scroll_button = -1;
+    config->touchpad.send_events_mode = WOODLAND_TOUCHPAD_SEND_EVENTS_UNSET;
 
     /* [cursor] */
     config->cursor.theme = strdup("default");
@@ -458,6 +642,7 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
             free(cfg->touchpad.accel_profile);
             cfg->touchpad.accel_profile = strdup(prof);
         }
+        parse_touchpad_extended(tp, &cfg->touchpad);
     }
 
     /* 5. [cursor] 的 theme/size 已交给 treeland-appearance 持久化
@@ -803,6 +988,24 @@ void woodland_config_dump_json(const struct woodland_config *config, struct wood
     woodland_json_obj_int(&tp, "accel_speed_milli",
                           (long long)(config->touchpad.accel_speed * 1000.0));
     woodland_json_obj_str(&tp, "accel_profile", config->touchpad.accel_profile);
+    woodland_json_obj_str(&tp, "tap_button_map",
+                          touchpad_tap_map_name(config->touchpad.tap_button_map));
+    woodland_json_obj_str(&tp, "tap_and_drag",
+                          woodland_tri_name(config->touchpad.tap_and_drag));
+    woodland_json_obj_str(&tp, "drag_lock", woodland_tri_name(config->touchpad.drag_lock));
+    woodland_json_obj_str(&tp, "dwt", woodland_tri_name(config->touchpad.dwt));
+    woodland_json_obj_str(&tp, "click_method",
+                          touchpad_click_method_name(config->touchpad.click_method));
+    woodland_json_obj_str(&tp, "clickfinger_button_map",
+                          touchpad_clickfinger_map_name(config->touchpad.clickfinger_button_map));
+    woodland_json_obj_str(&tp, "middle_emulation",
+                          woodland_tri_name(config->touchpad.middle_emulation));
+    woodland_json_obj_str(&tp, "left_handed", woodland_tri_name(config->touchpad.left_handed));
+    woodland_json_obj_str(&tp, "scroll_method",
+                          touchpad_scroll_method_name(config->touchpad.scroll_method));
+    woodland_json_obj_int(&tp, "scroll_button", config->touchpad.scroll_button);
+    woodland_json_obj_str(&tp, "send_events_mode",
+                          touchpad_send_events_name(config->touchpad.send_events_mode));
     woodland_json_obj_close(&tp);
 
     /* cursor */
