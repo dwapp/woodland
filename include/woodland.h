@@ -175,6 +175,22 @@ struct woodland_server_ops {
     bool (*debug_renderer_lost)(struct woodland_server *server);
 };
 
+/** dock preview 协议提供的输入钩子（consumers: shell/cursor）。
+ *
+ * protocol_lib 不能反链 shell_lib（只链单一模块的单测会缺符号），所以
+ * dock preview popover 的命中/悬停/点击由协议层实现、经这里暴露给光标层调用。
+ * NULL = 协议层没起来，光标层照常走原路径。
+ */
+struct woodland_dock_preview_ops {
+    /** 是否有 popover 正显示（列表或 tooltip）。 */
+    bool (*active)(struct woodland_server *server);
+    /** 指针移动：刷新 hover 高亮。 */
+    void (*handle_motion)(struct woodland_server *server, double lx, double ly);
+    /** 指针按下/释放：命中行/关闭按钮时返回 true 并消费事件。 */
+    bool (*handle_button)(struct woodland_server *server, uint32_t button, uint32_t state,
+                          double lx, double ly);
+};
+
 struct woodland_hooks {
     const struct woodland_server_ops *server;
     const struct woodland_shortcut_ops *shortcut;
@@ -183,6 +199,7 @@ struct woodland_hooks {
     const struct woodland_dde_shell_ops *dde_shell;
     const struct woodland_config_ops *config;
     const struct woodland_animation_ops *animation;
+    const struct woodland_dock_preview_ops *dock_preview;
 };
 
 struct woodland_server {

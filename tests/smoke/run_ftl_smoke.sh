@@ -167,14 +167,20 @@ expect '.views[0].activated == true' "activated view must be focused"
 expect_probe 'state=.*activated' "state event must report activated after unminimize"
 stop_probe
 
-echo "== dock preview：请求被接收但不渲染 =="
+echo "== dock preview：show 渲染为列表 popover =="
 scenario dock show
 expect '.toplevel_manager.contexts == 1' "dock preview context must exist"
-expect '.toplevel_manager.dock_preview == "recorded"' "dock preview must report 'recorded', not 'rendered'"
+expect '.toplevel_manager.dock_preview == "rendered"' "dock preview must report 'rendered'"
 expect '.toplevel_manager.last_dock_request == "show"' "show must be recorded"
 "$WCTL" -s "$SOCK" get_trace | jq -e '
-    [.entries[] | select(.what == "ftl" and (.detail | contains("popover not rendered")))] | length >= 1
-' >/dev/null || smoke_fail "trace must spell out that the popover is not rendered"
+    [.entries[] | select(.what == "ftl" and (.detail | contains("popover rendered")))] | length >= 1
+' >/dev/null || smoke_fail "trace must spell out that the popover is rendered"
+stop_probe
+
+echo "== show_list：v2 请求，与 show 同一列表呈现 =="
+scenario dock show-list
+expect '.toplevel_manager.last_dock_request == "show_list"' "show_list must be recorded"
+expect '.toplevel_manager.dock_preview == "rendered"' "show_list must render the popover"
 stop_probe
 
 echo "== show_tooltip_surface：没有提交内容的 surface 静默忽略 =="
@@ -183,6 +189,23 @@ expect '.toplevel_manager.last_dock_request == "show_tooltip"' "tooltip request 
 "$WCTL" -s "$SOCK" get_trace | jq -e '
     [.entries[] | select(.what == "ftl" and (.detail | contains("no committed buffer")))] | length >= 1
 ' >/dev/null || smoke_fail "a tooltip without committed content must be ignored, and traced as such"
+stop_probe
+
+echo "== show_tooltip_surface：有 buffer 的 surface 真实渲染 =="
+scenario tooltip tooltip
+expect_probe '^TOOLTIP_SENT' "tooltip with a buffer must be sent"
+expect '.toplevel_manager.last_dock_request == "show_tooltip"' "tooltip request must be recorded"
+expect '.toplevel_manager.dock_preview == "rendered"' "tooltip must render the popover"
+stop_probe
+
+echo "== tooltip surface 销毁后再 close：不能 double-free 崩溃 =="
+scenario tooltip tooltip-close
+expect_probe '^TOOLTIP_CLOSE_SENT' "tooltip-close must be sent"
+expect '.toplevel_manager.last_dock_request == "close"' "dock close must be recorded"
+expect '.toplevel_manager.dock_preview != "rendered"' "popover must be gone after close"
+# 合成器还活着、自检通过 = 没有在 close 路径上崩溃
+"$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "compositor crashed or self_check failed after tooltip-close"
 stop_probe
 
 echo "== close：请求转发给客户端 =="

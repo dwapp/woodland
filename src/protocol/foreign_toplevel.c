@@ -3,31 +3,33 @@
  * treeland-foreign-toplevel-manager-unstable-v3：任务栏 / Dock 观察并操作窗口。
  *
  * 语义参考 treeland 的 src/modules/foreign-toplevel/，但**只搬协议语义，不搬
- * 它的视觉部分**。treeland 的 dock preview 是一整套 QML 弹层（缩略图、底板
+ * 它的视觉动效**。treeland 的 dock preview 是一整套 QML 弹层（缩略图、底板
  * tint / border / shadow、tooltip 与预览之间的收缩淡出动画、动画在途重定向），
- * woodland 既没有那套 popover 渲染器，也不打算有。所以按能力分档：
+ * woodland 没有 QML，popover 用合成器侧 Cairo 自绘（图标 + 标题 + hover 高亮 +
+ * 关闭按钮），不做动效。按能力分档：
  *
  *   完整：toplevel 发现与 closed、identifier、pid、title、app_id、state、
  *         parent、output_enter / output_leave、done；handle 上的 activate、
  *         close、set/unset_maximized、set/unset_minimized、
  *         set/unset_fullscreen 全部真的接到 shell 的窗口状态机上。
- *   部分：dock preview context 的对象生命周期与请求校验完整（invalid_surface
- *         与 context_already_exists 照样报协议错误），但 show /
- *         show_tooltip_surface 只记账不弹任何东西；因此 enter / leave 永远不
- *         会发（没有可悬停的区域，协议也只在"preview 可见"时才允许发）。
- *   只记录：set_icon_geometry。"图标在屏幕上的矩形"是给最小化动画用的提示，
+ *   完整：dock preview context 的对象生命周期与请求校验（invalid_surface 与
+ *         context_already_exists 照样报协议错误），show / show_list /
+ *         show_tooltip_surface 真的弹出一个 popover（见 dock_preview.c），
+ *         close 隐藏。show 与 show_list 在本实现里呈现同一个垂直列表
+ *         （treeland 的 show 是缩略图、show_list 是列表；woodland 只做列表，
+ *         临时把 show 当 show_list 处理）。
+ *   只记录：set_icon_geometry。“图标在屏幕上的矩形”是给最小化动画用的提示，
  *         woodland 没有最小化动画；值存下来、wctl 里看得见，不假装生效。
  *
  * attention 状态位恒为 false：woodland 没有 urgency / 闪屏请求这一层状态机，
- * 编出"客户端在请求关注"会是凭空捏造的信号（同 decoration 对阴影的取舍）。
+ * 编出“客户端在请求关注”会是凭空捏造的信号（同 decoration 对阴影的取舍）。
  *
  * 两处与 treeland 不同的实现选择，理由都写在下面对应函数上：
  *   1. done 不做 idle 延迟批处理，改成本族每次刷新都按差量发一条：刷新本来
- *      就是"一次状态变化"的粒度，差量保证了不会出现半套属性；
- *   2. tooltip surface 不抢 role。treeland 会把 surface 永久钉成
- *      treeland_dock_tooltip；既然我们不画 tooltip，抢走 role 只会让客户端的
- *      surface 永远不能再用，比不生效更糟。改成"已有别的 role 就报
- *      invalid_surface"，把错误语义留下，副作用去掉。
+ *      就是“一次状态变化”的粒度，差量保证了不会出现半套属性；
+ *   2. tooltip surface 的 role。treeland 会把 surface 永久钉成
+ *      treeland_dock_tooltip（no_object role）；woodland 现在真的画 tooltip，
+ *      所以也钉 role（协议要求“只能再被当 tooltip 显示”），行为与 treeland 对齐。
  */
 #include <stdio.h>
 #include <stdlib.h>
@@ -46,6 +48,7 @@
 #endif
 
 #include "action.h"
+#include "dock_preview.h"
 #include "focus.h"
 #include "output.h"
 #include "protocol.h"
@@ -59,11 +62,14 @@
 
 #include "treeland-foreign-toplevel-manager-unstable-v3-protocol.h"
 
-/* 协议是 experimental：版本号写死 1，上游升版要显式跟 */
-#define FTL_VERSION 1
+/* 协议是 experimental：上游升版要显式跟（v2 加了 show_list，见 XML） */
+#define FTL_VERSION 2
 
 /* state 数组最多 5 个（maximized / minimized / activated / fullscreen / attention） */
 #define FTL_STATE_MAX 5
+
+/* show / show_list 一次最多预览的窗口数（对齐 dock_preview.c 的 DP_MAX_ROWS） */
+#define DP_PREVIEW_MAX_VIEWS 16
 
 struct woodland_proto_toplevel;
 
@@ -173,6 +179,9 @@ struct woodland_proto_toplevel {
     struct wl_list contexts;       // struct dock_context.link
     struct wl_list output_watches; // struct output_watch.link
     uint32_t next_identifier;
+
+    /* dock preview 的合成器侧渲染（全局单例，见 dock_preview.h） */
+    struct woodland_dock_preview *dock_preview;
 
     /* 诊断：最近一次请求被怎么处置（wctl get_tree.toplevel_manager） */
     uint32_t request_count;
@@ -671,9 +680,18 @@ static const struct treeland_foreign_toplevel_handle_v3_interface handle_impl;
 static struct toplevel_handle *handle_create(struct toplevel_entry *e, struct toplevel_binding *b)
 {
     struct wl_client *client = wl_resource_get_client(b->resource);
+    /*
+     * handle 接口仍是 v1，但 manager 已经升到 v2：客户端 bind manager v2 时
+     * wl_resource_create 拿到的 version 是 2，直接传给 handle 会越过 handle
+     * 接口声明的上限（1），所以这里 clamp 到 1。
+     */
+    uint32_t handle_version = wl_resource_get_version(b->resource);
+    if (handle_version > 1) {
+        handle_version = 1;
+    }
     struct wl_resource *resource =
         wl_resource_create(client, &treeland_foreign_toplevel_handle_v3_interface,
-                           wl_resource_get_version(b->resource), 0);
+                           handle_version, 0);
     if (!resource) {
         wl_client_post_no_memory(client);
         return NULL;
@@ -938,6 +956,58 @@ static const struct treeland_foreign_toplevel_handle_v3_interface handle_impl = 
 
 /* ==================== dock preview context ==================== */
 
+/* tooltip surface 的独占 role：一旦被显示为 tooltip，就只能再被当 tooltip
+ * 显示（协议要求）。no_object role 与 treeland 的 dockTooltipSurfaceRole 一致。
+ */
+static const struct wlr_surface_role dock_tooltip_role = {
+    .name = "treeland_dock_tooltip",
+    .no_object = true,
+};
+
+/* 在场景里找锚点 surface 的布局坐标（对齐 xwindow_control.c 的 anchor_position） */
+struct anchor_lookup {
+    struct wlr_surface *surface;
+    bool found;
+    int x, y;
+};
+
+static void anchor_iterator(struct wlr_scene_buffer *buffer, int sx, int sy, void *data)
+{
+    struct anchor_lookup *lookup = data;
+    if (lookup->found) {
+        return;
+    }
+    struct wlr_scene_surface *scene_surface = wlr_scene_surface_try_from_buffer(buffer);
+    if (!scene_surface || scene_surface->surface != lookup->surface) {
+        return;
+    }
+    lookup->found = true;
+    lookup->x = sx;
+    lookup->y = sy;
+}
+
+/* 锚点布局坐标。返回 false 表示找不到（unmapped / 没有 scene buffer）。 */
+static bool context_anchor_position(struct dock_context *ctx, int *x, int *y)
+{
+    if (!ctx || !ctx->anchor || !ctx->ftl || !ctx->ftl->server ||
+        !ctx->ftl->server->scene) {
+        return false;
+    }
+    struct anchor_lookup lookup = {.surface = ctx->anchor, .found = false};
+    wlr_scene_node_for_each_buffer(&ctx->ftl->server->scene->tree.node,
+                                   anchor_iterator, &lookup);
+    if (!lookup.found) {
+        return false;
+    }
+    if (x) {
+        *x = lookup.x;
+    }
+    if (y) {
+        *y = lookup.y;
+    }
+    return true;
+}
+
 static struct dock_context *context_for_anchor(struct woodland_proto_toplevel *ftl,
                                                struct wlr_surface *anchor)
 {
@@ -958,10 +1028,13 @@ static void context_anchor_destroy(struct wl_listener *listener, void *data)
     wl_list_remove(&ctx->anchor_destroy.link);
     wl_list_init(&ctx->anchor_destroy.link);
     ctx->anchor = NULL;
-    /* anchor 没了 = 没有可悬停的区域：协议允许不再发任何事件 */
+    /* anchor 没了 = 没有可悬停的区域：收起 popover */
     ctx->inert = true;
     ctx->preview_visible = false;
     ctx->tooltip_visible = false;
+    if (ctx->ftl->dock_preview) {
+        woodland_dock_preview_hide(ctx->ftl->dock_preview);
+    }
 }
 
 static void context_request_destroy(struct wl_client *client, struct wl_resource *resource)
@@ -980,52 +1053,82 @@ static void context_resource_destroy(struct wl_resource *resource)
         wl_list_remove(&ctx->anchor_destroy.link);
     }
     wl_list_remove(&ctx->link);
+    /* 这个 context 显示的 popover 随对象销毁一起收起（协议：destroy 立即隐藏） */
+    if (ctx->ftl && ctx->ftl->dock_preview) {
+        woodland_dock_preview_hide(ctx->ftl->dock_preview);
+    }
     free(ctx);
 }
 
-static void context_request_show(struct wl_client *client, struct wl_resource *resource,
-                                 struct wl_array *identifiers, int32_t x, int32_t y,
-                                 uint32_t direction)
+/*
+ * show / show_list 共用：解析 identifiers → 收集对应的 view → 交给 dock_preview
+ * 渲染。协议上 show 是缩略图、show_list 是列表；woodland 只做列表，两者同一
+ * 实现（见文件头取舍）。
+ */
+static void context_request_preview(struct wl_client *client, struct wl_resource *resource,
+                                    struct wl_array *identifiers, int32_t x, int32_t y,
+                                    uint32_t direction, const char *what)
 {
     (void)client;
     struct dock_context *ctx = wl_resource_get_user_data(resource);
-    if (!ctx || ctx->inert) {
+    if (!ctx || ctx->inert || !ctx->ftl || !ctx->ftl->dock_preview) {
         return;
     }
 
-    /*
-     * 只做解析与记账：identifier 对不上当前窗口的按协议忽略（不是错误）。
-     * 真正的缩略图弹层是 treeland 的 QML 特效，woodland 不做。
-     */
+    /* identifier 对不上当前窗口的按协议忽略（不是错误） */
+    struct woodland_view *views[DP_PREVIEW_MAX_VIEWS];
+    size_t count = 0;
     uint32_t total = 0;
-    uint32_t matched = 0;
     if (identifiers && identifiers->size % sizeof(uint32_t) == 0) {
         total = (uint32_t)(identifiers->size / sizeof(uint32_t));
         const uint32_t *ids = identifiers->data;
-        for (uint32_t i = 0; i < total; i++) {
+        for (uint32_t i = 0; i < total && count < DP_PREVIEW_MAX_VIEWS; i++) {
             struct toplevel_entry *e;
             wl_list_for_each(e, &ctx->ftl->entries, link)
             {
-                if (e->identifier == ids[i]) {
-                    matched++;
+                if (e->identifier == ids[i] && e->view) {
+                    views[count++] = e->view;
                     break;
                 }
             }
         }
     }
 
+    int anchor_x = 0, anchor_y = 0;
+    if (!context_anchor_position(ctx, &anchor_x, &anchor_y)) {
+        record_dock_request(ctx->ftl, what, "ignored: anchor has no scene buffer");
+        return;
+    }
+
     ctx->preview_visible = true;
     ctx->tooltip_visible = false;
     ctx->preview_identifiers = total;
-    ctx->preview_matched = matched;
+    ctx->preview_matched = (uint32_t)count;
     ctx->x = x;
     ctx->y = y;
     ctx->direction = direction;
 
+    woodland_dock_preview_show_list(ctx->ftl->dock_preview, views, count, anchor_x, anchor_y,
+                                    (int)x, (int)y, direction);
+
     char detail[160];
-    snprintf(detail, sizeof(detail), "show ids=%u matched=%u at %d,%d dir=%u (popover not rendered)",
-             total, matched, (int)x, (int)y, direction);
-    record_dock_request(ctx->ftl, "show", detail);
+    snprintf(detail, sizeof(detail), "%s ids=%u matched=%u at %d,%d dir=%u (popover rendered)",
+             what, total, (unsigned)count, (int)x, (int)y, direction);
+    record_dock_request(ctx->ftl, what, detail);
+}
+
+static void context_request_show(struct wl_client *client, struct wl_resource *resource,
+                                 struct wl_array *identifiers, int32_t x, int32_t y,
+                                 uint32_t direction)
+{
+    context_request_preview(client, resource, identifiers, x, y, direction, "show");
+}
+
+static void context_request_show_list(struct wl_client *client, struct wl_resource *resource,
+                                      struct wl_array *identifiers, int32_t x, int32_t y,
+                                      uint32_t direction)
+{
+    context_request_preview(client, resource, identifiers, x, y, direction, "show_list");
 }
 
 static void context_request_show_tooltip(struct wl_client *client, struct wl_resource *resource,
@@ -1033,7 +1136,7 @@ static void context_request_show_tooltip(struct wl_client *client, struct wl_res
                                          uint32_t direction)
 {
     struct dock_context *ctx = wl_resource_get_user_data(resource);
-    if (!ctx || ctx->inert) {
+    if (!ctx || ctx->inert || !ctx->ftl || !ctx->ftl->dock_preview) {
         return;
     }
     struct wlr_surface *surface =
@@ -1051,22 +1154,29 @@ static void context_request_show_tooltip(struct wl_client *client, struct wl_res
                                "the anchor surface cannot be its own tooltip");
         return;
     }
-    /*
-     * 已经有别的 role 的 surface 不能拿来当 tooltip（合成器不会替它换 role）。
-     * treeland 在这里会给 surface 钉上独占 role；我们不画 tooltip，就不抢——
-     * 抢了等于永久废掉客户端的这块 surface。
-     */
-    if (surface->role) {
-        wl_resource_post_error(resource,
-                               TREELAND_DOCK_PREVIEW_CONTEXT_V3_ERROR_INVALID_SURFACE,
-                               "surface already has role '%s'",
-                               surface->role->name ? surface->role->name : "?");
-        return;
-    }
-    /* 没提交过内容的 surface 是客户端违约，协议规定"什么都不显示" */
-    if (!surface->current.buffer) {
+    /* 没提交过内容的 surface 是客户端违约，协议规定“什么都不显示”。
+     * 注意不能用 surface->current.buffer：commit 结束时 wlroots 已经把它
+     * unlock 并置 NULL；对齐 treeland，用 surface->buffer 的纹理判内容。 */
+    if (!wlr_surface_get_texture(surface)) {
         record_dock_request(ctx->ftl, "show_tooltip",
                             "ignored: surface has no committed buffer");
+        return;
+    }
+    /*
+     * 钉 role：surface 已有别的 role 就报 invalid_surface（wlr_surface_set_role
+     * 会自己发错误并返回 false）。role 一旦钉上就不再释放，与协议一致。
+     */
+    if (surface->role != &dock_tooltip_role &&
+        !wlr_surface_set_role(surface, &dock_tooltip_role, resource,
+                              TREELAND_DOCK_PREVIEW_CONTEXT_V3_ERROR_INVALID_SURFACE)) {
+        record_dock_request(ctx->ftl, "show_tooltip",
+                            "ignored: surface already has another role");
+        return;
+    }
+
+    int anchor_x = 0, anchor_y = 0;
+    if (!context_anchor_position(ctx, &anchor_x, &anchor_y)) {
+        record_dock_request(ctx->ftl, "show_tooltip", "ignored: anchor has no scene buffer");
         return;
     }
 
@@ -1076,8 +1186,11 @@ static void context_request_show_tooltip(struct wl_client *client, struct wl_res
     ctx->y = y;
     ctx->direction = direction;
 
+    woodland_dock_preview_show_tooltip(ctx->ftl->dock_preview, surface, anchor_x, anchor_y,
+                                       (int)x, (int)y, direction);
+
     char detail[128];
-    snprintf(detail, sizeof(detail), "show_tooltip at %d,%d dir=%u (popover not rendered)",
+    snprintf(detail, sizeof(detail), "show_tooltip at %d,%d dir=%u (popover rendered)",
              (int)x, (int)y, direction);
     record_dock_request(ctx->ftl, "show_tooltip", detail);
 }
@@ -1091,13 +1204,17 @@ static void context_request_close(struct wl_client *client, struct wl_resource *
     }
     ctx->preview_visible = false;
     ctx->tooltip_visible = false;
-    record_dock_request(ctx->ftl, "close", "popover hidden (nothing was drawn)");
+    if (ctx->ftl->dock_preview) {
+        woodland_dock_preview_hide(ctx->ftl->dock_preview);
+    }
+    record_dock_request(ctx->ftl, "close", "popover hidden");
 }
 
 static const struct treeland_dock_preview_context_v3_interface context_impl = {
     .destroy = context_request_destroy,
     .show = context_request_show,
     .show_tooltip_surface = context_request_show_tooltip,
+    .show_list = context_request_show_list,
     .close = context_request_close,
 };
 
@@ -1278,6 +1395,10 @@ static void view_unmapped(struct wl_listener *listener, void *data)
     if (e) {
         entry_close(e);
     }
+    /* 若窗口正显示在 dock preview 列表里，把它摘掉 */
+    if (ftl->dock_preview) {
+        woodland_dock_preview_view_unmapped(ftl->dock_preview, data);
+    }
 }
 
 static void view_changed(struct wl_listener *listener, void *data)
@@ -1303,6 +1424,32 @@ static void view_changed(struct wl_listener *listener, void *data)
     }
 }
 
+/* ==================== dock preview 输入钩子（经 hooks 暴露给光标层） ==================== */
+
+static bool dock_preview_active(struct woodland_server *server)
+{
+    struct woodland_proto_toplevel *ftl = server ? server->proto->toplevel : NULL;
+    return ftl && ftl->dock_preview && woodland_dock_preview_is_active(ftl->dock_preview);
+}
+
+static void dock_preview_motion(struct woodland_server *server, double lx, double ly)
+{
+    struct woodland_proto_toplevel *ftl = server ? server->proto->toplevel : NULL;
+    if (ftl && ftl->dock_preview) {
+        woodland_dock_preview_handle_motion(ftl->dock_preview, lx, ly);
+    }
+}
+
+static bool dock_preview_button(struct woodland_server *server, uint32_t button, uint32_t state,
+                                double lx, double ly)
+{
+    struct woodland_proto_toplevel *ftl = server ? server->proto->toplevel : NULL;
+    if (ftl && ftl->dock_preview) {
+        return woodland_dock_preview_handle_button(ftl->dock_preview, button, state, lx, ly);
+    }
+    return false;
+}
+
 /* ==================== 由编排层调用的入口 ==================== */
 
 bool woodland_proto_toplevel_init(struct woodland_proto *proto)
@@ -1323,6 +1470,12 @@ bool woodland_proto_toplevel_init(struct woodland_proto *proto)
     wl_list_init(&ftl->output_watches);
     /* 先挂上去：init 中途失败时 finish 也能把它收走 */
     proto->toplevel = ftl;
+
+    ftl->dock_preview = woodland_dock_preview_create(server);
+    if (!ftl->dock_preview) {
+        wlr_log(WLR_ERROR, "cannot allocate dock preview renderer");
+        return false;
+    }
 
     ftl->global = wl_global_create(server->display,
                                    &treeland_foreign_toplevel_manager_v3_interface, FTL_VERSION,
@@ -1355,7 +1508,15 @@ bool woodland_proto_toplevel_init(struct woodland_proto *proto)
         wlr_log(WLR_DEBUG, "toplevel: view signals not initialised, window list stays empty");
     }
 
-    wlr_log(WLR_INFO, "treeland-foreign-toplevel-manager-v3: wired (dock preview record-only)");
+    /* 注册输入钩子：光标层在 motion/button 分发时调它（NULL 表示无 popover） */
+    static const struct woodland_dock_preview_ops dock_preview_ops = {
+        .active = dock_preview_active,
+        .handle_motion = dock_preview_motion,
+        .handle_button = dock_preview_button,
+    };
+    server->hooks.dock_preview = &dock_preview_ops;
+
+    wlr_log(WLR_INFO, "treeland-foreign-toplevel-manager-v3: wired (dock preview rendered)");
     return true;
 }
 
@@ -1410,6 +1571,13 @@ void woodland_proto_toplevel_finish(struct woodland_proto *proto)
         wl_list_remove(&w->link);
         free(w);
     }
+    if (ftl->server && ftl->server->hooks.dock_preview) {
+        ftl->server->hooks.dock_preview = NULL;
+    }
+    if (ftl->dock_preview) {
+        woodland_dock_preview_destroy(ftl->dock_preview);
+        ftl->dock_preview = NULL;
+    }
     free(ftl);
     proto->toplevel = NULL;
 }
@@ -1431,10 +1599,14 @@ void woodland_protocol_toplevel_status(struct woodland_server *server, struct wo
     woodland_json_obj_int(&obj, "dock_request_count", ftl ? ftl->dock_request_count : 0);
     woodland_json_obj_str(&obj, "last_dock_request", ftl ? ftl->last_dock_request : NULL);
     /*
-     * 稳定值而不是人话：脚本据此判断"预览到底画没画"。现在恒为 recorded，
-     * 哪天真的接了 popover 渲染器，这里改一次就能让所有断言跟着变。
+     * 稳定值：脚本据此判断“预览到底画没画”。现在真的画了（列表/tooltip 都挂
+     * 场景树），所以是 rendered。
      */
-    woodland_json_obj_str(&obj, "dock_preview", "recorded");
+    woodland_json_obj_str(&obj, "dock_preview",
+                          (ftl && ftl->dock_preview &&
+                           woodland_dock_preview_is_active(ftl->dock_preview))
+                              ? "rendered"
+                              : "idle");
     woodland_json_obj_close(&obj);
 }
 

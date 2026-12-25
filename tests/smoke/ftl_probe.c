@@ -17,8 +17,11 @@
  *
  * 操作按顺序在 READY 之后执行：
  *   show [identifier]             scope.show（不带 id 时用自己窗口的 identifier）
+ *   show-list                     scope.show_list（v2，与 show 同一列表呈现）
  *   tooltip-empty                 用一块没有内容的 surface 调 show_tooltip_surface
  *                                 （协议：什么都不显示，不是错误）
+ *   tooltip                       用一块有真 buffer 的 surface 调 show_tooltip_surface
+ *                                 （真实渲染路径：钉 role + 挂 scene）
  *   max / unmax                    set/unset_maximized
  *   min / unmin                    set/unset_minimized
  *   full / unfull                  set/unset_fullscreen（不带 output）
@@ -75,6 +78,9 @@ static struct xdg_surface *xdg_surface;
 static struct xdg_toplevel *toplevel;
 /* tooltip 用的一块独立 surface（没有提交内容，用来走"客户端违约"分支） */
 static struct wl_surface *bare_surface;
+/* tooltip 用的一块有真 buffer 的 surface（走真实 tooltip 渲染路径） */
+static struct wl_surface *tooltip_surface;
+static struct wl_buffer *tooltip_buffer;
 static struct wl_buffer *buffer;
 static int configured;
 
@@ -407,7 +413,8 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         output = wl_registry_bind(reg, name, &wl_output_interface, version < 3 ? version : 3);
     } else if (strcmp(interface, treeland_foreign_toplevel_manager_v3_interface.name) == 0) {
         manager_name = name;
-        manager_version = version < 1 ? version : 1;
+        /* 服务端升到 v2（加了 show_list）；句柄仍是 v1，这里只把 manager 绑到 v2 */
+        manager_version = version < 2 ? version : 2;
         if (!late_bind) {
             manager = wl_registry_bind(reg, name,
                                        &treeland_foreign_toplevel_manager_v3_interface,
@@ -431,10 +438,10 @@ static const struct wl_registry_listener registry_listener = {
 
 /* ==================== buffer ==================== */
 
-static struct wl_buffer *create_buffer(void)
+static struct wl_buffer *create_sized_buffer(int w, int h, uint32_t color)
 {
-    int stride = WIDTH * 4;
-    int size = stride * HEIGHT;
+    int stride = w * 4;
+    int size = stride * h;
     int fd = memfd_create("ftl-probe", MFD_CLOEXEC);
     if (fd < 0) {
         return NULL;
@@ -448,19 +455,24 @@ static struct wl_buffer *create_buffer(void)
         close(fd);
         return NULL;
     }
-    /* 纯色即可：窗口只要有一块真 buffer 就能 map，内容不影响任何断言 */
     uint32_t *pixels = data;
-    for (int i = 0; i < WIDTH * HEIGHT; i++) {
-        pixels[i] = 0xff202020;
+    for (int i = 0; i < w * h; i++) {
+        pixels[i] = color;
     }
     munmap(data, (size_t)size);
 
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
     struct wl_buffer *buf =
-        wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, stride, WL_SHM_FORMAT_XRGB8888);
+        wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
     return buf;
+}
+
+static struct wl_buffer *create_buffer(void)
+{
+    /* 纯色即可：窗口只要有一块真 buffer 就能 map，内容不影响任何断言 */
+    return create_sized_buffer(WIDTH, HEIGHT, 0xff202020);
 }
 
 /* ==================== 操作 ==================== */
@@ -496,6 +508,22 @@ static void do_show(uint32_t ident, int use_own)
     }
     treeland_dock_preview_context_v3_show(dock_ctx, &array, 10, 20,
                                           TREELAND_DOCK_PREVIEW_CONTEXT_V3_DIRECTION_BOTTOM);
+    wl_array_release(&array);
+    pump(100);
+}
+
+static void do_show_list(uint32_t ident, int use_own)
+{
+    uint32_t ids[1];
+    ids[0] = use_own ? identifier : ident;
+    struct wl_array array;
+    wl_array_init(&array);
+    uint32_t *slot = wl_array_add(&array, sizeof(ids));
+    if (slot) {
+        memcpy(slot, ids, sizeof(ids));
+    }
+    treeland_dock_preview_context_v3_show_list(
+        dock_ctx, &array, 10, 20, TREELAND_DOCK_PREVIEW_CONTEXT_V3_DIRECTION_BOTTOM);
     wl_array_release(&array);
     pump(100);
 }
@@ -606,7 +634,9 @@ int main(int argc, char *argv[])
 
     /* 需要 dock context 的操作先建一个（锚点用窗口自己的 surface） */
     for (int i = 1; i < argc; i++) {
-        if (strcmp(argv[i], "show") == 0 || strcmp(argv[i], "tooltip-empty") == 0) {
+        if (strcmp(argv[i], "show") == 0 || strcmp(argv[i], "show-list") == 0 ||
+            strcmp(argv[i], "tooltip-empty") == 0 || strcmp(argv[i], "tooltip") == 0 ||
+            strcmp(argv[i], "tooltip-close") == 0) {
             dock_ctx =
                 treeland_foreign_toplevel_manager_v3_get_dock_preview_context(manager, surface);
             break;
@@ -628,6 +658,9 @@ int main(int argc, char *argv[])
             } else {
                 do_show(0, 1);
             }
+        } else if (strcmp(argv[i], "show-list") == 0) {
+            /* show_list：v2 请求，与 show 一样预览自己的窗口（列表呈现） */
+            do_show_list(0, 1);
         } else if (strcmp(argv[i], "tooltip-empty") == 0) {
             /* 没有提交过内容的 surface：协议规定"什么都不显示"，不是错误 */
             bare_surface = wl_compositor_create_surface(compositor);
@@ -636,6 +669,50 @@ int main(int argc, char *argv[])
             wl_display_flush(display);
             pump(150);
             printf("TOOLTIP_EMPTY_SENT\n");
+            fflush(stdout);
+        } else if (strcmp(argv[i], "tooltip") == 0) {
+            /* 有真 buffer 的 tooltip surface：走真实渲染路径（钉 role + 挂 scene） */
+            tooltip_surface = wl_compositor_create_surface(compositor);
+            tooltip_buffer = create_sized_buffer(80, 40, 0xff3366cc);
+            if (tooltip_buffer) {
+                wl_surface_attach(tooltip_surface, tooltip_buffer, 0, 0);
+                wl_surface_damage_buffer(tooltip_surface, 0, 0, 80, 40);
+                wl_surface_commit(tooltip_surface);
+            }
+            /* commit 要先到服务端，show_tooltip_surface 才能拿到 surface 的 buffer */
+            wl_display_roundtrip(display);
+            treeland_dock_preview_context_v3_show_tooltip_surface(
+                dock_ctx, tooltip_surface, 3, 4,
+                TREELAND_DOCK_PREVIEW_CONTEXT_V3_DIRECTION_BOTTOM);
+            wl_display_flush(display);
+            pump(150);
+            printf("TOOLTIP_SENT\n");
+            fflush(stdout);
+        } else if (strcmp(argv[i], "tooltip-close") == 0) {
+            /* 复现崩溃：先 show tooltip，再销毁 tooltip surface（服务端 scene_surface
+             * 随 surface 销毁），最后 close context —— 修 bug 前会 double-free 崩溃 */
+            tooltip_surface = wl_compositor_create_surface(compositor);
+            tooltip_buffer = create_sized_buffer(80, 40, 0xff3366cc);
+            if (tooltip_buffer) {
+                wl_surface_attach(tooltip_surface, tooltip_buffer, 0, 0);
+                wl_surface_damage_buffer(tooltip_surface, 0, 0, 80, 40);
+                wl_surface_commit(tooltip_surface);
+            }
+            wl_display_roundtrip(display);
+            treeland_dock_preview_context_v3_show_tooltip_surface(
+                dock_ctx, tooltip_surface, 3, 4,
+                TREELAND_DOCK_PREVIEW_CONTEXT_V3_DIRECTION_BOTTOM);
+            wl_display_roundtrip(display);
+            /* 销毁 tooltip surface：服务端 wlr_scene_surface 随之销毁并置空 */
+            wl_surface_destroy(tooltip_surface);
+            tooltip_surface = NULL;
+            wl_display_roundtrip(display);
+            /* 现在 close：服务端若没清野指针，会在 dp_clear_nodes 里对已释放
+             * 的 scene_surface 再 destroy 一次 → SIGSEGV */
+            treeland_dock_preview_context_v3_close(dock_ctx);
+            wl_display_flush(display);
+            pump(150);
+            printf("TOOLTIP_CLOSE_SENT\n");
             fflush(stdout);
         } else if (strcmp(argv[i], "max") == 0) {
             treeland_foreign_toplevel_handle_v3_set_maximized(handle);
@@ -692,6 +769,12 @@ int main(int argc, char *argv[])
     }
     if (bare_surface) {
         wl_surface_destroy(bare_surface);
+    }
+    if (tooltip_surface) {
+        wl_surface_destroy(tooltip_surface);
+    }
+    if (tooltip_buffer) {
+        wl_buffer_destroy(tooltip_buffer);
     }
     if (handle) {
         treeland_foreign_toplevel_handle_v3_destroy(handle);
