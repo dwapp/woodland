@@ -85,11 +85,60 @@ struct woodland_config_keyboard {
     int32_t repeat_delay;
 };
 
+/*
+ * [input.touchpad] 枚举项。零值一律是 UNSET（calloc/默认初始化天然未配置），
+ * 未配置的设备保持 libinput 默认值不被覆盖；与 window_rules 的三态布尔同一
+ * 思路："没写"和"明确要求关闭"必须能区分。
+ */
+enum woodland_touchpad_tap_map {
+    WOODLAND_TOUCHPAD_TAP_MAP_UNSET = 0,
+    WOODLAND_TOUCHPAD_TAP_MAP_LRM,
+    WOODLAND_TOUCHPAD_TAP_MAP_LMR,
+};
+
+enum woodland_touchpad_click_method {
+    WOODLAND_TOUCHPAD_CLICK_METHOD_UNSET = 0,
+    WOODLAND_TOUCHPAD_CLICK_METHOD_NONE,
+    WOODLAND_TOUCHPAD_CLICK_METHOD_BUTTON_AREAS,
+    WOODLAND_TOUCHPAD_CLICK_METHOD_CLICKFINGER,
+};
+
+enum woodland_touchpad_clickfinger_map {
+    WOODLAND_TOUCHPAD_CLICKFINGER_MAP_UNSET = 0,
+    WOODLAND_TOUCHPAD_CLICKFINGER_MAP_LRM,
+    WOODLAND_TOUCHPAD_CLICKFINGER_MAP_LMR,
+};
+
+enum woodland_touchpad_scroll_method {
+    WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET = 0,
+    WOODLAND_TOUCHPAD_SCROLL_METHOD_NONE,
+    WOODLAND_TOUCHPAD_SCROLL_METHOD_2FG,
+    WOODLAND_TOUCHPAD_SCROLL_METHOD_EDGE,
+};
+
+enum woodland_touchpad_send_events {
+    WOODLAND_TOUCHPAD_SEND_EVENTS_UNSET = 0,
+    WOODLAND_TOUCHPAD_SEND_EVENTS_ENABLED,
+    WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED,
+    WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE,
+};
+
 struct woodland_config_touchpad {
     bool tap_to_click;
     bool natural_scroll;
     double accel_speed;
     char *accel_profile; /* "flat" | "adaptive" */
+    /* 以下为扩展项（对齐 labwc <libinput><device>），UNSET 表示不覆盖设备默认 */
+    enum woodland_touchpad_tap_map tap_button_map;
+    enum woodland_tri tap_and_drag;
+    enum woodland_tri drag_lock;
+    enum woodland_tri dwt; /* disable-while-typing */
+    enum woodland_touchpad_click_method click_method;
+    enum woodland_touchpad_clickfinger_map clickfinger_button_map;
+    enum woodland_tri middle_emulation;
+    enum woodland_tri left_handed;
+    enum woodland_touchpad_scroll_method scroll_method;
+    enum woodland_touchpad_send_events send_events_mode;
 };
 
 struct woodland_config_output_rule {

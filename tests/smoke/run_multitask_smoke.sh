@@ -40,7 +40,7 @@ smoke_cleanup() {
     rm -rf "$XDG_RUNTIME_DIR"
 }
 
-smoke_start_compositor --self-check --trace -c "$CFG" -s "$CLIENT"
+smoke_start_compositor --self-check --trace --debug-ctl -c "$CFG" -s "$CLIENT"
 
 wctl_cmd() {
     "$WCTL" -s "$SOCK" -t 1000 "$1"

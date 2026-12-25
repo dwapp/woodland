@@ -11,6 +11,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "cursor.h"
+#include "input_config.h"
 #include "output.h"
 #include "seat.h"
 #include "touch.h"
@@ -25,6 +26,36 @@
  * 这是唯一的回归点：段内等差映射必须一格不差，段外一律 0——
  * 多认一格就会把普通功能键当 VT 键吞掉，少认一格就是按了没反应。
  */
+/*
+ * 三态布尔的重配动作。
+ *
+ * 回归点：曾用一个 bool 兼表“要不要写”与“写开还是写关”，于是显式 false
+ * 与“删掉这个键”走了同一分支。在默认开启 dwt 的触摸板上写 dwt = false，
+ * 实现会去读默认值（开启）写回去，用户的显式关闭被吞掉。
+ */
+static void test_touchpad_tri_action(void)
+{
+    /* 显式写：写的就是用户要的值，不能被当成回落默认 */
+    assert(woodland_touchpad_tri_action(WOODLAND_TRI_TRUE, WOODLAND_TRI_UNSET) ==
+           TOUCHPAD_WRITE_ON);
+    assert(woodland_touchpad_tri_action(WOODLAND_TRI_FALSE, WOODLAND_TRI_UNSET) ==
+           TOUCHPAD_WRITE_OFF);
+    /* 已配置为 true 再改成 false：仍是显式关闭 */
+    assert(woodland_touchpad_tri_action(WOODLAND_TRI_FALSE, WOODLAND_TRI_TRUE) ==
+           TOUCHPAD_WRITE_OFF);
+    assert(woodland_touchpad_tri_action(WOODLAND_TRI_TRUE, WOODLAND_TRI_FALSE) ==
+           TOUCHPAD_WRITE_ON);
+
+    /* 删掉键（UNSET）：只有上次写过才回落默认 */
+    assert(woodland_touchpad_tri_action(WOODLAND_TRI_UNSET, WOODLAND_TRI_TRUE) ==
+           TOUCHPAD_RESET_DEFAULT);
+    assert(woodland_touchpad_tri_action(WOODLAND_TRI_UNSET, WOODLAND_TRI_FALSE) ==
+           TOUCHPAD_RESET_DEFAULT);
+    /* 从没写过：不碰设备 */
+    assert(woodland_touchpad_tri_action(WOODLAND_TRI_UNSET, WOODLAND_TRI_UNSET) ==
+           TOUCHPAD_WRITE_SKIP);
+}
+
 static void test_vt_from_keysym(void)
 {
     for (unsigned vt = 1; vt <= 12; vt++) {
@@ -194,6 +225,7 @@ int main(void) {
     server.active_workspace = &ws;
 
     test_vt_from_keysym();
+    test_touchpad_tri_action();
     test_cursor_ssd_at_z_order(&server);
     test_surface_blocks_ssd(&server);
     test_touch_lifecycle_and_caps(&server);

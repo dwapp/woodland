@@ -49,6 +49,17 @@ static void test_default_config(void)
     assert(!cfg->touchpad.natural_scroll);
     assert(cfg->touchpad.accel_speed == 0.0);
     assert(strcmp(cfg->touchpad.accel_profile, "adaptive") == 0);
+    /* 扩展项默认不配置，保持 libinput 设备默认值 */
+    assert(cfg->touchpad.tap_button_map == WOODLAND_TOUCHPAD_TAP_MAP_UNSET);
+    assert(cfg->touchpad.tap_and_drag == WOODLAND_TRI_UNSET);
+    assert(cfg->touchpad.drag_lock == WOODLAND_TRI_UNSET);
+    assert(cfg->touchpad.dwt == WOODLAND_TRI_UNSET);
+    assert(cfg->touchpad.click_method == WOODLAND_TOUCHPAD_CLICK_METHOD_UNSET);
+    assert(cfg->touchpad.clickfinger_button_map == WOODLAND_TOUCHPAD_CLICKFINGER_MAP_UNSET);
+    assert(cfg->touchpad.middle_emulation == WOODLAND_TRI_UNSET);
+    assert(cfg->touchpad.left_handed == WOODLAND_TRI_UNSET);
+    assert(cfg->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET);
+    assert(cfg->touchpad.send_events_mode == WOODLAND_TOUCHPAD_SEND_EVENTS_UNSET);
 
     assert(strcmp(cfg->cursor.theme, "default") == 0);
     assert(cfg->cursor.size == 24);
@@ -108,6 +119,16 @@ static void test_parse_valid_toml(void)
                        "natural_scroll = true\n"
                        "accel_speed = 0.5\n"
                        "accel_profile = \"flat\"\n"
+                       "tap_button_map = \"lmr\"\n"
+                       "tap_and_drag = true\n"
+                       "drag_lock = false\n"
+                       "dwt = true\n"
+                       "click_method = \"clickfinger\"\n"
+                       "clickfinger_button_map = \"lrm\"\n"
+                       "middle_emulation = true\n"
+                       "left_handed = false\n"
+                       "scroll_method = \"twofinger\"\n"
+                       "send_events_mode = \"disabled_on_external_mouse\"\n"
                        "\n"
                        "[cursor]\n"
                        "# theme / size 已迁移到 appearance.json，这里不再解析\n"
@@ -180,6 +201,16 @@ static void test_parse_valid_toml(void)
     assert(cfg->touchpad.natural_scroll);
     assert(cfg->touchpad.accel_speed == 0.5);
     assert(strcmp(cfg->touchpad.accel_profile, "flat") == 0);
+    assert(cfg->touchpad.tap_button_map == WOODLAND_TOUCHPAD_TAP_MAP_LMR);
+    assert(cfg->touchpad.tap_and_drag == WOODLAND_TRI_TRUE);
+    assert(cfg->touchpad.drag_lock == WOODLAND_TRI_FALSE);
+    assert(cfg->touchpad.dwt == WOODLAND_TRI_TRUE);
+    assert(cfg->touchpad.click_method == WOODLAND_TOUCHPAD_CLICK_METHOD_CLICKFINGER);
+    assert(cfg->touchpad.clickfinger_button_map == WOODLAND_TOUCHPAD_CLICKFINGER_MAP_LRM);
+    assert(cfg->touchpad.middle_emulation == WOODLAND_TRI_TRUE);
+    assert(cfg->touchpad.left_handed == WOODLAND_TRI_FALSE);
+    assert(cfg->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_2FG);
+    assert(cfg->touchpad.send_events_mode == WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED_ON_EXTERNAL_MOUSE);
 
     assert(strcmp(cfg->cursor.theme, "default") == 0); /* 已迁移到 appearance.json */
     assert(cfg->cursor.size == 24);                      /* 已迁移到 appearance.json */
@@ -432,6 +463,16 @@ static void test_json_dump(void)
     assert(strstr(data, "\"snap_preview_color\":3204481279") != NULL);
     assert(strstr(data, "\"snap_preview_opacity_milli\":250") != NULL);
     assert(strstr(data, "\"keyboard\":") != NULL);
+    assert(strstr(data, "\"touchpad\":") != NULL);
+    assert(strstr(data, "\"tap_button_map\":\"unset\"") != NULL);
+    assert(strstr(data, "\"tap_and_drag\":\"unset\"") != NULL);
+    assert(strstr(data, "\"drag_lock\":\"unset\"") != NULL);
+    assert(strstr(data, "\"dwt\":\"unset\"") != NULL);
+    assert(strstr(data, "\"click_method\":\"unset\"") != NULL);
+    assert(strstr(data, "\"middle_emulation\":\"unset\"") != NULL);
+    assert(strstr(data, "\"left_handed\":\"unset\"") != NULL);
+    assert(strstr(data, "\"scroll_method\":\"unset\"") != NULL);
+    assert(strstr(data, "\"send_events_mode\":\"unset\"") != NULL);
     assert(strstr(data, "\"cursor\":") != NULL);
     assert(strstr(data, "\"active_border_color\":") != NULL);
     assert(strstr(data, "\"inactive_border_color\":") != NULL);
@@ -439,6 +480,85 @@ static void test_json_dump(void)
     assert(strstr(data, "\"xsettings\":true") != NULL);
     woodland_json_finish(&json);
     woodland_config_destroy(cfg);
+}
+
+static void test_touchpad_extended_config(void)
+{
+    const char *toml = "[input.touchpad]\n"
+                       "tap_button_map = \"lrm\"\n"
+                       "tap_and_drag = false\n"
+                       "drag_lock = true\n"
+                       "dwt = false\n"
+                       "click_method = \"button_areas\"\n"
+                       "clickfinger_button_map = \"lmr\"\n"
+                       "middle_emulation = false\n"
+                       "left_handed = true\n"
+                       "scroll_method = \"edge\"\n"
+                       "send_events_mode = \"disabled\"\n";
+    struct woodland_config *cfg =
+        woodland_config_parse_string(toml, strlen(toml), "touchpad_ext");
+    assert(cfg != NULL);
+    assert(cfg->touchpad.tap_button_map == WOODLAND_TOUCHPAD_TAP_MAP_LRM);
+    assert(cfg->touchpad.tap_and_drag == WOODLAND_TRI_FALSE);
+    assert(cfg->touchpad.drag_lock == WOODLAND_TRI_TRUE);
+    assert(cfg->touchpad.dwt == WOODLAND_TRI_FALSE);
+    assert(cfg->touchpad.click_method == WOODLAND_TOUCHPAD_CLICK_METHOD_BUTTON_AREAS);
+    assert(cfg->touchpad.clickfinger_button_map == WOODLAND_TOUCHPAD_CLICKFINGER_MAP_LMR);
+    assert(cfg->touchpad.middle_emulation == WOODLAND_TRI_FALSE);
+    assert(cfg->touchpad.left_handed == WOODLAND_TRI_TRUE);
+    assert(cfg->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_EDGE);
+    assert(cfg->touchpad.send_events_mode == WOODLAND_TOUCHPAD_SEND_EVENTS_DISABLED);
+
+    struct woodland_json json;
+    woodland_json_init(&json);
+    woodland_config_dump_json(cfg, &json);
+    assert(woodland_json_ok(&json));
+    const char *js = woodland_json_data(&json);
+    assert(strstr(js, "\"tap_button_map\":\"lrm\"") != NULL);
+    assert(strstr(js, "\"tap_and_drag\":\"false\"") != NULL);
+    assert(strstr(js, "\"drag_lock\":\"true\"") != NULL);
+    assert(strstr(js, "\"dwt\":\"false\"") != NULL);
+    assert(strstr(js, "\"click_method\":\"button_areas\"") != NULL);
+    assert(strstr(js, "\"clickfinger_button_map\":\"lmr\"") != NULL);
+    assert(strstr(js, "\"middle_emulation\":\"false\"") != NULL);
+    assert(strstr(js, "\"left_handed\":\"true\"") != NULL);
+    assert(strstr(js, "\"scroll_method\":\"edge\"") != NULL);
+    assert(strstr(js, "\"send_events_mode\":\"disabled\"") != NULL);
+    woodland_json_finish(&json);
+    woodland_config_destroy(cfg);
+
+    /* 非法枚举值 / 类型错误一律忽略，保持 unset，不把设备改成奇怪状态 */
+    const char *bad = "[input.touchpad]\n"
+                      "tap_button_map = \"nope\"\n"
+                      "tap_and_drag = \"yes\"\n"
+                      "click_method = \"fancy\"\n"
+                      "scroll_method = \"zoom\"\n"
+                      "send_events_mode = \"sometimes\"\n"
+                      "scroll_button = \"middle\"\n";
+    struct woodland_config *c2 =
+        woodland_config_parse_string(bad, strlen(bad), "touchpad_bad");
+    assert(c2 != NULL);
+    assert(c2->touchpad.tap_button_map == WOODLAND_TOUCHPAD_TAP_MAP_UNSET);
+    assert(c2->touchpad.tap_and_drag == WOODLAND_TRI_UNSET);
+    assert(c2->touchpad.click_method == WOODLAND_TOUCHPAD_CLICK_METHOD_UNSET);
+    assert(c2->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET);
+    assert(c2->touchpad.send_events_mode == WOODLAND_TOUCHPAD_SEND_EVENTS_UNSET);
+    woodland_config_destroy(c2);
+
+    /*
+     * 触摸板不支持按钮滚动：libinput 的触摸板只报 2FG / EDGE（实测
+     * ELAN06FA scroll_get_methods() == 0x3）。旧实现会把 onbutton 写进
+     * 配置却永远被能力检查跳过，等于提供一个假装存在的选项。
+     * 现在 onbutton / scroll_button 一律视为非法值：保留 unset 并记 ERROR。
+     */
+    const char *onbutton = "[input.touchpad]\n"
+                           "scroll_method = \"onbutton\"\n"
+                           "scroll_button = 274\n";
+    struct woodland_config *c3 =
+        woodland_config_parse_string(onbutton, strlen(onbutton), "touchpad_onbutton");
+    assert(c3 != NULL);
+    assert(c3->touchpad.scroll_method == WOODLAND_TOUCHPAD_SCROLL_METHOD_UNSET);
+    woodland_config_destroy(c3);
 }
 
 static void test_hot_reload_file(void)
@@ -1057,6 +1177,7 @@ int main(void)
     test_json_dump();
     test_hot_reload_file();
     test_xwayland_config();
+    test_touchpad_extended_config();
     test_animation_config();
     test_appearance_persist_roundtrip();
     test_appearance_persist_unset_roundtrip();

@@ -73,21 +73,32 @@ bool woodland_server_appearance_save(struct woodland_server *server)
     return woodland_config_appearance_save(server->config);
 }
 
+/*
+ * 重载成功后的设备刷新。
+ *
+ * 这些值（[[output]] 的 scale、[input.touchpad]）只在设备接入时读过一次，
+ * 所以必须在文件重载后补一次。两个入口（SIGHUP 与 wctl reload）都走这里，
+ * 保证“重载成功”与实际生效一致。
+ *
+ * 之所以不放进 woodland_config_apply：那个函数也会被 treeland-appearance
+ * 的 set_* 触发，会把用户刚用 wlr-randr 调的缩放打回配置文件里的值。
+ */
+static void woodland_server_config_side_effects(struct woodland_server *server)
+{
+    if (!server) {
+        return;
+    }
+    woodland_output_apply_rules(server);
+    /* 触摸板同理：配置只在设备接入时读过一次，重载要对在线设备补一次 */
+    woodland_input_reconfigure(server);
+}
+
 static int handle_sighup(int signal, void *data)
 {
     struct woodland_server *server = data;
     wlr_log(WLR_INFO, "received signal %d (SIGHUP), reloading configuration", signal);
     if (woodland_config_reload(server)) {
-        /*
-         * [[output]] 的 scale 原本只在输出创建时读过一次，SIGHUP 改它对已存在
-         * 的输出无效；这里补一次提交，缩放相关的刷新由 output 的 commit 监听器
-         * 统一处理。只放在重载这条路上（不放 woodland_config_apply：那个函数
-         * 也会被 treeland-appearance 的 set_* 触发，会把用户刚用 wlr-randr 调的
-         * 缩放打回配置文件里的值）。position / enabled 仍不消费，属既有缺口。
-         */
-        woodland_output_apply_rules(server);
-        /* 触摸板同理：配置只在设备接入时读过一次，重载要对在线设备补一次 */
-        woodland_input_reconfigure(server);
+        woodland_server_config_side_effects(server);
     }
     return 0;
 }
@@ -315,6 +326,7 @@ static const struct woodland_animation_ops animation_ops = {
 
 static const struct woodland_config_ops config_ops = {
     .appearance_save = woodland_server_appearance_save,
+    .apply_side_effects = woodland_server_config_side_effects,
 };
 
 static const struct woodland_server_ops server_ops = {

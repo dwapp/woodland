@@ -3,13 +3,16 @@
 #include <assert.h>
 #include <stdbool.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 #include "ipc.h"
 #include "ipc_internal.h"
 #include "trace.h"
 #include "util/json.h"
 #include "woodland.h"
+#include "woodland_config.h"
 #include "workspace.h"
 
 static void test_next_token(void) {
@@ -75,10 +78,92 @@ static bool dispatch_cmd(struct woodland_server *server, const char *line, char 
     return ok;
 }
 
+/* 记录 apply_side_effects 钩子被调用的次数 */
+static int g_side_effects_calls;
+static void counting_side_effects(struct woodland_server *server) {
+    (void)server;
+    g_side_effects_calls++;
+}
+
+/*
+ * reload_config 必须在成功重载后跑与 SIGHUP 相同的后置刷新。
+ * 回归点：曾只调 woodland_config_reload 而不刷新在线设备，
+ * wctl reload 回 ok:true 却没有把 [input.touchpad] / 输出缩放重新落到设备上。
+ */
+static void test_reload_runs_side_effects(void) {
+    char tmpdir[] = "/tmp/woodland_ipc_reload_XXXXXX";
+    char *dir = mkdtemp(tmpdir);
+    assert(dir != NULL);
+
+    char path[512];
+    snprintf(path, sizeof(path), "%s/config.toml", dir);
+    FILE *f = fopen(path, "wb");
+    assert(f != NULL);
+    fputs("[input.touchpad]\ntap_to_click = true\n", f);
+    fclose(f);
+
+    struct woodland_server server = {0};
+    wl_list_init(&server.views);
+    wl_list_init(&server.outputs);
+    wl_list_init(&server.workspaces);
+    wl_list_init(&server.keyboards);
+    wl_list_init(&server.touchpads);
+    server.config = woodland_config_load(path);
+    assert(server.config != NULL);
+
+    static const struct woodland_config_ops ops = {
+        .apply_side_effects = counting_side_effects,
+    };
+    server.hooks.config = &ops;
+    /* reload 会改动在线设备（缩放/触摸板），属于写命令，必须开 --debug-ctl */
+    server.debug_ctl = true;
+    g_side_effects_calls = 0;
+
+    char buf[32768];
+    assert(dispatch_cmd(&server, "reload", buf, sizeof(buf)));
+    /* 成功重载 -> 后置刷新必须被调一次，且只有一次 */
+    assert(strstr(buf, "\"reloaded\":true") != NULL);
+    assert(g_side_effects_calls == 1);
+
+    /* 写坏配置文件：重载失败，后置刷新不得被调用 */
+    f = fopen(path, "wb");
+    assert(f != NULL);
+    fputs("[general\nbroken\n", f);
+    fclose(f);
+
+    g_side_effects_calls = 0;
+    assert(!dispatch_cmd(&server, "reload", buf, sizeof(buf)));
+    assert(strstr(buf, "\"reloaded\":false") != NULL);
+    assert(g_side_effects_calls == 0);
+
+    /*
+     * 未开 --debug-ctl：reload 必须被拒，且不改任何状态。
+     * 它会把文件里的触摸板/输出缩放重新落到在线设备上，与 move/focus 同属
+     * 写操作，不能因为“历史上就开放”而绕过默认只读约束。
+     */
+    server.debug_ctl = false;
+    g_side_effects_calls = 0;
+    const char *good = "[input.touchpad]\ntap_to_click = true\n";
+    f = fopen(path, "wb");
+    assert(f != NULL);
+    fputs(good, f);
+    fclose(f);
+    struct woodland_config *before = server.config;
+    assert(!dispatch_cmd(&server, "reload", buf, sizeof(buf)));
+    assert(strstr(buf, "--debug-ctl") != NULL);
+    assert(server.config == before);
+    assert(g_side_effects_calls == 0);
+
+    woodland_config_destroy(server.config);
+    unlink(path);
+    rmdir(dir);
+}
+
 int main(void) {
     test_next_token();
     test_parse_hex_rgb();
     test_rgb_delta();
+    test_reload_runs_side_effects();
 
     struct woodland_server server = {0};
     wl_list_init(&server.views);

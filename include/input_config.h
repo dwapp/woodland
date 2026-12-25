@@ -4,6 +4,24 @@
 
 struct woodland_server;
 struct wlr_input_device;
+#include "woodland_config.h"
+
+/*
+ * 三态布尔的重配动作（导出给单测）。
+ *
+ * TOUCHPAD_WRITE_ON / OFF 是用户显式开的/关的；RESET_DEFAULT 只用于
+ * “上次写过、这次把键删了”——与显式关闭必须区分，否则在默认开启的
+ * 设备上写 dwt = false 会被当成删键而恢复成开启。
+ */
+enum touchpad_write_action {
+    TOUCHPAD_WRITE_SKIP = 0,
+    TOUCHPAD_WRITE_ON,
+    TOUCHPAD_WRITE_OFF,
+    TOUCHPAD_RESET_DEFAULT,
+};
+
+enum touchpad_write_action woodland_touchpad_tri_action(enum woodland_tri cur,
+                                                        enum woodland_tri old);
 
 /**
  * 把 [input.touchpad] 配置落到 libinput 设备上。

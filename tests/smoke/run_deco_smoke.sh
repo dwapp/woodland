@@ -43,7 +43,7 @@ smoke_cleanup() {
     rm -rf "$XDG_RUNTIME_DIR"
 }
 
-smoke_start_compositor --self-check --trace
+smoke_start_compositor --self-check --trace --debug-ctl
 EFFECTS="$("$WCTL" -s "$SOCK" get_tree | jq -r '.effects')"
 
 
