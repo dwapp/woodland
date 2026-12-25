@@ -1307,6 +1307,23 @@ static void ipc_get_config(struct woodland_server *server, struct woodland_json 
 
 static bool ipc_reload_config(struct woodland_server *server, struct woodland_json *out)
 {
+    /*
+     * reload 会改动在线设备：[[output]] 的缩放、[input.touchpad] 都只在设备
+     * 接入时读过一次，重载后要重新落到设备上。这与 move/focus 同属写操作，
+     * 按 src/ipc/AGENTS.md 的“默认只读”约束必须由 --debug-ctl 开放。
+     */
+    if (!server->debug_ctl) {
+        struct woodland_json_obj deny;
+        woodland_json_obj_open(&deny, out);
+        woodland_json_obj_bool(&deny, "ok", false);
+        woodland_json_obj_str(&deny, "cmd", "reload_config");
+        woodland_json_obj_bool(&deny, "reloaded", false);
+        woodland_json_obj_str(&deny, "error",
+                              "write commands disabled: start woodland with --debug-ctl");
+        woodland_json_obj_close(&deny);
+        return false;
+    }
+
     bool ok = woodland_config_reload(server);
     /*
      * 与 SIGHUP 走同一个后置步骤：[[output]] 的缩放、[input.touchpad] 都

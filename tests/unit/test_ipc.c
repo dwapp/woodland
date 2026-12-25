@@ -115,6 +115,8 @@ static void test_reload_runs_side_effects(void) {
         .apply_side_effects = counting_side_effects,
     };
     server.hooks.config = &ops;
+    /* reload 会改动在线设备（缩放/触摸板），属于写命令，必须开 --debug-ctl */
+    server.debug_ctl = true;
     g_side_effects_calls = 0;
 
     char buf[32768];
@@ -132,6 +134,24 @@ static void test_reload_runs_side_effects(void) {
     g_side_effects_calls = 0;
     assert(!dispatch_cmd(&server, "reload", buf, sizeof(buf)));
     assert(strstr(buf, "\"reloaded\":false") != NULL);
+    assert(g_side_effects_calls == 0);
+
+    /*
+     * 未开 --debug-ctl：reload 必须被拒，且不改任何状态。
+     * 它会把文件里的触摸板/输出缩放重新落到在线设备上，与 move/focus 同属
+     * 写操作，不能因为“历史上就开放”而绕过默认只读约束。
+     */
+    server.debug_ctl = false;
+    g_side_effects_calls = 0;
+    const char *good = "[input.touchpad]\ntap_to_click = true\n";
+    f = fopen(path, "wb");
+    assert(f != NULL);
+    fputs(good, f);
+    fclose(f);
+    struct woodland_config *before = server.config;
+    assert(!dispatch_cmd(&server, "reload", buf, sizeof(buf)));
+    assert(strstr(buf, "--debug-ctl") != NULL);
+    assert(server.config == before);
     assert(g_side_effects_calls == 0);
 
     woodland_config_destroy(server.config);

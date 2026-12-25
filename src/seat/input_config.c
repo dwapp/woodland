@@ -61,23 +61,29 @@ struct woodland_touchpad {
 };
 
 /*
- * 重配时的三态判定：
- *   - 新配置写了 → 写新值；
- *   - 新配置没写、旧配置写过 → 写回设备默认（这才是“删掉配置项”的语义）；
- *   - 两边都没写 → 不动（从未配置过的项不碰设备）。
+ * 重配时的三态决定：
+ *   - 新配置写了 TRUE  → WRITE_ON
+ *   - 新配置写了 FALSE → WRITE_OFF（不是“回落默认”！）
+ *   - 新配置未写、旧值写过 → RESET_TO_DEFAULT
+ *   - 两边都未写 → SKIP（从未配置过的项不碰设备）
  *
- * 没有这一层，删除 config.toml 里的 send_events_mode 后 SIGHUP 只会
- * 跳过这一项，而 libinput 设备还停留在上一次写进去的值（比如 disabled），
- * 触控板就永远是死的。
+ * 这里必须把“是否写”与“写什么”拆成两个独立结果：之前用一个 bool 兼表
+ * 两者，导致显式 false 落进了“恢复默认”分支——在默认开启 dwt 的设备上写
+ * dwt = false，反而会把默认值（开启）重新写回去，用户的显式关闭被吃掉。
  */
-static bool tri_needs_write(enum woodland_tri cur, enum woodland_tri old, bool *out)
+enum touchpad_write_action woodland_touchpad_tri_action(enum woodland_tri cur,
+                                                        enum woodland_tri old)
 {
-    if (cur != WOODLAND_TRI_UNSET) {
-        *out = (cur == WOODLAND_TRI_TRUE);
-        return true;
+    switch (cur) {
+    case WOODLAND_TRI_TRUE:
+        return TOUCHPAD_WRITE_ON;
+    case WOODLAND_TRI_FALSE:
+        return TOUCHPAD_WRITE_OFF;
+    case WOODLAND_TRI_UNSET:
+        /* 从“写过”回到“没写”：回落默认。旧值本身是 UNSET 时什么都不做。 */
+        return (old != WOODLAND_TRI_UNSET) ? TOUCHPAD_RESET_DEFAULT : TOUCHPAD_WRITE_SKIP;
     }
-    /* 从“写过”回到“没写”：回落默认。旧值本身是 UNSET 时什么都不做。 */
-    return old != WOODLAND_TRI_UNSET;
+    return TOUCHPAD_WRITE_SKIP;
 }
 
 /*
@@ -91,8 +97,6 @@ static void touchpad_apply_extended(struct wlr_input_device *device, struct libi
                                     const struct woodland_config_touchpad *tp,
                                     const struct woodland_touchpad_ext *old)
 {
-    bool write = false;
-
     /* tap 按钮映射（左/右/中 顺序） */
     if (tp->tap_button_map != WOODLAND_TOUCHPAD_TAP_MAP_UNSET) {
         enum libinput_config_tap_button_map map =
@@ -105,40 +109,63 @@ static void touchpad_apply_extended(struct wlr_input_device *device, struct libi
     }
 
     /* tap-and-drag / drag-lock */
-    if (tri_needs_write(tp->tap_and_drag, old ? old->tap_and_drag : WOODLAND_TRI_UNSET, &write)) {
-        if (write) {
-            libinput_device_config_tap_set_drag_enabled(dev, LIBINPUT_CONFIG_DRAG_ENABLED);
-        } else {
-            libinput_device_config_tap_set_drag_enabled(
-                dev, libinput_device_config_tap_get_default_drag_enabled(dev));
-        }
+    switch (woodland_touchpad_tri_action(tp->tap_and_drag,
+                                         old ? old->tap_and_drag : WOODLAND_TRI_UNSET)) {
+    case TOUCHPAD_WRITE_ON:
+        libinput_device_config_tap_set_drag_enabled(dev, LIBINPUT_CONFIG_DRAG_ENABLED);
+        break;
+    case TOUCHPAD_WRITE_OFF:
+        libinput_device_config_tap_set_drag_enabled(dev, LIBINPUT_CONFIG_DRAG_DISABLED);
+        break;
+    case TOUCHPAD_RESET_DEFAULT:
+        libinput_device_config_tap_set_drag_enabled(
+            dev, libinput_device_config_tap_get_default_drag_enabled(dev));
+        break;
+    case TOUCHPAD_WRITE_SKIP:
+        break;
     }
-    write = false;
-    if (tri_needs_write(tp->drag_lock, old ? old->drag_lock : WOODLAND_TRI_UNSET, &write)) {
-        if (write) {
-            libinput_device_config_tap_set_drag_lock_enabled(dev,
-                                                             LIBINPUT_CONFIG_DRAG_LOCK_ENABLED);
-        } else {
-            libinput_device_config_tap_set_drag_lock_enabled(
-                dev, libinput_device_config_tap_get_default_drag_lock_enabled(dev));
-        }
+    switch (woodland_touchpad_tri_action(tp->drag_lock,
+                                        old ? old->drag_lock : WOODLAND_TRI_UNSET)) {
+    case TOUCHPAD_WRITE_ON:
+        libinput_device_config_tap_set_drag_lock_enabled(dev, LIBINPUT_CONFIG_DRAG_LOCK_ENABLED);
+        break;
+    case TOUCHPAD_WRITE_OFF:
+        libinput_device_config_tap_set_drag_lock_enabled(dev, LIBINPUT_CONFIG_DRAG_LOCK_DISABLED);
+        break;
+    case TOUCHPAD_RESET_DEFAULT:
+        libinput_device_config_tap_set_drag_lock_enabled(
+            dev, libinput_device_config_tap_get_default_drag_lock_enabled(dev));
+        break;
+    case TOUCHPAD_WRITE_SKIP:
+        break;
     }
 
     /* disable-while-typing（打字时禁用触摸板） */
-    write = false;
-    if (tri_needs_write(tp->dwt, old ? old->dwt : WOODLAND_TRI_UNSET, &write)) {
+    switch (woodland_touchpad_tri_action(tp->dwt, old ? old->dwt : WOODLAND_TRI_UNSET)) {
+    case TOUCHPAD_WRITE_ON:
         if (libinput_device_config_dwt_is_available(dev)) {
-            if (write) {
-                libinput_device_config_dwt_set_enabled(
-                    dev, (tp->dwt == WOODLAND_TRI_TRUE) ? LIBINPUT_CONFIG_DWT_ENABLED
-                                                        : LIBINPUT_CONFIG_DWT_DISABLED);
-            } else {
-                libinput_device_config_dwt_set_enabled(
-                    dev, libinput_device_config_dwt_get_default_enabled(dev));
-            }
+            libinput_device_config_dwt_set_enabled(dev, LIBINPUT_CONFIG_DWT_ENABLED);
         } else {
             wlr_log(WLR_DEBUG, "touchpad '%s': dwt not available", device->name);
         }
+        break;
+    case TOUCHPAD_WRITE_OFF:
+        if (libinput_device_config_dwt_is_available(dev)) {
+            libinput_device_config_dwt_set_enabled(dev, LIBINPUT_CONFIG_DWT_DISABLED);
+        } else {
+            wlr_log(WLR_DEBUG, "touchpad '%s': dwt not available", device->name);
+        }
+        break;
+    case TOUCHPAD_RESET_DEFAULT:
+        if (libinput_device_config_dwt_is_available(dev)) {
+            libinput_device_config_dwt_set_enabled(
+                dev, libinput_device_config_dwt_get_default_enabled(dev));
+        } else {
+            wlr_log(WLR_DEBUG, "touchpad '%s': dwt not available", device->name);
+        }
+        break;
+    case TOUCHPAD_WRITE_SKIP:
+        break;
     }
 
     /* 点击方式（button areas / clickfinger）与 clickfinger 按钮映射 */
@@ -184,33 +211,55 @@ static void touchpad_apply_extended(struct wlr_input_device *device, struct libi
     }
 
     /* 中键模拟（左右键同按 = 中键） */
-    write = false;
-    if (tri_needs_write(tp->middle_emulation, old ? old->middle_emulation : WOODLAND_TRI_UNSET,
-                        &write)) {
+    switch (woodland_touchpad_tri_action(tp->middle_emulation,
+                       old ? old->middle_emulation : WOODLAND_TRI_UNSET)) {
+    case TOUCHPAD_WRITE_ON:
+    case TOUCHPAD_WRITE_OFF: {
         if (libinput_device_config_middle_emulation_is_available(dev)) {
-            if (write) {
-                libinput_device_config_middle_emulation_set_enabled(
-                    dev, (tp->middle_emulation == WOODLAND_TRI_TRUE)
-                             ? LIBINPUT_CONFIG_MIDDLE_EMULATION_ENABLED
-                             : LIBINPUT_CONFIG_MIDDLE_EMULATION_DISABLED);
-            } else {
-                libinput_device_config_middle_emulation_set_enabled(
-                    dev, libinput_device_config_middle_emulation_get_default_enabled(dev));
-            }
+            libinput_device_config_middle_emulation_set_enabled(
+                dev, (tp->middle_emulation == WOODLAND_TRI_TRUE)
+                         ? LIBINPUT_CONFIG_MIDDLE_EMULATION_ENABLED
+                         : LIBINPUT_CONFIG_MIDDLE_EMULATION_DISABLED);
         } else {
             wlr_log(WLR_DEBUG, "touchpad '%s': middle emulation not available", device->name);
         }
+        break;
+    }
+    case TOUCHPAD_RESET_DEFAULT:
+        if (libinput_device_config_middle_emulation_is_available(dev)) {
+            libinput_device_config_middle_emulation_set_enabled(
+                dev, libinput_device_config_middle_emulation_get_default_enabled(dev));
+        } else {
+            wlr_log(WLR_DEBUG, "touchpad '%s': middle emulation not available", device->name);
+        }
+        break;
+    case TOUCHPAD_WRITE_SKIP:
+        break;
     }
 
     /* 左手模式 */
-    write = false;
-    if (tri_needs_write(tp->left_handed, old ? old->left_handed : WOODLAND_TRI_UNSET, &write)) {
+    switch (woodland_touchpad_tri_action(tp->left_handed,
+                                         old ? old->left_handed : WOODLAND_TRI_UNSET)) {
+    case TOUCHPAD_WRITE_ON:
+    case TOUCHPAD_WRITE_OFF: {
         if (libinput_device_config_left_handed_is_available(dev)) {
             libinput_device_config_left_handed_set(
-                dev, write ? 1 : libinput_device_config_left_handed_get_default(dev));
+                dev, (tp->left_handed == WOODLAND_TRI_TRUE) ? 1 : 0);
         } else {
             wlr_log(WLR_DEBUG, "touchpad '%s': left-handed not available", device->name);
         }
+        break;
+    }
+    case TOUCHPAD_RESET_DEFAULT:
+        if (libinput_device_config_left_handed_is_available(dev)) {
+            libinput_device_config_left_handed_set(
+                dev, libinput_device_config_left_handed_get_default(dev));
+        } else {
+            wlr_log(WLR_DEBUG, "touchpad '%s': left-handed not available", device->name);
+        }
+        break;
+    case TOUCHPAD_WRITE_SKIP:
+        break;
     }
 
     /* 滚动方式 */
