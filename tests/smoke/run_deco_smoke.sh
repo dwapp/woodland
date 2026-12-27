@@ -194,6 +194,138 @@ grep -q '^PROTOCOL_ERROR 0 treeland_decoration_manager_v1' "$DUP_OUT" \
     || smoke_fail "expected already_used (error 0) on the manager, got: $(cat "$DUP_OUT")"
 wait_view_count 0 || smoke_fail "dup probe window did not go away"
 
+# 起一个不产生 view 的探针（layer surface），等 READY；不查 get_tree
+scenario_noview() {
+    _name="$1"; shift
+    _out="$XDG_RUNTIME_DIR/probe.$_name.log"
+    "$PROBE" "$@" >"$_out" 2>&1 &
+    probe_pid=$!
+    _i=0
+    while [ "$_i" -lt 120 ]; do
+        grep -q '^READY' "$_out" 2>/dev/null && return 0
+        if ! kill -0 "$probe_pid" 2>/dev/null; then
+            cat "$_out" >&2 || true
+            smoke_fail "probe exited before READY ($_name)"
+        fi
+        sleep 0.05; _i=$((_i+1))
+    done
+    smoke_fail "probe never became ready ($_name)"
+}
+
+echo "== CSD 窗口：set_* 记录但不渲染 =="
+scenario csd --csd radius 12 shadow 40 0 10 0 0 0 102 border 4 255 0 0 255
+expect '.views[0].deco.corner_radius == 12' "CSD: radius is still recorded"
+expect '.views[0].deco.rendered == []' "CSD: nothing may be reported as rendered"
+CSD_SCENE="$("$WCTL" -s "$SOCK" dump_scene)" || smoke_fail "dump_scene failed (csd)"
+echo "$CSD_SCENE" | jq -e '
+    [.. | objects | select(.type == "shadow" and .blur_sigma == 40)] | length == 0
+' >/dev/null || smoke_fail "CSD window must not get a decoration shadow"
+stop_probe
+
+if [ "$EFFECTS" = "true" ]; then
+    echo "== layer surface：圆角 + 边框 + 阴影 =="
+    scenario_noview layer --layer radius 12 border 2 255 0 0 255 shadow 20 0 4 0 0 0 128 --hold 4000
+    LAYER_SCENE="$("$WCTL" -s "$SOCK" dump_scene)" || smoke_fail "dump_scene failed (layer)"
+    echo "$LAYER_SCENE" | jq -e '
+        [.. | objects | select(.type == "rect" and .corners == [14,14,14,14])] as $f
+        | ($f | length) == 1
+          and ($f[0].clip.corners == [12,12,12,12])
+          and ($f[0].clip.x == 2 and $f[0].clip.y == 2)
+          and ($f[0].clip.w == 400 and $f[0].clip.h == 300)
+    ' >/dev/null || smoke_fail "layer border must be one stroked frame (outer R+b, inner R)"
+    echo "$LAYER_SCENE" | jq -e '
+        [.. | objects | select(.type == "shadow" and .blur_sigma == 20)] | length == 1
+    ' >/dev/null || smoke_fail "layer shadow node must exist"
+    echo "$LAYER_SCENE" | jq -e '
+        [.. | objects | select(.type == "buffer" and .corners == [12,12,12,12])] | length >= 1
+    ' >/dev/null || smoke_fail "layer buffer must be clipped to the requested radius"
+    stop_probe
+
+    echo "== layer surface：圆角 + 边框 + 阴影 + 模糊同步圆角，titlebar 忽略 =="
+    scenario_noview layer_blur_round --layer --alpha 180 radius 12 border 2 255 0 0 255 \
+        shadow 20 0 4 0 0 0 128 blur 0 0 400 300 titlebar 1 --hold 4000
+    LR_SCENE="$("$WCTL" -s "$SOCK" dump_scene)" || smoke_fail "dump_scene failed (layer_blur_round)"
+    echo "$LR_SCENE" | jq -e '
+        [.. | objects | select(.type == "blur" and .corners == [12,12,12,12])] | length == 1
+    ' >/dev/null || smoke_fail "layer blur node must follow the requested corner radius"
+    echo "$LR_SCENE" | jq -e '
+        [.. | objects | select(.type == "rect" and .corners == [14,14,14,14])] | length == 1
+    ' >/dev/null || smoke_fail "layer border frame must exist alongside blur"
+    echo "$LR_SCENE" | jq -e '
+        [.. | objects | select(.type == "shadow" and .blur_sigma == 20)] | length == 1
+    ' >/dev/null || smoke_fail "layer shadow node must exist alongside blur"
+    stop_probe
+
+    echo "== layer surface：context 销毁后完全撤销（含 blur 圆角归零） =="
+    OUT_LR="$XDG_RUNTIME_DIR/probe.layer_blur_round_revert.log"
+    "$PROBE" --layer --alpha 180 radius 12 border 2 255 0 0 255 shadow 20 0 4 0 0 0 128 \
+        blur 0 0 400 300 titlebar 1 --drop-context --hold 4000 >"$OUT_LR" 2>&1 &
+    probe_pid=$!
+    i=0
+    while [ "$i" -lt 120 ]; do
+        grep -q '^REVERTED' "$OUT_LR" 2>/dev/null && break
+        kill -0 "$probe_pid" 2>/dev/null || smoke_fail "layer_blur_round_revert probe died before REVERTED"
+        sleep 0.05; i=$((i+1))
+    done
+    grep -q '^REVERTED' "$OUT_LR" 2>/dev/null || smoke_fail "layer_blur_round_revert context never dropped"
+    LR_SCENE="$("$WCTL" -s "$SOCK" dump_scene)" || smoke_fail "dump_scene failed (layer_blur_round_revert)"
+    echo "$LR_SCENE" | jq -e '
+        [.. | objects | select(.type == "buffer" and .corners == [12,12,12,12])] | length == 0
+    ' >/dev/null || smoke_fail "layer buffer corners must revert to 0 after context destroy"
+    echo "$LR_SCENE" | jq -e '
+        [.. | objects | select(.type == "rect" and .corners == [14,14,14,14])] | length == 0
+    ' >/dev/null || smoke_fail "layer border frame must be removed after context destroy"
+    echo "$LR_SCENE" | jq -e '
+        [.. | objects | select(.type == "shadow" and .blur_sigma == 20)] | length == 0
+    ' >/dev/null || smoke_fail "layer shadow node must be removed after context destroy"
+    echo "$LR_SCENE" | jq -e '
+        [.. | objects | select(.type == "blur" and .corners == [0,0,0,0])] | length == 1
+    ' >/dev/null || smoke_fail "layer blur corners must revert to [0,0,0,0] after context destroy"
+    stop_probe
+
+    echo "== layer surface：没有 context 时保持直角无装饰 =="
+    scenario_noview layer_plain --layer --hold 1500
+    PLAIN_SCENE="$("$WCTL" -s "$SOCK" dump_scene)" || smoke_fail "dump_scene failed (layer plain)"
+    echo "$PLAIN_SCENE" | jq -e '
+        [.. | objects | select(.type == "shadow" or (.type == "rect" and .corners != null
+              and .corners != [0,0,0,0]))] | length == 0
+    ' >/dev/null || smoke_fail "undecorated layer surface must stay square and unadorned"
+    stop_probe
+
+    echo "== xdg_popup：圆角 + 边框，context 销毁后整体撤销 =="
+    OUT_POP="$XDG_RUNTIME_DIR/probe.popup.log"
+    "$PROBE" --popup popup-radius 8 popup-border 3 0 255 0 255 --drop-popup-context --hold 4000 \
+        >"$OUT_POP" 2>&1 &
+    probe_pid=$!
+    i=0
+    while [ "$i" -lt 120 ]; do
+        grep -q '^READY' "$OUT_POP" 2>/dev/null && break
+        kill -0 "$probe_pid" 2>/dev/null || smoke_fail "popup probe died before READY"
+        sleep 0.05; i=$((i+1))
+    done
+    grep -q '^READY' "$OUT_POP" 2>/dev/null || smoke_fail "popup probe never ready"
+    POP_SCENE="$("$WCTL" -s "$SOCK" dump_scene)" || smoke_fail "dump_scene failed (popup)"
+    echo "$POP_SCENE" | jq -e '
+        [.. | objects | select(.type == "rect" and .corners == [11,11,11,11])] as $f
+        | ($f | length) == 1
+          and ($f[0].clip.corners == [8,8,8,8])
+          and ($f[0].clip.x == 3 and $f[0].clip.y == 3)
+          and ($f[0].clip.w == 200 and $f[0].clip.h == 150)
+    ' >/dev/null || smoke_fail "popup border must be one stroked frame (outer R+b, inner R)"
+    i=0
+    while [ "$i" -lt 120 ]; do
+        grep -q '^POPUP_REVERTED' "$OUT_POP" 2>/dev/null && break
+        kill -0 "$probe_pid" 2>/dev/null || smoke_fail "popup probe died before POPUP_REVERTED"
+        sleep 0.05; i=$((i+1))
+    done
+    grep -q '^POPUP_REVERTED' "$OUT_POP" 2>/dev/null || smoke_fail "popup context never dropped"
+    POP_SCENE="$("$WCTL" -s "$SOCK" dump_scene)" || smoke_fail "dump_scene failed (popup revert)"
+    echo "$POP_SCENE" | jq -e '
+        [.. | objects | select(.type == "rect" and .corners == [11,11,11,11])] | length == 0
+    ' >/dev/null || smoke_fail "popup overrides must be fully cleared after the context is destroyed"
+    stop_probe
+fi
+
 echo "== 决策轨迹与不变量 =="
 "$WCTL" -s "$SOCK" get_trace | jq -e '
     [.entries[] | select(.what == "deco")] | length >= 5' >/dev/null \

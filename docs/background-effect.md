@@ -1,6 +1,6 @@
 # ext-background-effect-v1 与圆角渲染设计规格
 
-> 日期：2026-11-05（2026-12-12 更新至代码现状）
+> 日期：2026-11-05（2026-12-27 更新至代码现状）
 > 状态：已实现（协议 + 渲染；编译期默认开启 scenefx，模糊/圆角/阴影由 `[effects]` 运行期开关控制）
 > 协议定义：wayland-protocols ≥ 1.41 `staging/ext-background-effect/ext-background-effect-v1.xml`
 > 参考实现：`/home/ut004971@uos/work/doors`（wlroots 0.21 内建同名协议 + 自研 shader）、
@@ -108,6 +108,9 @@ blur 节点是 `view->scene_tree` 的子节点，`wlr_scene_node_set_position()`
 | 最大化 / 全屏 | 0 | 0 |
 
 blur 节点也吃同一份四角：模糊区域自己也要圆，否则圆角窗口的模糊会漏出直角。
+layer surface 与 xdg popup 通过 `treeland-decoration-unstable-v1` 显式设置
+`corner_radius` 后，其 buffer 与 blur 节点同样同步应用圆角（popup 按
+`base->geometry` 计算贴边角）；未设置时保持直角，不回退全局 `[effects] corner_radius`。
 
 但"一个窗口"往往不止一块 buffer：客户端用 subsurface 放视频、放输入法候选框、
 放自带子窗口时，那些 buffer 画在父 surface **之上**，会把父 buffer 的圆角重新
@@ -154,7 +157,10 @@ wire 格式 `0xRRGGBBAA`）> `[effects] shadow*`（`0xAARRGGBB`，与 `ssd.*_col
 
 几何要点：阴影框 = 内容框 + SSD 外边距，四边各外扩一个 `radius`；`clipped_region`
 的挖空区正好是窗口外框（含边框），圆角取外框圆角；这样透明窗口底下不会透出一块
-矩形阴影。注意颜色编码两处不同，别按一套解包。
+矩形阴影。注意颜色编码两处不同，别按一套解包。CSD 窗口（未协商 `SERVER_SIDE`）
+的 `treeland-decoration` 阴影覆盖被忽略；layer surface 与 xdg popup 的阴影和
+描边走挂在表面场景树最底层的专用 `deco_tree`（`shadow` 在 `frame` 下方，整体
+在 `blur` 下方）。
 
 ### 4.7 全局模糊参数与预模糊缓存
 
@@ -207,7 +213,9 @@ blur_contrast / blur_saturation` 经 `woodland_effect_apply_scene_config()` 一�
 - `smoke-bg-effect` 另有 popup 场景：顶层窗口 popup 显式声明模糊不污染父 view
   状态，且只建实时模糊节点（不采样 optimized 缓存），区域存在 surface addon 上。
 - `smoke-decoration`：阴影经 treeland-decoration 覆盖由 `deco_probe` 断言
-  `deco.rendered` 含 `shadow`，`enabled=false` 时只记录不渲染。
+  `deco.rendered` 含 `shadow`，`enabled=false` 时只记录不渲染；同时覆盖 CSD
+  窗口忽略渲染、layer/popup 圆角/边框/阴影及 blur 圆角同步（通过 `dump_scene`
+  的 buffer/blur/rect `corners` 断言）和 context 销毁撤销。
 - `smoke-xwayland`：标题栏底色断言改成 `±1%` 容差——wlroots renderer 与
   fx_renderer 在 sRGB 舍入上差一个最低位（247 vs 246），这不是画错了。
 

@@ -160,7 +160,7 @@ struct woodland_layout {
 | `treeland-window-transition-unstable-v1` | 窗口打开/关闭转场；无特效时退化为即时显示 |
 | `treeland-snap-target-unstable-v1` | 吸附区域提示 |
 | `treeland-appearance-unstable-v1` | 只读外观查询（光标/字体/图标主题等） |
-| `treeland-decoration-unstable-v1` | 逐窗口 SSD 定制（圆角/阴影/边框/标题栏） |
+| `treeland-decoration-unstable-v1` | 逐表面装饰定制（toplevel SSD、layer-shell、popup；CSD 窗口忽略） |
 | `treeland-output-uuid-unstable-v1` | 输出稳定 uuid 身份 |
 | `treeland-output-uuid-head-unstable-v1` | 禁用输出的 uuid 身份 |
 

@@ -571,6 +571,16 @@ void woodland_shell_sync_suspended(struct woodland_server *server);
 /** 差量同步单个视图的 xdg_toplevel.configure_bounds（工作区/切屏/装饰变化时调用）。 */
 void woodland_view_sync_bounds(struct woodland_view *view);
 
+struct woodland_ssd_margins;
+/**
+ * SSD 边距变了（标题栏显隐、边框宽度）之后，把最大化/贴边窗口的外框重新贴回目标矩形。
+ *
+ * old_margins 是变化**之前**的边距。无变化、未 map、非最大化/贴边时是空操作。
+ * 协议层（treeland-decoration）不能 include shell 内部头，走这个公开入口。
+ */
+void woodland_view_refit_for_margin_change(struct woodland_view *view,
+                                           const struct woodland_ssd_margins *old_margins);
+
 /**
  * 视图此刻是否（部分）落在给定输出上。
  *

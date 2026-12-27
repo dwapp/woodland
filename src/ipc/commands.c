@@ -239,7 +239,7 @@ static const struct ipc_field_doc get_listeners_fields[] = {
 static const struct ipc_field_doc dump_scene_fields[] = {
     {"tree", "obj",
      "scene graph: type, enabled, x, y, w, h, "
-     "rgba|opacity+has_buffer, rect corners+clip, children[], truncated"},
+     "rgba|opacity+has_buffer+corners, rect corners+clip, children[], truncated"},
     {"nodes", "int", "nodes emitted (caps at 2000, depth 8)"},
     {"error", "str", "set instead of tree when no scene exists"},
 };
@@ -846,21 +846,23 @@ static void append_view_details(struct woodland_server *server, struct woodland_
     woodland_json_obj_key(&deco, "rendered");
     struct woodland_json_arr rendered;
     woodland_json_arr_open(&rendered, out);
-    if (view->ssd_overrides.border_set) {
+    /* CSD 窗口（没有协商到服务端装饰）：值照记，但一律不渲染 */
+    const bool ssd_on = !woodland_view_uses_csd(view);
+    if (ssd_on && view->ssd_overrides.border_set) {
         woodland_json_arr_sep(&rendered);
         woodland_json_string(out, "border");
     }
-    if (view->ssd_overrides.titlebar_set) {
+    if (ssd_on && view->ssd_overrides.titlebar_set) {
         woodland_json_arr_sep(&rendered);
         woodland_json_string(out, "titlebar");
     }
 #if WOODLAND_HAVE_EFFECTS
-    if (view->ssd_overrides.corner_radius_set &&
+    if (ssd_on && view->ssd_overrides.corner_radius_set &&
         woodland_effect_server_enabled(view->server)) {
         woodland_json_arr_sep(&rendered);
         woodland_json_string(out, "corner_radius");
     }
-    if (view->ssd_overrides.shadow_set &&
+    if (ssd_on && view->ssd_overrides.shadow_set &&
         woodland_effect_server_enabled(view->server)) {
         woodland_json_arr_sep(&rendered);
         woodland_json_string(out, "shadow");
@@ -1212,6 +1214,12 @@ static void dump_node(struct scene_dump_ctx *ctx, struct wlr_scene_node *node, i
         woodland_json_obj_int(&obj, "h", buffer->dst_height);
         woodland_json_obj_int(&obj, "opacity", (int)(buffer->opacity * 100.0f + 0.5f));
         woodland_json_obj_bool(&obj, "has_buffer", buffer->buffer != NULL);
+#if WOODLAND_HAVE_EFFECTS
+        int corners[4] = {buffer->corners.top_left, buffer->corners.top_right,
+                          buffer->corners.bottom_right, buffer->corners.bottom_left};
+        woodland_json_obj_key(&obj, "corners");
+        woodland_json_int_array(out, corners, 4);
+#endif
     }
 #if WOODLAND_HAVE_EFFECTS
     else if (node->type == WLR_SCENE_NODE_BLUR) {

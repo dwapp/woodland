@@ -326,6 +326,22 @@ int main(void)
     view.activated = false;
     assert(woodland_effect_shadow_params(&view, &sp));
     assert(sp.color[3] < active_alpha);
+
+    /* ---- 13) CSD 视图忽略 treeland-decoration 圆角/阴影覆盖 ---- */
+    config->effects.shadow = false;
+    config->effects.corner_radius = 10;
+    view.deco_csd = true;
+    view.ssd_overrides.corner_radius_set = true;
+    view.ssd_overrides.corner_radius = 20;
+    assert(woodland_effect_corner_radius(&view) == 10);
+    view.ssd_overrides.shadow_set = true;
+    view.ssd_overrides.shadow_radius = 20;
+    view.ssd_overrides.shadow_rgba = 0x11223380;
+    assert(!woodland_effect_shadow_params(&view, &sp));
+    view.ssd_overrides.corner_radius_set = false;
+    view.ssd_overrides.shadow_set = false;
+    view.deco_csd = false;
+
     pixman_region32_fini(&region);
     woodland_config_destroy(config);
 

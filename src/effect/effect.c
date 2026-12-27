@@ -64,13 +64,23 @@ static bool view_has_csd_margins(const struct woodland_view *view)
             content.x > 0 || content.y > 0);
 }
 
+/*
+ * 客户端的圆角/阴影覆盖只对服务端装饰（SSD）窗口生效（协议：未协商 SSD 的
+ * surface 上 set_* 被忽略；同 treeland 的 noDecoration）。值仍记在 view 上，
+ * 之后协商到 SSD 时自然生效，这里只管"现在画不画"。
+ */
+static bool deco_corner_active(const struct woodland_view *view)
+{
+    return view->ssd_overrides.corner_radius_set && !woodland_view_uses_csd(view);
+}
+
 int woodland_effect_corner_radius(const struct woodland_view *view)
 {
     if (!view || !woodland_effect_server_enabled(view->server)) {
         return 0;
     }
     int radius = 0;
-    if (view->ssd_overrides.corner_radius_set) {
+    if (deco_corner_active(view)) {
         radius = view->ssd_overrides.corner_radius;
     } else if (view->server && view->server->config) {
         radius = view->server->config->effects.corner_radius;
@@ -199,7 +209,7 @@ bool woodland_effect_shadow_params(const struct woodland_view *view,
      * 2. 配置文件路径（cfg->effects.shadow_color）为 0xAARRGGBB（与 ssd.*_color 同格式）。
      * 两处分别按自身定义拆包并转为非预乘 RGBA float [0..1]。
      */
-    if (view->ssd_overrides.shadow_set) {
+    if (view->ssd_overrides.shadow_set && !woodland_view_uses_csd(view)) {
         int r = view->ssd_overrides.shadow_radius;
         uint32_t rgba = view->ssd_overrides.shadow_rgba;
         uint8_t a = (uint8_t)(rgba & 0xFF);
@@ -345,6 +355,23 @@ static struct wlr_scene_shadow *find_shadow_node(struct wlr_scene_tree *tree)
     return NULL;
 }
 
+static const char surface_deco_tree_tag = 0;
+
+static struct wlr_scene_tree *find_deco_tree(struct wlr_scene_tree *parent)
+{
+    if (!parent) {
+        return NULL;
+    }
+    struct wlr_scene_node *node;
+    wl_list_for_each(node, &parent->children, link)
+    {
+        if (node->type == WLR_SCENE_NODE_TREE && node->data == &surface_deco_tree_tag) {
+            return wlr_scene_tree_from_node(node);
+        }
+    }
+    return NULL;
+}
+
 static struct fx_corner_radii to_fx(const struct woodland_effect_corners *corners)
 {
     return corner_radii_new(corners->top_left, corners->top_right, corners->bottom_right,
@@ -403,7 +430,7 @@ static void update_corners(struct woodland_view *view)
 
     struct wlr_surface *surface = woodland_view_surface(view);
     if (surface) {
-        if (view_has_csd_margins(view) && !view->ssd_overrides.corner_radius_set) {
+        if (view_has_csd_margins(view) && !deco_corner_active(view)) {
             struct woodland_effect_corners none = {0};
             apply_corners_in_tree(view->scene_tree, surface, surface->current.width,
                                   surface->current.height, &none);
@@ -466,6 +493,10 @@ static bool blur_apply_internal(struct wlr_scene_tree *tree,
         if (shadow) {
             wlr_scene_node_lower_to_bottom(&shadow->node);
         }
+        struct wlr_scene_tree *deco = find_deco_tree(tree);
+        if (deco) {
+            wlr_scene_node_lower_to_bottom(&deco->node);
+        }
     }
     wlr_scene_node_set_position(&blur->node, node_x, node_y);
     wlr_scene_blur_set_size(blur, node_w, node_h);
@@ -514,7 +545,7 @@ static void update_blur(struct woodland_view *view)
     struct woodland_effect_corners corners;
     woodland_effect_corners(view, &corners);
 
-    if (view_has_csd_margins(view) && !view->ssd_overrides.corner_radius_set) {
+    if (view_has_csd_margins(view) && !deco_corner_active(view)) {
         corners = (struct woodland_effect_corners){0};
     }
 
@@ -761,6 +792,266 @@ static struct woodland_server *popup_resolve_owner(struct wlr_xdg_popup *popup,
     return NULL;
 }
 
+/* ==================== layer / popup 的装饰覆盖（treeland-decoration） ==================== */
+
+/*
+ * layer surface 与 xdg_popup 没有 SSD，也没有 woodland_view 可以挂 ssd_overrides。覆盖值
+ * 挂在 wl_surface 的 addon 上（与 woodland_popup_effect 同构）：
+ *   - 客户端先 set_* 再绑 role 不会丢请求，下一次 commit 自然回放；
+ *   - 生命周期跟 wl_surface，不需要额外监听器。
+ * 默认（没有 addon）完全不画：圆角 0、无边框、无阴影，不走 [effects] corner_radius
+ * 回退，也不继承父窗口（同 treeland）。context 销毁后 addon 被整个撑掉。
+ * 标题栏模式对这两类 role 无意义，直接忽略。
+ */
+struct woodland_surface_deco {
+    struct wlr_addon addon;
+    struct woodland_ssd_overrides ov;
+};
+
+static void surface_deco_addon_destroy(struct wlr_addon *addon)
+{
+    struct woodland_surface_deco *d = wl_container_of(addon, d, addon);
+    /* deco 节点树是 surface 场景树的子节点，随其一起销毁，这里不持有指针 */
+    wlr_addon_finish(&d->addon);
+    free(d);
+}
+
+static const struct wlr_addon_interface surface_deco_addon_impl = {
+    .name = "woodland_surface_deco",
+    .destroy = surface_deco_addon_destroy,
+};
+
+static struct woodland_surface_deco *surface_deco_find(struct wlr_surface *surface)
+{
+    if (!surface || !surface->addons.WLR_PRIVATE.addons.next) {
+        return NULL;
+    }
+    struct wlr_addon *addon = wlr_addon_find(&surface->addons, NULL, &surface_deco_addon_impl);
+    if (!addon) {
+        return NULL;
+    }
+    struct woodland_surface_deco *d = wl_container_of(addon, d, addon);
+    return d;
+}
+
+struct deco_target {
+    struct woodland_server *server;
+    struct wlr_scene_tree *tree; /* 原点 = 几何框左上角 */
+    struct wlr_box box;          /* 几何框（surface 局部坐标） */
+};
+
+static bool deco_target_resolve(struct wlr_surface *surface, struct deco_target *t)
+{
+    memset(t, 0, sizeof(*t));
+    struct wlr_xdg_popup *popup = wlr_xdg_popup_try_from_wlr_surface(surface);
+    if (popup) {
+        /* layer popup 在关联到 layer 前 base->data 还是 NULL */
+        if (!popup->base || !popup->base->data) {
+            return false;
+        }
+        t->server = popup_resolve_owner(popup, NULL);
+        t->tree = popup->base->data;
+        t->box = popup->base->geometry;
+    } else {
+        struct woodland_layer_surface *layer = woodland_layer_surface_from_wlr_surface(surface);
+        if (!layer || !layer->scene_layer_surface) {
+            return false;
+        }
+        t->server = layer->server;
+        t->tree = layer->scene_layer_surface->tree;
+    }
+    if (t->box.width <= 0 || t->box.height <= 0) {
+        t->box = (struct wlr_box){0, 0, surface->current.width, surface->current.height};
+    }
+    return t->server && t->tree && t->box.width > 0 && t->box.height > 0;
+}
+
+struct deco_values {
+    int radius;
+    int border;
+    float border_color[4]; /* 预乘 */
+    bool shadow;
+    struct woodland_effect_shadow sh; /* color 非预乘 */
+};
+
+static int deco_clamp(int v)
+{
+    return v < 0 ? 0 : (v > WOODLAND_SSD_MAX_SIZE ? WOODLAND_SSD_MAX_SIZE : v);
+}
+
+/* 特效总开关关掉时一律算成"什么都不画"（值照记在 addon 上） */
+static void deco_values_get(const struct woodland_surface_deco *d, bool enabled,
+                            struct deco_values *v)
+{
+    memset(v, 0, sizeof(*v));
+    if (!enabled) {
+        return;
+    }
+    const struct woodland_ssd_overrides *ov = &d->ov;
+    if (ov->corner_radius_set) {
+        v->radius = deco_clamp(ov->corner_radius);
+    }
+    if (ov->border_set) {
+        uint32_t rgba = ov->border_rgba; /* 0xRRGGBBAA */
+        float a = (rgba & 0xFF) / 255.0f;
+        int w = deco_clamp(ov->border_width);
+        if (w > 0 && a > 0.0f) {
+            v->border = w;
+            v->border_color[0] = (((rgba >> 24) & 0xFF) / 255.0f) * a;
+            v->border_color[1] = (((rgba >> 16) & 0xFF) / 255.0f) * a;
+            v->border_color[2] = (((rgba >> 8) & 0xFF) / 255.0f) * a;
+            v->border_color[3] = a;
+        }
+    }
+    if (ov->shadow_set) {
+        uint32_t rgba = ov->shadow_rgba;
+        int r = deco_clamp(ov->shadow_radius);
+        float a = (rgba & 0xFF) / 255.0f;
+        if (r > 0 && a > 0.0f) {
+            v->shadow = true;
+            v->sh.radius = r;
+            v->sh.offset_x = ov->shadow_dx;
+            v->sh.offset_y = ov->shadow_dy;
+            v->sh.color[0] = ((rgba >> 24) & 0xFF) / 255.0f;
+            v->sh.color[1] = ((rgba >> 16) & 0xFF) / 255.0f;
+            v->sh.color[2] = ((rgba >> 8) & 0xFF) / 255.0f;
+            v->sh.color[3] = a;
+        }
+    }
+}
+
+/* 对应 surface 的圆角（用于同步 blur 节点）；没有覆盖 / 半径 0 / 特效关闭时返回 false */
+static bool surface_deco_corners(struct wlr_surface *surface, struct woodland_server *server,
+                                 struct woodland_effect_corners *out)
+{
+    struct woodland_surface_deco *d = surface_deco_find(surface);
+    if (!d || !d->ov.corner_radius_set || !woodland_effect_server_enabled(server)) {
+        return false;
+    }
+    int r = deco_clamp(d->ov.corner_radius);
+    if (r <= 0) {
+        return false;
+    }
+    *out = (struct woodland_effect_corners){r, r, r, r};
+    return true;
+}
+
+static struct wlr_scene_rect *deco_rect_find(struct wlr_scene_tree *tree)
+{
+    struct wlr_scene_node *node;
+    wl_list_for_each(node, &tree->children, link)
+    {
+        if (node->type == WLR_SCENE_NODE_RECT) {
+            return wlr_scene_rect_from_node(node);
+        }
+    }
+    return NULL;
+}
+
+/*
+ * 把覆盖值落到场景里：幂等。
+ *   - 圆角：buffer 逐块裁角（包括 subsurface），与窗口同一套 apply_corners_at；
+ *   - 边框/阴影：专用子树 deco_tree（node.data = addon 做身份），沉到最底层。
+ *     边框是一个 frame rect + clipped_region 挖空（外圆角 R+b、内圆角 R），
+ *     不在 1px 细条上设圆角；边框向外扩，不改 layer 的 exclusive zone / 锚点也没有缩放抓取区。
+ */
+static void surface_deco_apply(struct wlr_surface *surface)
+{
+    struct woodland_surface_deco *d = surface_deco_find(surface);
+    struct deco_target t;
+    if (!d || !deco_target_resolve(surface, &t)) {
+        return;
+    }
+    struct deco_values v;
+    deco_values_get(d, woodland_effect_server_enabled(t.server), &v);
+
+    struct woodland_effect_corners corners = {v.radius, v.radius, v.radius, v.radius};
+    struct wlr_scene_node *child;
+    wl_list_for_each(child, &t.tree->children, link)
+    {
+        /* t.tree 原点已是几何框左上角（surface_tree 自带 -geometry.xy 偏移），从 (0,0) 累加即可 */
+        apply_corners_at(child, surface, 0, 0, t.box.width, t.box.height, &corners);
+    }
+
+    struct wlr_scene_tree *dt = find_deco_tree(t.tree);
+    if (v.border <= 0 && !v.shadow) {
+        if (dt) {
+            wlr_scene_node_destroy(&dt->node);
+        }
+        return;
+    }
+    if (!dt) {
+        dt = wlr_scene_tree_create(t.tree);
+        if (!dt) {
+            return;
+        }
+        dt->node.data = (void *)&surface_deco_tree_tag;
+        wlr_scene_node_lower_to_bottom(&dt->node);
+    }
+
+    int b = v.border;
+    int w = t.box.width;
+    int h = t.box.height;
+    int outer = v.radius > 0 ? v.radius + b : 0;
+    struct wlr_box frame_box = {.x = -b, .y = -b, .width = w + 2 * b, .height = h + 2 * b};
+
+    struct wlr_scene_rect *frame = deco_rect_find(dt);
+    if (b > 0) {
+        if (!frame) {
+            frame = wlr_scene_rect_create(dt, frame_box.width, frame_box.height,
+                                          v.border_color);
+        }
+        if (frame) {
+            wlr_scene_node_set_position(&frame->node, frame_box.x, frame_box.y);
+            wlr_scene_rect_set_size(frame, frame_box.width, frame_box.height);
+            wlr_scene_rect_set_color(frame, v.border_color);
+            wlr_scene_rect_set_corner_radii(frame,
+                                            corner_radii_new(outer, outer, outer, outer));
+            struct clipped_region clip = clipped_region_get_default();
+            clip.area = (struct wlr_box){b, b, w, h};
+            clip.corners = corner_radii_new(v.radius, v.radius, v.radius, v.radius);
+            wlr_scene_rect_set_clipped_region(frame, clip);
+            wlr_scene_node_raise_to_top(&frame->node);
+            wlr_scene_node_set_enabled(&frame->node, true);
+        }
+    } else if (frame) {
+        wlr_scene_node_set_enabled(&frame->node, false);
+    }
+
+    struct wlr_scene_shadow *shadow = find_shadow_node(dt);
+    if (!v.shadow) {
+        if (shadow) {
+            wlr_scene_node_set_enabled(&shadow->node, false);
+        }
+        return;
+    }
+    int r = v.sh.radius;
+    int sx = frame_box.x + v.sh.offset_x - r;
+    int sy = frame_box.y + v.sh.offset_y - r;
+    int sw = frame_box.width + 2 * r;
+    int sh = frame_box.height + 2 * r;
+    if (!shadow) {
+        shadow = wlr_scene_shadow_create(dt, sw, sh, outer, (float)r, v.sh.color);
+        if (!shadow) {
+            wlr_log(WLR_ERROR, "failed to create decoration shadow node");
+            return;
+        }
+    } else {
+        wlr_scene_shadow_set_size(shadow, sw, sh);
+        wlr_scene_shadow_set_corner_radius(shadow, outer);
+        wlr_scene_shadow_set_blur_sigma(shadow, (float)r);
+        wlr_scene_shadow_set_color(shadow, v.sh.color);
+    }
+    wlr_scene_node_lower_to_bottom(&shadow->node);
+    wlr_scene_node_set_position(&shadow->node, sx, sy);
+    struct clipped_region sclip = clipped_region_get_default();
+    sclip.area = (struct wlr_box){frame_box.x - sx, frame_box.y - sy, frame_box.width,
+                                  frame_box.height};
+    sclip.corners = corner_radii_new(outer, outer, outer, outer);
+    wlr_scene_shadow_set_clipped_region(shadow, sclip);
+    wlr_scene_node_set_enabled(&shadow->node, true);
+}
+
 static void popup_update_recursive(struct wlr_xdg_popup *popup, int depth)
 {
     if (!popup || !popup->base || depth >= 32) {
@@ -774,6 +1065,7 @@ static void popup_update_recursive(struct wlr_xdg_popup *popup, int depth)
 
     bool parent_has_blur = false;
     struct woodland_server *server = popup_resolve_owner(popup, &parent_has_blur);
+    surface_deco_apply(surface);
     int surf_w = surface->current.width;
     int surf_h = surface->current.height;
 
@@ -819,7 +1111,26 @@ static void popup_update_recursive(struct wlr_xdg_popup *popup, int depth)
      * Popup 悬浮在父窗口或普通窗口之上，不可采样壁纸预模糊缓存（optimized_blur），
      * 必须固定传 false 走实时模糊（live blur）。
      */
-    blur_apply_internal(tree, buf, origin_x, origin_y, surf_w, surf_h, &box, NULL, false);
+    bool blur_on =
+        blur_apply_internal(tree, buf, origin_x, origin_y, surf_w, surf_h, &box, NULL, false);
+    /*
+     * 客户端给了圆角的 popup：模糊节点要跟着裁，否则模糊底片在四角露出尖角。
+     * 角按**几何框**判定（popup 可以带透明阴影边距，surface 边缘不是窗口边缘）。
+     */
+    struct woodland_effect_corners deco_corners;
+    if (blur_on && surface_deco_corners(surface, server, &deco_corners)) {
+        struct wlr_scene_blur *blur_node = find_blur_node(tree);
+        struct wlr_box geo = popup->base->geometry;
+        if (geo.width <= 0 || geo.height <= 0) {
+            geo = (struct wlr_box){0, 0, surf_w, surf_h};
+        }
+        struct woodland_effect_corners per_blur;
+        woodland_effect_buffer_corners(&deco_corners, box.x - geo.x, box.y - geo.y, box.width,
+                                       box.height, geo.width, geo.height, &per_blur);
+        if (blur_node) {
+            wlr_scene_blur_set_corner_radii(blur_node, to_fx(&per_blur));
+        }
+    }
 
 recurse:
     if (popup->base->popups.next) {
@@ -879,6 +1190,8 @@ void woodland_effect_layer_blur(struct woodland_layer_surface *layer, const stru
     }
     struct wlr_scene_tree *tree = layer->scene_layer_surface->tree;
     struct wlr_surface *surface = layer->layer_surface->surface;
+    /* 先落装饰覆盖（圆角/边框/阴影），下面的 blur 再跟着圆角走 */
+    surface_deco_apply(surface);
     if (!region || region->width <= 0 || region->height <= 0) {
         layer->effect.blur = false;
         layer->effect.blur_region = (struct wlr_box){0};
@@ -910,8 +1223,11 @@ void woodland_effect_layer_blur(struct woodland_layer_surface *layer, const stru
         }
     }
 
+    struct woodland_effect_corners layer_corners;
+    bool layer_rounded = surface_deco_corners(surface, layer->server, &layer_corners);
     blur_apply_internal(tree, buf, origin_x, origin_y, surface->current.width,
-                        surface->current.height, &box, NULL, opt);
+                        surface->current.height, &box, layer_rounded ? &layer_corners : NULL,
+                        opt);
 
 update_popups:
     if (layer->layer_surface->popups.next) {
@@ -921,6 +1237,62 @@ update_popups:
             woodland_effect_popup_update(popup);
         }
     }
+}
+
+void woodland_effect_layer_update(struct woodland_layer_surface *layer)
+{
+    if (!layer || !layer->layer_surface) {
+        return;
+    }
+    /* 没有 blur、也没有装饰覆盖的 layer：什么都不用做（每次 commit 都会走这里） */
+    if (!layer->effect.blur && !surface_deco_find(layer->layer_surface->surface)) {
+        return;
+    }
+    woodland_effect_layer_blur(layer, layer->effect.blur ? &layer->effect.blur_region : NULL);
+}
+
+static void surface_deco_owner_update(struct wlr_surface *surface)
+{
+    struct wlr_xdg_popup *popup = wlr_xdg_popup_try_from_wlr_surface(surface);
+    if (popup) {
+        woodland_effect_popup_update(popup);
+        return;
+    }
+    struct woodland_layer_surface *layer = woodland_layer_surface_from_wlr_surface(surface);
+    if (layer) {
+        woodland_effect_layer_blur(layer, layer->effect.blur ? &layer->effect.blur_region : NULL);
+    }
+}
+
+void woodland_effect_surface_deco_set(struct wlr_surface *surface,
+                                      const struct woodland_ssd_overrides *ov)
+{
+    if (!surface || !ov) {
+        return;
+    }
+    struct woodland_surface_deco *d = surface_deco_find(surface);
+    if (!d) {
+        d = calloc(1, sizeof(*d));
+        if (!d) {
+            return;
+        }
+        wlr_addon_init(&d->addon, &surface->addons, NULL, &surface_deco_addon_impl);
+    }
+    d->ov = *ov;
+    surface_deco_owner_update(surface);
+}
+
+void woodland_effect_surface_deco_clear(struct wlr_surface *surface)
+{
+    struct woodland_surface_deco *d = surface_deco_find(surface);
+    if (!d) {
+        return;
+    }
+    /* 先用空值把场景擦干净（圆角归零、deco 子树销毁），再删 addon，最后重算 blur */
+    memset(&d->ov, 0, sizeof(d->ov));
+    surface_deco_apply(surface);
+    surface_deco_addon_destroy(&d->addon);
+    surface_deco_owner_update(surface);
 }
 
 void woodland_effect_update(struct woodland_view *view)
@@ -1137,6 +1509,23 @@ void woodland_effect_clear_popup_blur_region(struct wlr_xdg_popup *popup)
 void woodland_effect_popup_update(struct wlr_xdg_popup *popup)
 {
     (void)popup;
+}
+
+void woodland_effect_layer_update(struct woodland_layer_surface *layer)
+{
+    (void)layer;
+}
+
+void woodland_effect_surface_deco_set(struct wlr_surface *surface,
+                                      const struct woodland_ssd_overrides *ov)
+{
+    (void)surface;
+    (void)ov;
+}
+
+void woodland_effect_surface_deco_clear(struct wlr_surface *surface)
+{
+    (void)surface;
 }
 
 void woodland_effect_apply_scene_config(struct woodland_server *server)
