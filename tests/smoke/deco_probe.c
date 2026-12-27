@@ -18,6 +18,10 @@
  *   radius <n>                   set_corner_radius
  *   shadow <r> <dx> <dy> <r> <g> <b> <a>   set_shadow
  *   dup                          再建一个 context（预期被 already_used 打掉）
+ *   popup-radius <n> / popup-border <w r g b a> / popup-shadow <r dx dy r g b a>
+ *                                给 --popup 建出的 popup surface 建 context 并下对应请求
+ *   --csd                        不协商 SSD（client-side），验证 set_* 被忽略
+ *   --drop-popup-context         popup READY 之后销毁 popup 的 context
  *
  * ext-background-effect-v1 相关：
  *   blur <x> <y> <w> <h>         get_background_effect + set_blur_region
@@ -79,6 +83,12 @@ static struct ext_background_effect_surface_v1 *pop_bg_effect;
 static struct wl_buffer *pop_buffer;
 static int pop_configured;
 static int want_popup;
+static struct treeland_decoration_context_v1 *pop_deco_ctx;
+static int pop_radius_set, pop_radius;
+static int pop_border_set, pop_border[5];
+static int pop_shadow_set, pop_shadow[7];
+static int want_csd;
+static int drop_popup_context;
 static int want_popup_blur;
 static int pop_blur_x, pop_blur_y, pop_blur_w, pop_blur_h;
 static int configured;
@@ -435,6 +445,8 @@ int main(int argc, char *argv[])
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "--layer") == 0) {
             use_layer = 1;
+        } else if (strcmp(argv[i], "--csd") == 0) {
+            want_csd = 1;
         } else if (strcmp(argv[i], "--size") == 0 && i + 2 < argc) {
             surf_w = atoi(argv[i + 1]);
             surf_h = atoi(argv[i + 2]);
@@ -481,7 +493,8 @@ int main(int argc, char *argv[])
             xdg_deco =
                 zxdg_decoration_manager_v1_get_toplevel_decoration(xdg_deco_manager, toplevel);
             zxdg_toplevel_decoration_v1_set_mode(
-                xdg_deco, ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
+                xdg_deco, want_csd ? ZXDG_TOPLEVEL_DECORATION_V1_MODE_CLIENT_SIDE
+                                   : ZXDG_TOPLEVEL_DECORATION_V1_MODE_SERVER_SIDE);
         }
     }
 
@@ -500,7 +513,7 @@ int main(int argc, char *argv[])
             drop_effect = 1;
         } else if (strcmp(argv[i], "--caps") == 0) {
             want_caps = 1;
-        } else if (strcmp(argv[i], "--layer") == 0) {
+        } else if (strcmp(argv[i], "--layer") == 0 || strcmp(argv[i], "--csd") == 0) {
             /* 已在上面处理 */
         } else if (strcmp(argv[i], "--alpha") == 0 && i + 1 < argc) {
             buffer_alpha = (uint32_t)atoi(argv[++i]);
@@ -525,9 +538,6 @@ int main(int argc, char *argv[])
             reblur_w = atoi(argv[++i]);
             reblur_h = atoi(argv[++i]);
         }
-    }
-    if (use_layer) {
-        no_context = 1; /* layer surface 没有装饰可谈 */
     }
     if (!no_context) {
         deco_ctx = treeland_decoration_manager_v1_get_decoration_context(deco_manager, surface);
@@ -556,7 +566,7 @@ int main(int argc, char *argv[])
         } else if (strcmp(argv[i], "--drop-effect") == 0) {
             /* 已在上面处理 */
         } else if (strcmp(argv[i], "--caps") == 0 || strcmp(argv[i], "--pattern") == 0 ||
-                   strcmp(argv[i], "--layer") == 0) {
+                   strcmp(argv[i], "--layer") == 0 || strcmp(argv[i], "--csd") == 0) {
             /* 已在上面处理 */
         } else if (strcmp(argv[i], "--alpha") == 0 && i + 1 < argc) {
             i++;
@@ -566,6 +576,21 @@ int main(int argc, char *argv[])
             i += 2; /* 已在上面预扫描时生效 */
         } else if (strcmp(argv[i], "--popup") == 0) {
             want_popup = 1;
+        } else if (strcmp(argv[i], "--drop-popup-context") == 0) {
+            drop_popup_context = 1;
+        } else if (strcmp(argv[i], "popup-radius") == 0 && i + 1 < argc) {
+            pop_radius_set = 1;
+            pop_radius = atoi(argv[++i]);
+        } else if (strcmp(argv[i], "popup-border") == 0 && i + 5 < argc) {
+            pop_border_set = 1;
+            for (int k = 0; k < 5; k++) {
+                pop_border[k] = atoi(argv[++i]);
+            }
+        } else if (strcmp(argv[i], "popup-shadow") == 0 && i + 7 < argc) {
+            pop_shadow_set = 1;
+            for (int k = 0; k < 7; k++) {
+                pop_shadow[k] = atoi(argv[++i]);
+            }
         } else if (strcmp(argv[i], "popup-blur") == 0 && i + 4 < argc) {
             want_popup_blur = 1;
             pop_blur_x = atoi(argv[++i]);
@@ -708,6 +733,26 @@ int main(int argc, char *argv[])
         xdg_positioner_destroy(pos);
         xdg_popup_add_listener(pop_handle, &pop_listener, NULL);
 
+        if (pop_radius_set || pop_border_set || pop_shadow_set) {
+            pop_deco_ctx =
+                treeland_decoration_manager_v1_get_decoration_context(deco_manager, pop_surface);
+            if (pop_radius_set) {
+                treeland_decoration_context_v1_set_corner_radius(pop_deco_ctx,
+                                                                 (uint32_t)pop_radius);
+            }
+            if (pop_border_set) {
+                treeland_decoration_context_v1_set_border(
+                    pop_deco_ctx, (uint32_t)pop_border[0], (uint32_t)pop_border[1],
+                    (uint32_t)pop_border[2], (uint32_t)pop_border[3], (uint32_t)pop_border[4]);
+            }
+            if (pop_shadow_set) {
+                treeland_decoration_context_v1_set_shadow(
+                    pop_deco_ctx, (uint32_t)pop_shadow[0], pop_shadow[1], pop_shadow[2],
+                    (uint32_t)pop_shadow[3], (uint32_t)pop_shadow[4], (uint32_t)pop_shadow[5],
+                    (uint32_t)pop_shadow[6]);
+            }
+        }
+
         if (want_popup_blur) {
             if (!bg_effect_manager) {
                 fprintf(stderr, "ext_background_effect_manager_v1 not advertised\n");
@@ -750,6 +795,16 @@ int main(int argc, char *argv[])
 
     printf("READY\n");
     fflush(stdout);
+
+    if (drop_popup_context && pop_deco_ctx) {
+        /* 等脚本先看过"有覆盖"的状态，再销毁 context 看"覆盖撤销" */
+        pump(1500);
+        treeland_decoration_context_v1_destroy(pop_deco_ctx);
+        pop_deco_ctx = NULL;
+        pump(150);
+        printf("POPUP_REVERTED\n");
+        fflush(stdout);
+    }
 
     /* 第二次 blur region：整窗 → 局部。这正是触发透明度 mask 解链的路径：
      * blur_apply_internal 对局部区域传 source=NULL 给
@@ -796,6 +851,9 @@ int main(int argc, char *argv[])
         return 3;
     }
 
+    if (pop_deco_ctx) {
+        treeland_decoration_context_v1_destroy(pop_deco_ctx);
+    }
     if (pop_bg_effect) {
         ext_background_effect_surface_v1_destroy(pop_bg_effect);
     }

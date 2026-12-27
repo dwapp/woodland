@@ -33,6 +33,12 @@
 - **圆角生效条件**：`set_corner_radius` 仅在 `-Deffects=enabled` 编译且运行期 `[effects] enabled=true` 时真实生效并广播目标值；无特效后端时仅在内部记录，对外广播半径 0。
 - **光标尺寸降级**：`wlr_xcursor_manager` 仅支持单值尺寸。若客户端请求 `width != height` 的非方形光标，强制按 width 裁切并向所有客户端广播 `width,width`。
 
+### 窗口装饰定制（`treeland-decoration-unstable-v1`）
+- **禁止 `wl_subsurface` 穿透父窗口**：`woodland_view_from_surface()` 会沿 subsurface/popup 回溯到根窗口。协议层必须先排除 `wl_subsurface` 并严格校验 `woodland_view_surface(view) == surface`，防止子表面绕过 `already_used` 或覆写/清空父窗口装饰。
+- **暂存与 `commit` 回放**：客户端可能先 `get_decoration_context` + `set_*` 再绑定 role。覆盖值须先暂存在 `ctx->ov`，在 `surface->events.commit`（角色确定后立即摘除）里回放；不要挂 `surface->events.map`，否则因 `wl_list_insert` 为 LIFO 会晚于 `view->map`，导致 SSD 先按默认边距建好再跳变。
+- **CSD 窗口忽略渲染**：未协商到 `SERVER_SIDE` 的 toplevel（`woodland_view_uses_csd()`）上 `set_*` 值照记，但边框、标题栏、圆角、阴影一律不画，且 `wctl get_tree` 的 `deco.rendered` 须为空 `[]`。
+- **layer/popup 默认态与 `deco_tree` Z 序**：layer surface 与 xdg popup 无默认装饰（不回退全局圆角、popup 不继承父窗口），context 销毁后完全撤销覆盖回到直角无框无阴影；`deco_tree` 内部 `shadow` 恒在 `frame` 下方，且整个 `deco_tree` 恒在 `blur` 节点下方（新建 `blur` 时也须重沉）。
+
 ### 任务栏窗口管理（`treeland-foreign-toplevel-v3`）
 - **Dock 预览与 Tooltip**：`get_dock_preview_context` 相关接口虽完成合法性校验，但其 `enter`/`leave` 事件永远不发（Woodland 不做重度动效）。
 - **差量刷新而非延迟批处理**：与上游使用 idle 定时器批处理不同，Woodland 采用严格的属性差量比对：仅当窗口标识、状态或输出归属发生实质性变动时才发射对应事件并收尾 `done`。

@@ -968,7 +968,8 @@ static void ssd_apply_state(struct woodland_ssd *ssd)
     wlr_scene_node_set_enabled(&ssd->tree->node, true);
 
     /* none：没有可见边框（宽度已折成 0），节点关掉，只留命中测试的抓取区 */
-    bool show_border = !woodland_view_is_maximized(view) && !ssd_deco_none(view);
+    bool show_border = !woodland_view_is_maximized(view) && !ssd_deco_none(view) &&
+                       ssd_border_width(view) > 0;
 #if WOODLAND_HAVE_EFFECTS
     wlr_scene_node_set_enabled(&ssd->frame->node, show_border);
 #else

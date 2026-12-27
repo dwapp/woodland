@@ -386,6 +386,12 @@ void shell_view_refit_for_margin_change(struct woodland_view *view,
     }
 }
 
+void woodland_view_refit_for_margin_change(struct woodland_view *view,
+                                           const struct woodland_ssd_margins *old_margins)
+{
+    shell_view_refit_for_margin_change(view, NULL, old_margins);
+}
+
 /* xdg-shell v4/v6/v7: configure_bounds、suspended 与 snap constrained 同步 */
 
 void woodland_view_sync_bounds(struct woodland_view *view)

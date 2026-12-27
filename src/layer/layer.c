@@ -658,9 +658,7 @@ void woodland_layer_handle_surface_commit(struct woodland_layer_surface *layer)
     if (layer_surface->current.layer == ZWLR_LAYER_SHELL_V1_LAYER_BACKGROUND) {
         woodland_effect_mark_blur_dirty(output->server);
     }
-    if (layer->effect.blur) {
-        woodland_effect_layer_blur(layer, &layer->effect.blur_region);
-    }
+    woodland_effect_layer_update(layer);
 }
 
 static void handle_surface_commit(struct wl_listener *listener, void *data)

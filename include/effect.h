@@ -121,6 +121,22 @@ void woodland_effect_clear_popup_blur_region(struct wlr_xdg_popup *popup);
  */
 void woodland_effect_popup_update(struct wlr_xdg_popup *popup);
 
+struct woodland_ssd_overrides;
+
+/**
+ * layer surface / xdg_popup 的 treeland-decoration 覆盖（圆角、边框、阴影；标题栏无意义被忽略）。
+ *
+ * 值挂在 wl_surface 的 addon 上，role 还没绑定时先存着，commit 后自动落地；ov 按值拷贝。
+ * 没设置过的 layer/popup 一律直角、无边框、无阴影（不走 [effects] corner_radius 回退，
+ * popup 也不继承父窗口）。clear 把覆盖整个撑掉回到这个默认（context 销毁时调用）。
+ */
+void woodland_effect_surface_deco_set(struct wlr_surface *surface,
+                                      const struct woodland_ssd_overrides *ov);
+void woodland_effect_surface_deco_clear(struct wlr_surface *surface);
+
+/** layer commit 之后重算它的装饰覆盖与 blur（既没 blur 也没覆盖时是空操作）。 */
+void woodland_effect_layer_update(struct woodland_layer_surface *layer);
+
 /**
  * 窗口外框四角の内圆角半径（纯函数）。
  *
