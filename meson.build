@@ -3,7 +3,7 @@ project('woodland', 'c',
   license: 'GPL-2.0-only',
   meson_version: '>=1.3',
   default_options: [
-    'c_std=c23',
+    'c_std=' + (meson.version().version_compare('>=1.4.0') ? 'c23,c11' : 'c11'),
     'warning_level=2',
     'werror=true',
   ],

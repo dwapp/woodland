@@ -59,7 +59,7 @@ Woodland 是一个基于 C + wlroots 的通用轻量 Wayland 合成器，核心�
 
 | 维度 | 决定 |
 | --- | --- |
-| 语言 | C23 |
+| 语言 | C23（meson >= 1.4 时 `c23,c11`，旧版回退 c11，与 wlroots 一致） |
 | wlroots | meson wrap 下载，**锁定上游 0.21-dev commit（`a4eec81e`）** |
 | 渲染 | wlr_scene + scenefx + wlr_renderer（gles2 / vulkan / pixman 后端） |
 | 构建 | meson + meson wrap（scenefx、wlroots 均经 wrap 下载） |
