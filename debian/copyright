@@ -19,30 +19,6 @@ Files: subprojects/scenefx/*
 Copyright: 2024-2026 scenefx contributors
 License: MIT
 
-Files: subprojects/wayland/*
-Copyright: 2008-2026 Kristian Høgsberg and Wayland contributors
-License: MIT
-
-Files: subprojects/libdrm/*
-Copyright: 2000-2026 libdrm contributors
-License: MIT
-
-Files: subprojects/pixman/*
-Copyright: 2000-2026 pixman contributors
-License: MIT
-
-Files: subprojects/libxkbcommon/*
-Copyright: 2012-2026 xkbcommon contributors
-License: MIT
-
-Files: subprojects/libdisplay-info/*
-Copyright: 2022-2026 libdisplay-info contributors
-License: MIT
-
-Files: subprojects/wayland-protocols/*
-Copyright: 2012-2026 Wayland protocol contributors
-License: MIT
-
 License: GPL-2.0-only
  This program is free software; you can redistribute it and/or modify
  it under the terms of the GNU General Public License as published by

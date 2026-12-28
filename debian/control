@@ -7,8 +7,6 @@ Build-Depends:
  meson (>= 1.4),
  ninja-build,
  pkg-config,
- gcc-14,
- g++-14,
  patchelf,
  libwayland-dev,
  wayland-protocols,
@@ -72,7 +70,6 @@ Description: lightweight Wayland compositor based on wlroots
  session integration is provided by companion packages such as
  woodland-dde-session.
  .
- wlroots 0.21 is not released yet and needs newer wayland, libdrm,
- xkbcommon and pixman than current distributions ship, so the pinned
- wlroots/scenefx and the libraries pulled in by meson wraps are
- bundled in /usr/lib/woodland for now. See debian/README.source.
+ wlroots 0.21 is not released yet, so the pinned wlroots/scenefx
+ libraries are bundled in /usr/lib/woodland for now. See
+ debian/README.source.

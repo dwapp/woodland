@@ -1,22 +1,13 @@
 #!/usr/bin/make -f
 
-# Woodland requires C23; gcc-14 is the first GCC with -std=c23 support
-# and is the default compiler on Debian 13.
-export CC = gcc-14
-export CXX = g++-14
-
 %:
 	dh $@
 
 override_dh_auto_configure:
-	# -Dlibdrm:intel=disabled: the libdrm subproject (pulled in by the
-	# wlroots wrap when the system libdrm is older than 2.4.134) fails
-	# to build with gcc-14 -Werror=packed in the i915 headers. The
-	# intel backend is not needed by wlroots.
 	# dh passes --wrap-mode=nodownload by default; Woodland's pinned
-	# wlroots/scenefx (and the libraries their wraps pull in) must be
-	# downloaded at configure time, see debian/README.source.
-	dh_auto_configure -- --wrap-mode=default -Dtest=enabled -Dlibdrm:intel=disabled
+	# wlroots/scenefx must be downloaded at configure time, see
+	# debian/README.source.
+	dh_auto_configure -- --wrap-mode=default -Dtest=enabled
 
 override_dh_auto_test:
 	# The smoke tests start a headless compositor, which needs a
@@ -36,11 +27,10 @@ override_dh_auto_test:
 override_dh_auto_install:
 	dh_auto_install
 	# Everything under usr/lib/<triplet> in the install tree comes
-	# from meson wrap subprojects (pinned wlroots/scenefx and the
-	# libraries they pull in because distribution versions are too
-	# old). Shipping them in the multiarch libdir would clash with
-	# the system packages providing the same sonames, so move them
-	# to a private directory and point the binaries at it via rpath.
+	# from the pinned wlroots/scenefx wrap subprojects. Shipping
+	# them in the multiarch libdir would clash with system packages
+	# providing the same sonames, so move them to a private
+	# directory and point the binaries at it via rpath.
 	mkdir -p debian/woodland/usr/lib/woodland
 	mv debian/woodland/usr/lib/*/lib*.so* debian/woodland/usr/lib/woodland/
 	# Drop subproject development files and helper binaries; only
@@ -83,6 +73,3 @@ override_dh_auto_clean:
 	# Remove subproject checkouts downloaded by meson wraps at build
 	# time (the tracked .wrap files and packagefiles stay).
 	find subprojects -mindepth 1 -maxdepth 1 -type d ! -name packagefiles -exec rm -rf {} +
-	rm -f subprojects/wayland.wrap subprojects/libdrm.wrap \
-		subprojects/libxkbcommon.wrap subprojects/pixman.wrap \
-		subprojects/libdisplay-info.wrap subprojects/wayland-protocols.wrap
