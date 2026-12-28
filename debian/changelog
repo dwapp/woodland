@@ -1,16 +1,7 @@
-woodland (0.1.0-2) unstable; urgency=medium
-
-  * Simplify packaging: use the default compiler now that the C standard
-    falls back to C11, drop the obsolete libdrm wrap workaround and stale
-    wrap cleanup, and refresh the bundled-subproject documentation.
-
- -- wineee <qaswine@gmail.com>  Sun, 28 Dec 2026 13:10:00 +0800
-
-woodland (0.1.0-1) unstable; urgency=medium
+woodland (0.0.1) unstable; urgency=medium
 
   * Initial Debian packaging.
-  * Bundle the pinned wlroots 0.21-dev and scenefx 0.5 (and the
-    libraries meson wraps pull in because distribution versions are
-    too old) in /usr/lib/woodland; see debian/README.source.
+  * Bundle the pinned wlroots 0.21-dev and scenefx 0.5 in
+    /usr/lib/woodland; see debian/README.source.
 
- -- wineee <qaswine@gmail.com>  Tue, 15 Dec 2026 20:35:00 +0800
+ -- wineee <qaswine@gmail.com>  Mon, 29 Dec 2026 14:00:00 +0800

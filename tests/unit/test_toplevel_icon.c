@@ -407,7 +407,8 @@ static void test_priority_fallback_and_cache_isolation(void)
     unlink(desktop_file);
     char cmd[600];
     snprintf(cmd, sizeof(cmd), "rm -rf '%s'", tmp_home);
-    (void)system(cmd);
+    int rc = system(cmd);
+    (void)rc;
 }
 
 /* ==================== 真实 Wayland 客户端/服务端集成测试 ==================== */
