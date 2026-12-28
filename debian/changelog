@@ -1,3 +1,11 @@
+woodland (0.1.0-2) unstable; urgency=medium
+
+  * Simplify packaging: use the default compiler now that the C standard
+    falls back to C11, drop the obsolete libdrm wrap workaround and stale
+    wrap cleanup, and refresh the bundled-subproject documentation.
+
+ -- wineee <qaswine@gmail.com>  Sun, 28 Dec 2026 13:10:00 +0800
+
 woodland (0.1.0-1) unstable; urgency=medium
 
   * Initial Debian packaging.

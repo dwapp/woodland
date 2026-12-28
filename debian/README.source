@@ -5,27 +5,22 @@ Bundled subprojects
 -------------------
 
 Woodland pins wlroots 0.21-dev (unreleased) and scenefx 0.5 through
-meson wraps (subprojects/wlroots.wrap, subprojects/scenefx.wrap).
-wlroots 0.21 requires wayland >= 1.24, libdrm >= 2.4.134,
-xkbcommon >= 1.8, pixman >= 0.46 and libdisplay-info >= 0.3, all
-newer than what Debian 13 / deepin 25 ship. Meson therefore falls
-back to wrap subprojects for those libraries as well.
+meson wraps (subprojects/wlroots.wrap, subprojects/scenefx.wrap), as
+distributions do not ship wlroots 0.21 yet.
 
 Shipping the wrap-built libraries in /usr/lib/<triplet> would clash
-with the system packages that provide the same sonames, and static
+with system packages that provide the same sonames, and static
 linking is not an option (scenefx and wlroots define identically
 named symbols, so a static link fails with multiple-definition
-errors). The binary package therefore installs the wrap-built
-shared libraries into the private directory /usr/lib/woodland and
-sets an $ORIGIN-relative rpath on the binaries and on the bundled
-libraries. System libraries that are new enough (libinput, pango,
-cairo, libsystemd, librsvg, the xcb libraries, EGL/GBM/Vulkan
-headers and so on) are used through Build-Depends and shlibs as
-usual.
+errors). The binary package therefore installs the wrap-built shared
+libraries into the private directory /usr/lib/woodland and sets an
+$ORIGIN-relative rpath on the binaries and on the bundled libraries.
+Everything else (libinput, pango, cairo, libsystemd, librsvg, the xcb
+libraries, EGL/GBM/Vulkan and so on) comes from system Build-Depends
+and shlibs.
 
-Once distributions ship wlroots 0.21 and new-enough dependencies,
-the bundling can be dropped and the package can link the system
-libraries directly.
+Once distributions ship wlroots 0.21, the bundling can be dropped and
+the package can link the system libraries directly.
 
 Building
 --------
