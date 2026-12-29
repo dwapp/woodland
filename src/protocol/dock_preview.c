@@ -918,11 +918,11 @@ bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint3
     return true;
 }
 
-void woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
+bool woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
                                          struct woodland_view *view)
 {
     if (!dp || !dp->list_visible || !view) {
-        return;
+        return false;
     }
     /* 摘除全部匹配行（双保险：show 已去重，这里仍不假设唯一），
      * 否则残留行重绘时会读已释放的 view。 */
@@ -942,7 +942,7 @@ void woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
         write++;
     }
     if (!removed) {
-        return;
+        return false;
     }
     for (int i = write; i < dp->row_count; i++) {
         dp->rows[i].view = NULL;
@@ -955,7 +955,8 @@ void woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
     dp->press_close = false;
     if (dp->row_count <= 0) {
         woodland_dock_preview_hide(dp);
-        return;
+        /* 通知协议层同步释放 owner，不等下一次 motion 兜底 */
+        return true;
     }
     dp_measure(dp);
     /* 按最近一次 show 的锚点参数重定位，不拿当前左上角冒充锚点 */
@@ -963,4 +964,5 @@ void woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
              dp->width, dp->height);
     dp_render_panel(dp);
     dp_update_icons(dp);
+    return false;
 }

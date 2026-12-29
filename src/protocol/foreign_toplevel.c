@@ -1477,9 +1477,13 @@ static void view_unmapped(struct wl_listener *listener, void *data)
     if (e) {
         entry_close(e);
     }
-    /* 若窗口正显示在 dock preview 列表里，把它摘掉 */
-    if (ftl->dock_preview) {
-        woodland_dock_preview_view_unmapped(ftl->dock_preview, data);
+    /* 若窗口正显示在 dock preview 列表里，把它摘掉；摘空收起 popover 时
+     * 同步释放 owner（补 leave、清 inside），不等下一次 motion 兜底——
+     * 客户端不再动鼠标时 owner/inside 残留会污染诊断与下一次 show。 */
+    if (ftl->dock_preview &&
+        woodland_dock_preview_view_unmapped(ftl->dock_preview, data) &&
+        ftl->preview_owner) {
+        context_release_owner(ftl->preview_owner);
     }
 }
 
@@ -1722,6 +1726,8 @@ void woodland_protocol_toplevel_status(struct woodland_server *server, struct wo
                           ftl && ftl->dock_preview
                               ? woodland_dock_preview_row_count(ftl->dock_preview)
                               : 0);
+    woodland_json_obj_bool(&obj, "dock_preview_owner",
+                           ftl && ftl->preview_owner != NULL);
     woodland_json_obj_bool(&obj, "dock_preview_pointer_inside",
                            ftl && ftl->preview_pointer_inside);
     woodland_json_obj_int(&obj, "dock_preview_x", dp_rect ? dp_x : -1);

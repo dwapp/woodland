@@ -88,8 +88,14 @@ bool woodland_dock_preview_rect(const struct woodland_dock_preview *dp, int *x, 
 bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint32_t button,
                                          uint32_t state, double lx, double ly);
 
-/** 窗口已 unmap：若在列表里，从 popover 中摘掉。 */
-void woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
+/**
+ * 窗口已 unmap：若在列表里，从 popover 中摘掉。
+ *
+ * 返回 true 表示摘行后列表已空、popover 已被收起——协议层须据此同步释放
+ * preview owner（补 leave 并清 inside），不能等下一次 motion 兜底：客户端
+ * 不再动鼠标时 owner 状态会残留，污染 wctl 诊断与下一次 show 的 inside 保持。
+ */
+bool woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
                                          struct woodland_view *view);
 
 #endif /* WOODLAND_PROTOCOL_DOCK_PREVIEW_H */
