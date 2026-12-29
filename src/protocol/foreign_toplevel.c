@@ -201,6 +201,8 @@ struct woodland_proto_toplevel {
     struct wl_listener view_mapped;
     struct wl_listener view_unmapped;
     struct wl_listener view_changed;
+    /* 锁屏落定时收起 popover（无输入锁/解锁也不能让预览重现） */
+    struct wl_listener lock_changed;
 };
 
 /* ==================== 状态编码（纯函数，单测直接调） ==================== */
@@ -1180,7 +1182,8 @@ static void context_request_preview(struct wl_client *client, struct wl_resource
     }
     woodland_dock_preview_show_list(ctx->ftl->dock_preview, views, count, anchor_x, anchor_y,
                                     (int)x, (int)y, direction);
-    if (count > 0 && woodland_dock_preview_is_active(ctx->ftl->dock_preview)) {
+    bool rendered = count > 0 && woodland_dock_preview_is_active(ctx->ftl->dock_preview);
+    if (rendered) {
         context_become_owner(ctx, true);
     } else {
         /* 空列表/锁屏门控：popover 没显示，owner 一并释放 */
@@ -1190,9 +1193,14 @@ static void context_request_preview(struct wl_client *client, struct wl_resource
         }
     }
 
+    /* 诊断如实记录：被门控拒绝时不能还写 rendered，误导调试锁屏路径 */
+    const char *outcome = rendered ? "popover rendered"
+                          : woodland_session_lock_is_locked(ctx->ftl->server)
+                              ? "ignored: session locked"
+                              : "popover hidden";
     char detail[160];
-    snprintf(detail, sizeof(detail), "%s ids=%u matched=%u at %d,%d dir=%u (popover rendered)",
-             what, total, (unsigned)count, (int)x, (int)y, direction);
+    snprintf(detail, sizeof(detail), "%s ids=%u matched=%u at %d,%d dir=%u (%s)", what,
+             total, (unsigned)count, (int)x, (int)y, direction, outcome);
     record_dock_request(ctx->ftl, what, detail);
 }
 
@@ -1267,13 +1275,23 @@ static void context_request_show_tooltip(struct wl_client *client, struct wl_res
 
     woodland_dock_preview_show_tooltip(ctx->ftl->dock_preview, surface, anchor_x, anchor_y,
                                        (int)x, (int)y, direction);
-    if (woodland_dock_preview_is_active(ctx->ftl->dock_preview)) {
+    bool rendered = woodland_dock_preview_is_active(ctx->ftl->dock_preview);
+    if (rendered) {
         context_become_owner(ctx, false);
+    } else if (ctx->ftl->preview_owner) {
+        /* 锁屏/零尺寸门控把别人的 list（或自己的旧预览）隐藏了：
+         * 同步释放 owner 并补 leave，不能等下一次 motion 兜底——
+         * 光标层只在 popover active 时调 handle_motion，兜底跑不到。 */
+        context_release_owner(ctx->ftl->preview_owner);
     }
 
+    const char *outcome = rendered ? "popover rendered"
+                          : woodland_session_lock_is_locked(ctx->ftl->server)
+                              ? "ignored: session locked"
+                              : "popover hidden";
     char detail[128];
-    snprintf(detail, sizeof(detail), "show_tooltip at %d,%d dir=%u (popover rendered)",
-             (int)x, (int)y, direction);
+    snprintf(detail, sizeof(detail), "show_tooltip at %d,%d dir=%u (%s)", (int)x, (int)y,
+             direction, outcome);
     record_dock_request(ctx->ftl, "show_tooltip", detail);
 }
 
@@ -1524,13 +1542,9 @@ static bool dock_preview_motion(struct woodland_server *server, double lx, doubl
     if (!ftl || !ftl->dock_preview) {
         return false;
     }
-    if (!woodland_dock_preview_is_active(ftl->dock_preview)) {
-        /* popover 已被摘行摘空等路径收起：owner 状态一并清掉 */
-        if (ftl->preview_owner) {
-            context_release_owner(ftl->preview_owner);
-        }
-        return false;
-    }
+    /* owner 只在源头释放（摘空、tooltip 销毁、show 门控、锁屏、
+     * close/destroy）：光标层只在 popover active 时调到这里，
+     * 在这里写 !is_active 兜底是死代码，不留。 */
     bool inside = woodland_dock_preview_handle_motion(ftl->dock_preview, lx, ly);
     struct dock_context *owner = ftl->preview_owner;
     if (owner && ftl->preview_owner_is_list && inside != ftl->preview_pointer_inside) {
@@ -1570,6 +1584,32 @@ static bool dock_preview_button(struct woodland_server *server, uint32_t button,
     return false;
 }
 
+/* tooltip surface 被客户端销毁：popover 已不在屏上，同步释放 owner */
+static void dock_preview_tooltip_destroyed(void *data)
+{
+    struct woodland_proto_toplevel *ftl = data;
+    if (ftl && ftl->preview_owner &&
+        !woodland_dock_preview_is_active(ftl->dock_preview)) {
+        context_release_owner(ftl->preview_owner);
+    }
+}
+
+/*
+ * 锁屏落定时收起 popover 并释放 owner。
+ *
+ * 只靠锁屏期间的 cursor 输入 hide 不够：无指针输入地锁/解锁，
+ * 预览还活在锁屏场景下面，解锁就重现（tooltip 的 motion 还不
+ * 消费、更不会自收）。渲染期门控保留，锁屏期间的 show 仍拒绝。
+ */
+static void dock_preview_lock_changed(struct wl_listener *listener, void *data)
+{
+    struct woodland_proto_toplevel *ftl = wl_container_of(listener, ftl, lock_changed);
+    (void)data;
+    if (woodland_session_lock_is_locked(ftl->server)) {
+        dock_preview_hide(ftl->server);
+    }
+}
+
 /* ==================== 由编排层调用的入口 ==================== */
 
 bool woodland_proto_toplevel_init(struct woodland_proto *proto)
@@ -1588,6 +1628,7 @@ bool woodland_proto_toplevel_init(struct woodland_proto *proto)
     wl_list_init(&ftl->entries);
     wl_list_init(&ftl->contexts);
     wl_list_init(&ftl->output_watches);
+    wl_list_init(&ftl->lock_changed.link);
     /* 先挂上去：init 中途失败时 finish 也能把它收走 */
     proto->toplevel = ftl;
 
@@ -1595,6 +1636,13 @@ bool woodland_proto_toplevel_init(struct woodland_proto *proto)
     if (!ftl->dock_preview) {
         wlr_log(WLR_ERROR, "cannot allocate dock preview renderer");
         return false;
+    }
+    woodland_dock_preview_set_tooltip_destroyed_callback(ftl->dock_preview,
+                                                         dock_preview_tooltip_destroyed,
+                                                         ftl);
+    if (server->session_lock) {
+        woodland_listener_connect(&ftl->lock_changed, &server->session_lock->lock_changed,
+                                  dock_preview_lock_changed, "ftl.dock_preview_lock");
     }
 
     ftl->global = wl_global_create(server->display,
@@ -1652,6 +1700,10 @@ void woodland_proto_toplevel_finish(struct woodland_proto *proto)
         wl_list_remove(&ftl->view_unmapped.link);
         wl_list_remove(&ftl->view_changed.link);
         ftl->watching_views = false;
+    }
+    if (ftl->lock_changed.link.prev) {
+        wl_list_remove(&ftl->lock_changed.link);
+        wl_list_init(&ftl->lock_changed.link);
     }
 
     if (ftl->global) {

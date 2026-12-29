@@ -39,6 +39,16 @@ void woodland_dock_preview_destroy(struct woodland_dock_preview *dp);
 bool woodland_dock_preview_is_active(const struct woodland_dock_preview *dp);
 
 /**
+ * 登记 tooltip surface 被客户端销毁时的通知。
+ *
+ * 销毁后 popover 已不在屏上，协议层须据此同步释放 preview owner
+ * （补 leave、清 inside），不能等下一次 motion 兜底。callback 可为
+ * NULL（注销）。
+ */
+void woodland_dock_preview_set_tooltip_destroyed_callback(
+    struct woodland_dock_preview *dp, void (*callback)(void *data), void *data);
+
+/**
  * 显示一个垂直列表：views 里的窗口逐行显示应用图标 + 标题。
  *
  * anchor_x/anchor_y 是锚点 surface 的布局坐标（协议层负责解析），x/y 是
@@ -84,6 +94,10 @@ bool woodland_dock_preview_rect(const struct woodland_dock_preview *dp, int *x, 
 /**
  * 指针按下/释放：命中行则激活对应窗口，命中关闭按钮则发 close。
  * 返回 true 表示事件被 popover 消费。
+ *
+ * release 即使在 popover 已隐藏时也要路由到这里：press 被消费后
+ * 列表替换/隐藏/摘行只失效动作目标，匹配的 release 仍须吞掉，
+ * 否则下面客户端会收到无 press 的 release。
  */
 bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint32_t button,
                                          uint32_t state, double lx, double ly);

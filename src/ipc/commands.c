@@ -132,7 +132,7 @@ static const struct ipc_field_doc get_tree_fields[] = {
      "toplevels (int: mapped windows tracked), contexts (int: dock preview "
      "contexts), request_count (int), last_request (str|null), "
      "last_outcome (str|null), dock_request_count (int), "
-     "last_dock_request (str|null), dock_preview (str: rendered|hidden), "
+     "last_dock_request (str|null), dock_preview (str: rendered|idle), "
      "dock_preview_rows (int), dock_preview_owner (bool), "
      "dock_preview_pointer_inside (bool), "
      "dock_preview_x/y/width/height (int: popover rect, x/y -1 when hidden)"},

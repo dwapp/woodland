@@ -90,6 +90,14 @@ struct woodland_dock_preview {
     /* 按下时命中的行/控件：释放必须落在同一目标才执行动作。 */
     int press_row; /* -1 无按下记录 */
     bool press_close;
+    /* press 已被 popover 消费、release 还没到：与动作目标分开记。
+     * 列表替换/隐藏/摘行只失效目标（press_row=-1），不能连带丢掉
+     * release 消费——否则 release 落到下面客户端，收到无 press 的
+     * release，按键状态错位。预览已隐藏时 release 仍须路由到这里。 */
+    bool press_consumed;
+    /* tooltip surface 被客户端销毁时的通知（协议层据此释放 owner） */
+    void (*on_tooltip_destroyed)(void *data);
+    void *on_tooltip_destroyed_data;
 };
 
 /* ==================== 颜色/字体（复用 config） ==================== */
@@ -227,6 +235,12 @@ static void dp_tooltip_surface_destroy(struct wl_listener *listener, void *data)
     if (dp->tree) {
         wlr_scene_node_set_enabled(&dp->tree->node, false);
     }
+    /* popover 已不在屏上：通知协议层同步释放 owner，不能等下一次
+     * motion 兜底（光标层只在 popover active 时才调 handle_motion，
+     * 那个兜底分支根本跑不到）。 */
+    if (dp->on_tooltip_destroyed) {
+        dp->on_tooltip_destroyed(dp->on_tooltip_destroyed_data);
+    }
 }
 
 /* 清掉面板与 tooltip 的节点，但保留 tree（下次 show 复用） */
@@ -260,6 +274,7 @@ static void dp_clear_nodes(struct woodland_dock_preview *dp)
     }
     dp->row_count = 0;
     dp->hovered = -1;
+    /* 只失效动作目标；press_consumed 保留到匹配的 release 到达 */
     dp->press_row = -1;
     dp->press_close = false;
 }
@@ -293,6 +308,16 @@ void woodland_dock_preview_destroy(struct woodland_dock_preview *dp)
 bool woodland_dock_preview_is_active(const struct woodland_dock_preview *dp)
 {
     return dp && (dp->list_visible || dp->tooltip_visible);
+}
+
+void woodland_dock_preview_set_tooltip_destroyed_callback(
+    struct woodland_dock_preview *dp, void (*callback)(void *data), void *data)
+{
+    if (!dp) {
+        return;
+    }
+    dp->on_tooltip_destroyed = callback;
+    dp->on_tooltip_destroyed_data = data;
 }
 
 /* ==================== 布局测量与摆放 ==================== */
@@ -745,13 +770,11 @@ void woodland_dock_preview_show_tooltip(struct woodland_dock_preview *dp,
     dp->offset_y = y;
     dp->direction = direction;
     dp->list_visible = false;
-    dp->tooltip_visible = true;
+    dp->tooltip_visible = false;
     dp_ensure_tree(dp);
     if (!dp->tree) {
         return;
     }
-    wlr_scene_node_set_enabled(&dp->tree->node, true);
-    wlr_scene_node_raise_to_top(&dp->tree->node);
 
     dp_place(dp, anchor_x, anchor_y, x, y, direction, w, h);
 
@@ -759,6 +782,11 @@ void woodland_dock_preview_show_tooltip(struct woodland_dock_preview *dp,
     if (!dp->tooltip) {
         return;
     }
+    /* 节点真的建好才算显示：is_active 必须如实，协议层靠它决定
+     * owner 归属与诊断记录，不能先置 visible 再失败。 */
+    dp->tooltip_visible = true;
+    wlr_scene_node_set_enabled(&dp->tree->node, true);
+    wlr_scene_node_raise_to_top(&dp->tree->node);
     wlr_scene_node_set_position(&dp->tooltip->buffer->node, 0, 0);
     /* 客户端只画内容（文字），背景/边框由合成器画在 surface 之下 */
     dp_render_tooltip_frame(dp);
@@ -876,32 +904,42 @@ bool woodland_dock_preview_rect(const struct woodland_dock_preview *dp, int *x, 
 bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint32_t button,
                                          uint32_t state, double lx, double ly)
 {
-    if (!dp || !dp->list_visible) {
-        return false;
-    }
-    if (button != BTN_LEFT) {
+    if (!dp || button != BTN_LEFT) {
         return false;
     }
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        if (!dp->list_visible) {
+            return false;
+        }
         int close_idx = -1;
         if (dp_hit_close(dp, lx, ly, &close_idx)) {
             dp->press_row = close_idx;
             dp->press_close = true;
+            dp->press_consumed = true;
             return true;
         }
         int idx = dp_hit_row(dp, lx, ly);
         dp->press_row = idx;
         dp->press_close = false;
+        dp->press_consumed = idx >= 0;
         return idx >= 0;
     }
     /* RELEASED：只认按下时记录的目标，同行同控件释放才执行；
-     * 按下被 popover 消费时释放也消费，避免 release 漏给客户端错配。 */
+     * 按下被 popover 消费时释放也消费，避免 release 漏给客户端错配。
+     * 列表已被替换/隐藏/摘行时动作目标已失效（press_row=-1），但
+     * press_consumed 还在：这一发 release 仍须吞掉，且光标层在
+     * popover inactive 时也会把 release 路由到这里。 */
     int press_row = dp->press_row;
     bool press_close = dp->press_close;
+    bool press_consumed = dp->press_consumed;
     dp->press_row = -1;
     dp->press_close = false;
-    if (press_row < 0) {
+    dp->press_consumed = false;
+    if (!press_consumed) {
         return false;
+    }
+    if (press_row < 0 || !dp->list_visible) {
+        return true;
     }
     if (press_close) {
         int close_idx = -1;
@@ -949,7 +987,8 @@ bool woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
         dp->rows[i].icon = NULL;
     }
     dp->row_count = write;
-    /* 行序变了，hover/press 下标不再可信 */
+    /* 行序变了，hover/press 下标不再可信；press_consumed 保留，
+     * 匹配的 release 仍须吞掉（见 press_consumed 注释） */
     dp->hovered = -1;
     dp->press_row = -1;
     dp->press_close = false;
