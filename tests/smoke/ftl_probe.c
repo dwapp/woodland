@@ -63,6 +63,7 @@ static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm_base;
 static struct wl_seat *seat;
+static struct wl_pointer *pointer;
 static struct wl_output *output;
 static struct treeland_foreign_toplevel_manager_v3 *manager;
 static struct treeland_foreign_toplevel_handle_v3 *handle;
@@ -390,6 +391,71 @@ static const struct xdg_toplevel_listener toplevel_listener = {
     .wm_capabilities = toplevel_wm_capabilities,
 };
 
+/*
+ * 指针按钮观测：dock preview 的 press/release 匹配靠它断言——被 popover
+ * 消费的 press，其 release 不能漏到窗口客户端（否则客户端按键状态错位）；
+ * 预览外正常点击则 press/release 都应到达（对照组）。
+ */
+static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy)
+{
+    (void)data;
+    (void)p;
+    (void)serial;
+    (void)surface;
+    (void)sx;
+    (void)sy;
+}
+
+static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface)
+{
+    (void)data;
+    (void)p;
+    (void)serial;
+    (void)surface;
+}
+
+static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time,
+                           wl_fixed_t sx, wl_fixed_t sy)
+{
+    (void)data;
+    (void)p;
+    (void)time;
+    (void)sx;
+    (void)sy;
+}
+
+static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial,
+                           uint32_t time, uint32_t button, uint32_t state)
+{
+    (void)data;
+    (void)p;
+    (void)serial;
+    (void)time;
+    printf("POINTER_BUTTON button=%u state=%s\n", button,
+           state == WL_POINTER_BUTTON_STATE_PRESSED ? "pressed" : "released");
+    fflush(stdout);
+}
+
+static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time,
+                         uint32_t axis, wl_fixed_t value)
+{
+    (void)data;
+    (void)p;
+    (void)time;
+    (void)axis;
+    (void)value;
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter,
+    .leave = pointer_leave,
+    .motion = pointer_motion,
+    .button = pointer_button,
+    .axis = pointer_axis,
+};
+
 static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
                             const char *interface, uint32_t version)
 {
@@ -402,8 +468,11 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         wm_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(wm_base, &wm_base_listener, NULL);
     } else if (strcmp(interface, wl_seat_interface.name) == 0) {
-        /* v1 就够：activate 只要一个 wl_seat 对象，用不上它的任何事件 */
+        /* v1 就够：activate 只要一个 wl_seat 对象；pointer 只观测按钮事件，
+         * 断言 dock preview 消费的 press/release 不漏到窗口客户端 */
         seat = wl_registry_bind(reg, name, &wl_seat_interface, 1);
+        pointer = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(pointer, &pointer_listener, NULL);
     } else if (strcmp(interface, wl_output_interface.name) == 0) {
         /*
          * 绑 wl_output 是为了让 output_enter 有对象可发：协议规定 enter 的
