@@ -192,6 +192,9 @@ struct woodland_dock_preview_ops {
     /** 指针按下/释放：命中行/关闭按钮时返回 true 并消费事件。 */
     bool (*handle_button)(struct woodland_server *server, uint32_t button, uint32_t state,
                           double lx, double ly);
+    /** 新的左键 press 到达：清掉上一对可能残留的被消费 press 记账，
+     * 不消费事件（release 被快捷键捕获/设备拔掉时防误吞下一次 release）。 */
+    void (*reset_press)(struct woodland_server *server);
 };
 
 struct woodland_hooks {

@@ -103,6 +103,17 @@ bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint3
                                          uint32_t state, double lx, double ly);
 
 /**
+ * 清掉被消费 press 的记账（不消费任何事件）。
+ *
+ * 光标层在每个 BTN_LEFT press 到达时先调它：新 press 开启新配对，
+ * 上一对的 release 若被快捷键捕获吃掉、或设备拔掉而永远没到，
+ * 残留的 press_consumed 会误吞这次点击的 release。不能只靠
+ * handle_button 的 PRESSED 分支清——popover 隐藏时 press 根本
+ * 不路由到 handle_button。
+ */
+void woodland_dock_preview_reset_press(struct woodland_dock_preview *dp);
+
+/**
  * 窗口已 unmap：若在列表里，从 popover 中摘掉。
  *
  * 返回 true 表示摘行后列表已空、popover 已被收起——协议层须据此同步释放

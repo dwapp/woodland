@@ -1266,6 +1266,14 @@ static void context_request_show_tooltip(struct wl_client *client, struct wl_res
         record_dock_request(ctx->ftl, "show_tooltip", "ignored: anchor has no scene buffer");
         return;
     }
+    if ((surface->current.width <= 0 || surface->current.height <= 0) &&
+        ctx->ftl->preview_owner && ctx->ftl->preview_owner != ctx) {
+        /* 零尺寸 tooltip 的语义是收起 popover，但非 owner 不能收
+         * 别人的预览（镜像 context_request_preview 的空列表守卫） */
+        record_dock_request(ctx->ftl, "show_tooltip",
+                            "ignored: empty tooltip from non-owner context");
+        return;
+    }
 
     ctx->tooltip_visible = true;
     ctx->preview_visible = false;
@@ -1584,6 +1592,14 @@ static bool dock_preview_button(struct woodland_server *server, uint32_t button,
     return false;
 }
 
+static void dock_preview_reset_press(struct woodland_server *server)
+{
+    struct woodland_proto_toplevel *ftl = server ? server->proto->toplevel : NULL;
+    if (ftl && ftl->dock_preview) {
+        woodland_dock_preview_reset_press(ftl->dock_preview);
+    }
+}
+
 /* tooltip surface 被客户端销毁：popover 已不在屏上，同步释放 owner */
 static void dock_preview_tooltip_destroyed(void *data)
 {
@@ -1681,6 +1697,7 @@ bool woodland_proto_toplevel_init(struct woodland_proto *proto)
         .active = dock_preview_active,
         .handle_motion = dock_preview_motion,
         .handle_button = dock_preview_button,
+        .reset_press = dock_preview_reset_press,
         .hide = dock_preview_hide,
     };
     server->hooks.dock_preview = &dock_preview_ops;

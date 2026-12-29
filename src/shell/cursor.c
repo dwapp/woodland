@@ -421,6 +421,18 @@ static void server_cursor_motion_absolute(struct wl_listener *listener, void *da
 void woodland_cursor_handle_button(struct woodland_server *server, uint32_t time_msec,
                                    uint32_t button, enum wl_pointer_button_state state)
 {
+    /*
+     * 新的左键 press 开启新配对：先清 dock preview 上一对可能残留的
+     * 被消费 press 记账。上一对的 release 若被下面的快捷键捕获吃掉、
+     * 或设备拔掉而永远没到，残留会误吞这次点击的 release（客户端
+     * 按钮卡死）。必须在快捷键捕获之前清——这次 press 就算被捕获
+     * 消费，配对也归捕获，残留照样该清。命中行的 press 随后在
+     * popover 分支重新记账，不受影响。
+     */
+    if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED &&
+        server->hooks.dock_preview && server->hooks.dock_preview->reset_press) {
+        server->hooks.dock_preview->reset_press(server);
+    }
     /* 一次性快捷键捕获：pointer button 以 interrupted 终止它，事件被消费 */
     if (server->hooks.shortcut && server->hooks.shortcut->pointer &&
         server->hooks.shortcut->pointer(server)) {

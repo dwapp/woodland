@@ -908,6 +908,12 @@ bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint3
         return false;
     }
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
+        /* 新 press 永远开启新配对：上一对的 release 若被快捷键捕获
+         * 吃掉或设备拔掉而没到这里，残留记账必须先清，否则这次
+         * 点击的 release 会被误吞、客户端按钮卡死。 */
+        dp->press_row = -1;
+        dp->press_close = false;
+        dp->press_consumed = false;
         if (!dp->list_visible) {
             return false;
         }
@@ -954,6 +960,16 @@ bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint3
         woodland_focus_view(dp->rows[idx].view, true);
     }
     return true;
+}
+
+void woodland_dock_preview_reset_press(struct woodland_dock_preview *dp)
+{
+    if (!dp) {
+        return;
+    }
+    dp->press_row = -1;
+    dp->press_close = false;
+    dp->press_consumed = false;
 }
 
 bool woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
