@@ -208,6 +208,15 @@ expect '.toplevel_manager.dock_preview != "rendered"' "popover must be gone afte
     || smoke_fail "compositor crashed or self_check failed after tooltip-close"
 stop_probe
 
+echo "== tooltip surface 销毁（不 close）：owner 同步释放 =="
+scenario tooltip-destroy tooltip-destroy
+expect_probe '^TOOLTIP_DESTROYED' "tooltip-destroy op must run"
+expect '.toplevel_manager.dock_preview != "rendered"' "popover must be gone after tooltip destroy"
+# 全程没有 pointer_move：owner 不能等 motion 兜底
+expect '.toplevel_manager.dock_preview_owner == false' "owner must be released on tooltip destroy"
+expect '.toplevel_manager.dock_preview_pointer_inside == false' "inside flag must clear with owner"
+stop_probe
+
 echo "== enter/leave：指针进出预览区发事件，矩形外 motion 不被吞 =="
 scenario dock-enter show
 expect '.toplevel_manager.dock_preview == "rendered"' "preview must render"
@@ -282,6 +291,46 @@ fi
 sleep 0.3
 expect_probe '^POINTER_BUTTON .*state=pressed' "click outside preview must reach the client (press)"
 expect_probe '^POINTER_BUTTON .*state=released' "click outside preview must reach the client (release)"
+stop_probe
+
+echo "== press 被消费后预览隐藏：release 不得漏给窗口客户端 =="
+scenario dock-press-hide show-close-delayed 2000
+expect '.toplevel_manager.dock_preview == "rendered"' "preview must render"
+PX=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_x')
+PY=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_y')
+ROW_Y=$((PY + 6 + 15))
+BODY_X=$((PX + 40))
+CX=$(echo "$TREE" | jq -r '.views[0].content[0]')
+CY=$(echo "$TREE" | jq -r '.views[0].content[1]')
+CW=$(echo "$TREE" | jq -r '.views[0].content[2]')
+CH=$(echo "$TREE" | jq -r '.views[0].content[3]')
+OUT_X=$((CX + CW / 2))
+OUT_Y=$((CY + CH / 2))
+# 按住行（press 被 popover 消费），等探针定时 close 把预览收起
+"$WCTL" -s "$SOCK" pointer_move "$BODY_X" "$ROW_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+_i=0
+while [ "$_i" -lt 100 ]; do
+    TREE=$("$WCTL" -s "$SOCK" get_tree)
+    [ "$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview')" != "rendered" ] && break
+    sleep 0.05; _i=$((_i+1))
+done
+expect '.toplevel_manager.dock_preview != "rendered"' "preview must hide after delayed close"
+expect '.toplevel_manager.dock_preview_owner == false' "owner must be released on close"
+# 预览已隐藏，此时在窗口上松手：release 仍归 popover 收尾，不得漏给客户端
+"$WCTL" -s "$SOCK" pointer_move "$OUT_X" "$OUT_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+if grep -q '^POINTER_BUTTON' "$PROBE_OUT"; then
+    cat "$PROBE_OUT" >&2
+    smoke_fail "release after preview hid must not leak to the client (unmatched release)"
+fi
+# 对照组：随后正常点击，press/release 都应到达
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+expect_probe '^POINTER_BUTTON .*state=pressed' "click after hidden preview must reach the client (press)"
+expect_probe '^POINTER_BUTTON .*state=released' "click after hidden preview must reach the client (release)"
 stop_probe
 
 echo "== 重复 identifier：去重成一行 =="
