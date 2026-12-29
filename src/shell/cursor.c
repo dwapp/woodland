@@ -212,6 +212,9 @@ void woodland_cursor_process_motion(struct woodland_server *server, uint32_t tim
 {
     if (woodland_session_lock_is_locked(server)) {
         woodland_window_menu_hide(server);
+        if (server->hooks.dock_preview) {
+            server->hooks.dock_preview->hide(server);
+        }
         woodland_multitask_view_close(server, false);
         if (server->cursor_mode != WOODLAND_CURSOR_PASSTHROUGH) {
             woodland_cursor_reset_mode(server);
@@ -241,9 +244,12 @@ void woodland_cursor_process_motion(struct woodland_server *server, uint32_t tim
         wlr_seat_pointer_notify_clear_focus(server->seat);
         return;
     }
-    /* dock preview popover 正显示时，悬停归它（列表行高亮），不给窗口/SSD */
-    if (server->hooks.dock_preview && server->hooks.dock_preview->active(server)) {
-        server->hooks.dock_preview->handle_motion(server, server->cursor->x, server->cursor->y);
+    /* dock preview popover：指针在矩形内时悬停归它（列表行高亮）；
+     * 矩形外不消费，继续正常命中测试——关闭时机由 dock 客户端控制
+     * （Treeland #1903），它必须能观察到指针离开。 */
+    if (server->hooks.dock_preview && server->hooks.dock_preview->active(server) &&
+        server->hooks.dock_preview->handle_motion(server, server->cursor->x,
+                                                  server->cursor->y)) {
         woodland_cursor_set(server, "default");
         ssd_update_hover(server, NULL, WOODLAND_SSD_NONE);
         if (server->seat) {
@@ -415,13 +421,39 @@ static void server_cursor_motion_absolute(struct wl_listener *listener, void *da
 void woodland_cursor_handle_button(struct woodland_server *server, uint32_t time_msec,
                                    uint32_t button, enum wl_pointer_button_state state)
 {
+    /*
+     * 新的左键 press 开启新配对：先清 dock preview 上一对可能残留的
+     * 被消费 press 记账。上一对的 release 若被下面的快捷键捕获吃掉、
+     * 或设备拔掉而永远没到，残留会误吞这次点击的 release（客户端
+     * 按钮卡死）。必须在快捷键捕获之前清——这次 press 就算被捕获
+     * 消费，配对也归捕获，残留照样该清。命中行的 press 随后在
+     * popover 分支重新记账，不受影响。
+     */
+    if (button == BTN_LEFT && state == WL_POINTER_BUTTON_STATE_PRESSED &&
+        server->hooks.dock_preview && server->hooks.dock_preview->reset_press) {
+        server->hooks.dock_preview->reset_press(server);
+    }
     /* 一次性快捷键捕获：pointer button 以 interrupted 终止它，事件被消费 */
     if (server->hooks.shortcut && server->hooks.shortcut->pointer &&
         server->hooks.shortcut->pointer(server)) {
         return;
     }
+    /*
+     * dock preview 消费过的 press，其 release 归它收尾——哪怕列表已被
+     * 替换/隐藏/摘行、甚至已经锁屏。必须在锁屏与各浮层分支之前问：
+     * 否则 release 落到锁屏/窗口客户端，收到无 press 的 release。
+     * press 没被它消费时钩子返回 false，照常往下走。
+     */
+    if (state == WL_POINTER_BUTTON_STATE_RELEASED && server->hooks.dock_preview &&
+        server->hooks.dock_preview->handle_button(server, button, state,
+                                                  server->cursor->x, server->cursor->y)) {
+        return;
+    }
     if (woodland_session_lock_is_locked(server)) {
         woodland_window_menu_hide(server);
+        if (server->hooks.dock_preview) {
+            server->hooks.dock_preview->hide(server);
+        }
         woodland_multitask_view_close(server, false);
         double sx = 0, sy = 0;
         struct wlr_surface *surface = NULL;
@@ -461,7 +493,8 @@ void woodland_cursor_handle_button(struct woodland_server *server, uint32_t time
             return;
         }
     }
-    /* dock preview popover：命中行/关闭按钮时消费，不穿透到窗口/SSD */
+    /* dock preview popover：press 命中行/关闭按钮时消费，不穿透到窗口/SSD
+     * （release 已在函数头路由给它收尾，这里只剩 press） */
     if (server->hooks.dock_preview && server->hooks.dock_preview->active(server)) {
         if (server->hooks.dock_preview->handle_button(server, button, state,
                                                       server->cursor->x, server->cursor->y)) {

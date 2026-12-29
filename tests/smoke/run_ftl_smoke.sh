@@ -41,7 +41,7 @@ smoke_cleanup() {
     rm -rf "$XDG_RUNTIME_DIR"
 }
 
-smoke_start_compositor --self-check --trace
+smoke_start_compositor --self-check --trace --debug-ctl
 
 wait_view_count() {
     "$WCTL" -s "$SOCK" -t 5000 wait view_count count="$1" >/dev/null 2>&1
@@ -206,6 +206,193 @@ expect '.toplevel_manager.dock_preview != "rendered"' "popover must be gone afte
 # 合成器还活着、自检通过 = 没有在 close 路径上崩溃
 "$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
     || smoke_fail "compositor crashed or self_check failed after tooltip-close"
+stop_probe
+
+echo "== tooltip surface 销毁（不 close）：owner 同步释放 =="
+scenario tooltip-destroy tooltip-destroy
+expect_probe '^TOOLTIP_DESTROYED' "tooltip-destroy op must run"
+expect '.toplevel_manager.dock_preview != "rendered"' "popover must be gone after tooltip destroy"
+# 全程没有 pointer_move：owner 不能等 motion 兜底
+expect '.toplevel_manager.dock_preview_owner == false' "owner must be released on tooltip destroy"
+expect '.toplevel_manager.dock_preview_pointer_inside == false' "inside flag must clear with owner"
+stop_probe
+
+echo "== enter/leave：指针进出预览区发事件，矩形外 motion 不被吞 =="
+scenario dock-enter show
+expect '.toplevel_manager.dock_preview == "rendered"' "preview must render"
+expect '.toplevel_manager.dock_preview_rows == 1' "one row expected"
+PX=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_x')
+PY=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_y')
+PW=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_width')
+PH=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_height')
+"$WCTL" -s "$SOCK" pointer_move $((PX + PW / 2)) $((PY + PH / 2)) >/dev/null
+sleep 0.3
+expect_probe '^PREVIEW_ENTER' "pointer entering preview must send enter"
+TREE=$("$WCTL" -s "$SOCK" get_tree)
+expect '.toplevel_manager.dock_preview_pointer_inside == true' "inside flag must be set"
+"$WCTL" -s "$SOCK" pointer_move 1270 700 >/dev/null
+sleep 0.3
+expect_probe '^PREVIEW_LEAVE' "pointer leaving preview must send leave"
+TREE=$("$WCTL" -s "$SOCK" get_tree)
+expect '.toplevel_manager.dock_preview_pointer_inside == false' "inside flag must clear"
+stop_probe
+
+echo "== press/release 匹配：滑到别的控件松手不误触发，被吞的 press 对称吞 release =="
+scenario dock-press show
+expect '.toplevel_manager.dock_preview == "rendered"' "preview must render"
+expect '.toplevel_manager.dock_preview_rows == 1' "one row expected"
+PX=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_x')
+PY=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_y')
+PW=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_width')
+# 行几何与 dock_preview.c 常量对齐：padding 6、行高 30、关闭按钮靠右 24 宽
+ROW_Y=$((PY + 6 + 15))
+BODY_X=$((PX + 40))
+CLOSE_X=$((PX + PW - 6 - 12))
+# 窗口内容中心：预览矩形外、探针窗口内（对照组点击落点）
+CX=$(echo "$TREE" | jq -r '.views[0].content[0]')
+CY=$(echo "$TREE" | jq -r '.views[0].content[1]')
+CW=$(echo "$TREE" | jq -r '.views[0].content[2]')
+CH=$(echo "$TREE" | jq -r '.views[0].content[3]')
+OUT_X=$((CX + CW / 2))
+OUT_Y=$((CY + CH / 2))
+# 1) 按住行标题滑到关闭按钮松手：不得关窗
+"$WCTL" -s "$SOCK" pointer_move "$BODY_X" "$ROW_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+"$WCTL" -s "$SOCK" pointer_move "$CLOSE_X" "$ROW_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+if grep -q '^CLOSE' "$PROBE_OUT"; then
+    smoke_fail "press on row body, release on close button must not close the window"
+fi
+wait_view_count 1 || smoke_fail "window must survive press-body/release-close"
+# 2) 按住关闭按钮滑回行标题松手：不得关窗
+"$WCTL" -s "$SOCK" pointer_move "$CLOSE_X" "$ROW_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+"$WCTL" -s "$SOCK" pointer_move "$BODY_X" "$ROW_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+if grep -q '^CLOSE' "$PROBE_OUT"; then
+    smoke_fail "press on close button, release on row body must not close the window"
+fi
+wait_view_count 1 || smoke_fail "window must survive press-close/release-body"
+# 3) 被 popover 消费的 press，release 在预览外松手也不得漏给窗口客户端
+"$WCTL" -s "$SOCK" pointer_move "$BODY_X" "$ROW_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+"$WCTL" -s "$SOCK" pointer_move "$OUT_X" "$OUT_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+if grep -q '^POINTER_BUTTON' "$PROBE_OUT"; then
+    cat "$PROBE_OUT" >&2
+    smoke_fail "consumed press must consume its release (no button event may leak to the client)"
+fi
+# 4) 对照组：预览外正常点击，press/release 都应到达窗口客户端
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+expect_probe '^POINTER_BUTTON .*state=pressed' "click outside preview must reach the client (press)"
+expect_probe '^POINTER_BUTTON .*state=released' "click outside preview must reach the client (release)"
+stop_probe
+
+echo "== press 被消费后预览隐藏：release 不得漏给窗口客户端 =="
+scenario dock-press-hide show-close-delayed 2000
+expect '.toplevel_manager.dock_preview == "rendered"' "preview must render"
+PX=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_x')
+PY=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_y')
+ROW_Y=$((PY + 6 + 15))
+BODY_X=$((PX + 40))
+CX=$(echo "$TREE" | jq -r '.views[0].content[0]')
+CY=$(echo "$TREE" | jq -r '.views[0].content[1]')
+CW=$(echo "$TREE" | jq -r '.views[0].content[2]')
+CH=$(echo "$TREE" | jq -r '.views[0].content[3]')
+OUT_X=$((CX + CW / 2))
+OUT_Y=$((CY + CH / 2))
+# 按住行（press 被 popover 消费），等探针定时 close 把预览收起
+"$WCTL" -s "$SOCK" pointer_move "$BODY_X" "$ROW_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+_i=0
+while [ "$_i" -lt 100 ]; do
+    TREE=$("$WCTL" -s "$SOCK" get_tree)
+    [ "$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview')" != "rendered" ] && break
+    sleep 0.05; _i=$((_i+1))
+done
+expect '.toplevel_manager.dock_preview != "rendered"' "preview must hide after delayed close"
+expect '.toplevel_manager.dock_preview_owner == false' "owner must be released on close"
+# 预览已隐藏，此时在窗口上松手：release 仍归 popover 收尾，不得漏给客户端
+"$WCTL" -s "$SOCK" pointer_move "$OUT_X" "$OUT_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+if grep -q '^POINTER_BUTTON' "$PROBE_OUT"; then
+    cat "$PROBE_OUT" >&2
+    smoke_fail "release after preview hid must not leak to the client (unmatched release)"
+fi
+# 对照组：随后正常点击，press/release 都应到达
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+expect_probe '^POINTER_BUTTON .*state=pressed' "click after hidden preview must reach the client (press)"
+expect_probe '^POINTER_BUTTON .*state=released' "click after hidden preview must reach the client (release)"
+stop_probe
+
+echo "== press 被消费后 release 永不到达：下一次点击不得丢 release =="
+# 模拟 release 被快捷键捕获吃掉/设备拔掉：按住行（press 被 popover
+# 消费）、预览定时 close 隐藏后不松手，直接在窗口上再 press+release。
+# 新 press 开启新配对，残留记账不得误吞这次点击的 release。
+scenario dock-press-stale show-close-delayed 2000
+expect '.toplevel_manager.dock_preview == "rendered"' "preview must render"
+PX=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_x')
+PY=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_y')
+ROW_Y=$((PY + 6 + 15))
+BODY_X=$((PX + 40))
+CX=$(echo "$TREE" | jq -r '.views[0].content[0]')
+CY=$(echo "$TREE" | jq -r '.views[0].content[1]')
+CW=$(echo "$TREE" | jq -r '.views[0].content[2]')
+CH=$(echo "$TREE" | jq -r '.views[0].content[3]')
+OUT_X=$((CX + CW / 2))
+OUT_Y=$((CY + CH / 2))
+"$WCTL" -s "$SOCK" pointer_move "$BODY_X" "$ROW_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+_i=0
+while [ "$_i" -lt 100 ]; do
+    TREE=$("$WCTL" -s "$SOCK" get_tree)
+    [ "$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview')" != "rendered" ] && break
+    sleep 0.05; _i=$((_i+1))
+done
+expect '.toplevel_manager.dock_preview != "rendered"' "preview must hide after delayed close"
+# 不补 release（上一对的 release 永不到达），直接在窗口上新点击
+"$WCTL" -s "$SOCK" pointer_move "$OUT_X" "$OUT_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+expect_probe '^POINTER_BUTTON .*state=pressed' "click after missed release must reach the client (press)"
+expect_probe '^POINTER_BUTTON .*state=released' "stale consumed press must not swallow the next click release"
+stop_probe
+
+echo "== 重复 identifier：去重成一行 =="
+scenario dock-dup show-dup
+expect '.toplevel_manager.dock_preview == "rendered"' "dup preview must render"
+expect '.toplevel_manager.dock_preview_rows == 1' "duplicate identifiers must dedupe to one row"
+stop_probe
+
+echo "== 重复 identifier 后 unmap：摘干净不 UAF =="
+# unmap 后 view_count 语义不确定，不走 scenario() 的等待，手动起探针
+PROBE_OUT="$XDG_RUNTIME_DIR/probe.dock-dup-unmap.log"
+"$PROBE" --hold 4000 show-dup-unmap >"$PROBE_OUT" 2>&1 &
+probe_pid=$!
+_i=0
+while [ "$_i" -lt 200 ]; do
+    grep -q '^OPS_DONE' "$PROBE_OUT" 2>/dev/null && break
+    sleep 0.05; _i=$((_i+1))
+done
+TREE=$("$WCTL" -s "$SOCK" get_tree)
+expect_probe '^DUP_UNMAPPED' "dup-unmap op must run"
+expect '.toplevel_manager.dock_preview != "rendered"' "popover must hide after unmap"
+# 摘空收起 popover 时 owner 必须同步释放，不等下一次 motion 兜底：
+# 这里全程没有 pointer_move，owner/inside 仍须已清
+expect '.toplevel_manager.dock_preview_owner == false' "owner must be released when rows empty out"
+expect '.toplevel_manager.dock_preview_pointer_inside == false' "inside flag must clear with owner"
+"$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "compositor crashed or self_check failed after dup-unmap"
+# 窗口已 unmap，stop_probe 的 view_count 等待按 0 走
 stop_probe
 
 echo "== close：请求转发给客户端 =="

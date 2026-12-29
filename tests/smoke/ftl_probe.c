@@ -63,6 +63,7 @@ static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm_base;
 static struct wl_seat *seat;
+static struct wl_pointer *pointer;
 static struct wl_output *output;
 static struct treeland_foreign_toplevel_manager_v3 *manager;
 static struct treeland_foreign_toplevel_handle_v3 *handle;
@@ -95,6 +96,16 @@ static size_t state_len;
 static uint32_t outputs;
 static uint32_t done_count;
 static int closed;
+/* show-close-delayed：到点后发 context close（脚本在此期间按住预览行，
+ * 验证 press 被消费后预览隐藏、release 不漏给窗口客户端） */
+static long delayed_close_at_ms; /* CLOCK_MONOTONIC 毫秒，0 = 无 */
+
+static long now_ms(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
+}
 
 static const struct xdg_wm_base_listener wm_base_listener;
 static const struct treeland_foreign_toplevel_manager_v3_listener manager_listener;
@@ -163,6 +174,15 @@ static int pump(int ms)
         /* 返回值是"分发了几个事件"，不是 0/1：只看是否 < 0 */
         if (wl_display_dispatch_pending(display) < 0) {
             return -1;
+        }
+        if (delayed_close_at_ms && now_ms() >= delayed_close_at_ms) {
+            delayed_close_at_ms = 0;
+            if (dock_ctx) {
+                treeland_dock_preview_context_v3_close(dock_ctx);
+                wl_display_flush(display);
+            }
+            printf("PREVIEW_CLOSED\n");
+            fflush(stdout);
         }
         if (wl_display_get_error(display) != 0) {
             return -1;
@@ -390,6 +410,71 @@ static const struct xdg_toplevel_listener toplevel_listener = {
     .wm_capabilities = toplevel_wm_capabilities,
 };
 
+/*
+ * 指针按钮观测：dock preview 的 press/release 匹配靠它断言——被 popover
+ * 消费的 press，其 release 不能漏到窗口客户端（否则客户端按键状态错位）；
+ * 预览外正常点击则 press/release 都应到达（对照组）。
+ */
+static void pointer_enter(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface, wl_fixed_t sx, wl_fixed_t sy)
+{
+    (void)data;
+    (void)p;
+    (void)serial;
+    (void)surface;
+    (void)sx;
+    (void)sy;
+}
+
+static void pointer_leave(void *data, struct wl_pointer *p, uint32_t serial,
+                          struct wl_surface *surface)
+{
+    (void)data;
+    (void)p;
+    (void)serial;
+    (void)surface;
+}
+
+static void pointer_motion(void *data, struct wl_pointer *p, uint32_t time,
+                           wl_fixed_t sx, wl_fixed_t sy)
+{
+    (void)data;
+    (void)p;
+    (void)time;
+    (void)sx;
+    (void)sy;
+}
+
+static void pointer_button(void *data, struct wl_pointer *p, uint32_t serial,
+                           uint32_t time, uint32_t button, uint32_t state)
+{
+    (void)data;
+    (void)p;
+    (void)serial;
+    (void)time;
+    printf("POINTER_BUTTON button=%u state=%s\n", button,
+           state == WL_POINTER_BUTTON_STATE_PRESSED ? "pressed" : "released");
+    fflush(stdout);
+}
+
+static void pointer_axis(void *data, struct wl_pointer *p, uint32_t time,
+                         uint32_t axis, wl_fixed_t value)
+{
+    (void)data;
+    (void)p;
+    (void)time;
+    (void)axis;
+    (void)value;
+}
+
+static const struct wl_pointer_listener pointer_listener = {
+    .enter = pointer_enter,
+    .leave = pointer_leave,
+    .motion = pointer_motion,
+    .button = pointer_button,
+    .axis = pointer_axis,
+};
+
 static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
                             const char *interface, uint32_t version)
 {
@@ -402,8 +487,11 @@ static void registry_global(void *data, struct wl_registry *reg, uint32_t name,
         wm_base = wl_registry_bind(reg, name, &xdg_wm_base_interface, 1);
         xdg_wm_base_add_listener(wm_base, &wm_base_listener, NULL);
     } else if (strcmp(interface, wl_seat_interface.name) == 0) {
-        /* v1 就够：activate 只要一个 wl_seat 对象，用不上它的任何事件 */
+        /* v1 就够：activate 只要一个 wl_seat 对象；pointer 只观测按钮事件，
+         * 断言 dock preview 消费的 press/release 不漏到窗口客户端 */
         seat = wl_registry_bind(reg, name, &wl_seat_interface, 1);
+        pointer = wl_seat_get_pointer(seat);
+        wl_pointer_add_listener(pointer, &pointer_listener, NULL);
     } else if (strcmp(interface, wl_output_interface.name) == 0) {
         /*
          * 绑 wl_output 是为了让 output_enter 有对象可发：协议规定 enter 的
@@ -496,6 +584,29 @@ static int wait_ready(int need_handle, int timeout_ms)
     return -1;
 }
 
+static void handle_preview_enter(void *data,
+                                 struct treeland_dock_preview_context_v3 *ctx)
+{
+    (void)data;
+    (void)ctx;
+    printf("PREVIEW_ENTER\n");
+    fflush(stdout);
+}
+
+static void handle_preview_leave(void *data,
+                                 struct treeland_dock_preview_context_v3 *ctx)
+{
+    (void)data;
+    (void)ctx;
+    printf("PREVIEW_LEAVE\n");
+    fflush(stdout);
+}
+
+static const struct treeland_dock_preview_context_v3_listener dock_ctx_listener = {
+    .enter = handle_preview_enter,
+    .leave = handle_preview_leave,
+};
+
 static void do_show(uint32_t ident, int use_own)
 {
     uint32_t ids[1];
@@ -524,6 +635,22 @@ static void do_show_list(uint32_t ident, int use_own)
     }
     treeland_dock_preview_context_v3_show_list(
         dock_ctx, &array, 10, 20, TREELAND_DOCK_PREVIEW_CONTEXT_V3_DIRECTION_BOTTOM);
+    wl_array_release(&array);
+    pump(100);
+}
+
+/* 重复 identifier：同一 id 发两次，服务端应去重成一行 */
+static void do_show_dup(void)
+{
+    uint32_t ids[2] = {identifier, identifier};
+    struct wl_array array;
+    wl_array_init(&array);
+    uint32_t *slot = wl_array_add(&array, sizeof(ids));
+    if (slot) {
+        memcpy(slot, ids, sizeof(ids));
+    }
+    treeland_dock_preview_context_v3_show(dock_ctx, &array, 10, 20,
+                                          TREELAND_DOCK_PREVIEW_CONTEXT_V3_DIRECTION_BOTTOM);
     wl_array_release(&array);
     pump(100);
 }
@@ -636,9 +763,12 @@ int main(int argc, char *argv[])
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "show") == 0 || strcmp(argv[i], "show-list") == 0 ||
             strcmp(argv[i], "tooltip-empty") == 0 || strcmp(argv[i], "tooltip") == 0 ||
-            strcmp(argv[i], "tooltip-close") == 0) {
+            strcmp(argv[i], "tooltip-close") == 0 || strcmp(argv[i], "tooltip-destroy") == 0 ||
+            strcmp(argv[i], "show-dup") == 0 || strcmp(argv[i], "show-dup-unmap") == 0 ||
+            strcmp(argv[i], "show-close-delayed") == 0) {
             dock_ctx =
                 treeland_foreign_toplevel_manager_v3_get_dock_preview_context(manager, surface);
+            treeland_dock_preview_context_v3_add_listener(dock_ctx, &dock_ctx_listener, NULL);
             break;
         }
     }
@@ -658,6 +788,26 @@ int main(int argc, char *argv[])
             } else {
                 do_show(0, 1);
             }
+        } else if (strcmp(argv[i], "show-dup") == 0) {
+            do_show_dup();
+        } else if (strcmp(argv[i], "show-dup-unmap") == 0) {
+            /* 重复 id 显示后窗口 unmap：残留行读已释放 view 是 UAF，
+             * 服务端应摘干净并收起 popover */
+            do_show_dup();
+            wl_surface_attach(surface, NULL, 0, 0);
+            wl_surface_commit(surface);
+            wl_display_flush(display);
+            pump(200);
+            printf("DUP_UNMAPPED\n");
+            fflush(stdout);
+        } else if (strcmp(argv[i], "show-close-delayed") == 0) {
+            /* 显示预览，N 毫秒后 close context：脚本在此期间按住行，
+             * 预览隐藏后松手，release 不得漏给窗口客户端 */
+            long delay = (i + 1 < argc) ? atol(argv[++i]) : 1500;
+            do_show(0, 1);
+            delayed_close_at_ms = now_ms() + delay;
+            printf("SHOW_CLOSE_DELAYED %ld\n", delay);
+            fflush(stdout);
         } else if (strcmp(argv[i], "show-list") == 0) {
             /* show_list：v2 请求，与 show 一样预览自己的窗口（列表呈现） */
             do_show_list(0, 1);
@@ -713,6 +863,27 @@ int main(int argc, char *argv[])
             wl_display_flush(display);
             pump(150);
             printf("TOOLTIP_CLOSE_SENT\n");
+            fflush(stdout);
+        } else if (strcmp(argv[i], "tooltip-destroy") == 0) {
+            /* show tooltip 后只销毁 surface、不 close：popover 不在屏上，
+             * 服务端须同步释放 owner，不能等下一次 motion 兜底 */
+            tooltip_surface = wl_compositor_create_surface(compositor);
+            tooltip_buffer = create_sized_buffer(80, 40, 0xff3366cc);
+            if (tooltip_buffer) {
+                wl_surface_attach(tooltip_surface, tooltip_buffer, 0, 0);
+                wl_surface_damage_buffer(tooltip_surface, 0, 0, 80, 40);
+                wl_surface_commit(tooltip_surface);
+            }
+            wl_display_roundtrip(display);
+            treeland_dock_preview_context_v3_show_tooltip_surface(
+                dock_ctx, tooltip_surface, 3, 4,
+                TREELAND_DOCK_PREVIEW_CONTEXT_V3_DIRECTION_BOTTOM);
+            wl_display_roundtrip(display);
+            wl_surface_destroy(tooltip_surface);
+            tooltip_surface = NULL;
+            wl_display_roundtrip(display);
+            pump(150);
+            printf("TOOLTIP_DESTROYED\n");
             fflush(stdout);
         } else if (strcmp(argv[i], "max") == 0) {
             treeland_foreign_toplevel_handle_v3_set_maximized(handle);
