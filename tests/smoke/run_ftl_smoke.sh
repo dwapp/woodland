@@ -41,7 +41,7 @@ smoke_cleanup() {
     rm -rf "$XDG_RUNTIME_DIR"
 }
 
-smoke_start_compositor --self-check --trace
+smoke_start_compositor --self-check --trace --debug-ctl
 
 wait_view_count() {
     "$WCTL" -s "$SOCK" -t 5000 wait view_count count="$1" >/dev/null 2>&1
@@ -206,6 +206,50 @@ expect '.toplevel_manager.dock_preview != "rendered"' "popover must be gone afte
 # 合成器还活着、自检通过 = 没有在 close 路径上崩溃
 "$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
     || smoke_fail "compositor crashed or self_check failed after tooltip-close"
+stop_probe
+
+echo "== enter/leave：指针进出预览区发事件，矩形外 motion 不被吞 =="
+scenario dock-enter show
+expect '.toplevel_manager.dock_preview == "rendered"' "preview must render"
+expect '.toplevel_manager.dock_preview_rows == 1' "one row expected"
+PX=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_x')
+PY=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_y')
+PW=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_width')
+PH=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_height')
+"$WCTL" -s "$SOCK" pointer_move $((PX + PW / 2)) $((PY + PH / 2)) >/dev/null
+sleep 0.3
+expect_probe '^PREVIEW_ENTER' "pointer entering preview must send enter"
+TREE=$("$WCTL" -s "$SOCK" get_tree)
+expect '.toplevel_manager.dock_preview_pointer_inside == true' "inside flag must be set"
+"$WCTL" -s "$SOCK" pointer_move 1270 700 >/dev/null
+sleep 0.3
+expect_probe '^PREVIEW_LEAVE' "pointer leaving preview must send leave"
+TREE=$("$WCTL" -s "$SOCK" get_tree)
+expect '.toplevel_manager.dock_preview_pointer_inside == false' "inside flag must clear"
+stop_probe
+
+echo "== 重复 identifier：去重成一行 =="
+scenario dock-dup show-dup
+expect '.toplevel_manager.dock_preview == "rendered"' "dup preview must render"
+expect '.toplevel_manager.dock_preview_rows == 1' "duplicate identifiers must dedupe to one row"
+stop_probe
+
+echo "== 重复 identifier 后 unmap：摘干净不 UAF =="
+# unmap 后 view_count 语义不确定，不走 scenario() 的等待，手动起探针
+PROBE_OUT="$XDG_RUNTIME_DIR/probe.dock-dup-unmap.log"
+"$PROBE" --hold 4000 show-dup-unmap >"$PROBE_OUT" 2>&1 &
+probe_pid=$!
+_i=0
+while [ "$_i" -lt 200 ]; do
+    grep -q '^OPS_DONE' "$PROBE_OUT" 2>/dev/null && break
+    sleep 0.05; _i=$((_i+1))
+done
+TREE=$("$WCTL" -s "$SOCK" get_tree)
+expect_probe '^DUP_UNMAPPED' "dup-unmap op must run"
+expect '.toplevel_manager.dock_preview != "rendered"' "popover must hide after unmap"
+"$WCTL" -s "$SOCK" self_check | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "compositor crashed or self_check failed after dup-unmap"
+# 窗口已 unmap，stop_probe 的 view_count 等待按 0 走
 stop_probe
 
 echo "== close：请求转发给客户端 =="

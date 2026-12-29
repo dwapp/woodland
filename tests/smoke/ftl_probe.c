@@ -496,6 +496,29 @@ static int wait_ready(int need_handle, int timeout_ms)
     return -1;
 }
 
+static void handle_preview_enter(void *data,
+                                 struct treeland_dock_preview_context_v3 *ctx)
+{
+    (void)data;
+    (void)ctx;
+    printf("PREVIEW_ENTER\n");
+    fflush(stdout);
+}
+
+static void handle_preview_leave(void *data,
+                                 struct treeland_dock_preview_context_v3 *ctx)
+{
+    (void)data;
+    (void)ctx;
+    printf("PREVIEW_LEAVE\n");
+    fflush(stdout);
+}
+
+static const struct treeland_dock_preview_context_v3_listener dock_ctx_listener = {
+    .enter = handle_preview_enter,
+    .leave = handle_preview_leave,
+};
+
 static void do_show(uint32_t ident, int use_own)
 {
     uint32_t ids[1];
@@ -524,6 +547,22 @@ static void do_show_list(uint32_t ident, int use_own)
     }
     treeland_dock_preview_context_v3_show_list(
         dock_ctx, &array, 10, 20, TREELAND_DOCK_PREVIEW_CONTEXT_V3_DIRECTION_BOTTOM);
+    wl_array_release(&array);
+    pump(100);
+}
+
+/* 重复 identifier：同一 id 发两次，服务端应去重成一行 */
+static void do_show_dup(void)
+{
+    uint32_t ids[2] = {identifier, identifier};
+    struct wl_array array;
+    wl_array_init(&array);
+    uint32_t *slot = wl_array_add(&array, sizeof(ids));
+    if (slot) {
+        memcpy(slot, ids, sizeof(ids));
+    }
+    treeland_dock_preview_context_v3_show(dock_ctx, &array, 10, 20,
+                                          TREELAND_DOCK_PREVIEW_CONTEXT_V3_DIRECTION_BOTTOM);
     wl_array_release(&array);
     pump(100);
 }
@@ -636,9 +675,11 @@ int main(int argc, char *argv[])
     for (int i = 1; i < argc; i++) {
         if (strcmp(argv[i], "show") == 0 || strcmp(argv[i], "show-list") == 0 ||
             strcmp(argv[i], "tooltip-empty") == 0 || strcmp(argv[i], "tooltip") == 0 ||
-            strcmp(argv[i], "tooltip-close") == 0) {
+            strcmp(argv[i], "tooltip-close") == 0 || strcmp(argv[i], "show-dup") == 0 ||
+            strcmp(argv[i], "show-dup-unmap") == 0) {
             dock_ctx =
                 treeland_foreign_toplevel_manager_v3_get_dock_preview_context(manager, surface);
+            treeland_dock_preview_context_v3_add_listener(dock_ctx, &dock_ctx_listener, NULL);
             break;
         }
     }
@@ -658,6 +699,18 @@ int main(int argc, char *argv[])
             } else {
                 do_show(0, 1);
             }
+        } else if (strcmp(argv[i], "show-dup") == 0) {
+            do_show_dup();
+        } else if (strcmp(argv[i], "show-dup-unmap") == 0) {
+            /* 重复 id 显示后窗口 unmap：残留行读已释放 view 是 UAF，
+             * 服务端应摘干净并收起 popover */
+            do_show_dup();
+            wl_surface_attach(surface, NULL, 0, 0);
+            wl_surface_commit(surface);
+            wl_display_flush(display);
+            pump(200);
+            printf("DUP_UNMAPPED\n");
+            fflush(stdout);
         } else if (strcmp(argv[i], "show-list") == 0) {
             /* show_list：v2 请求，与 show 一样预览自己的窗口（列表呈现） */
             do_show_list(0, 1);
