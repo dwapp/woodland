@@ -182,6 +182,12 @@ struct woodland_proto_toplevel {
 
     /* dock preview 的合成器侧渲染（全局单例，见 dock_preview.h） */
     struct woodland_dock_preview *dock_preview;
+    /* 当前渲染内容的 owner context：close/anchor destroy/resource destroy
+     * 只认 owner，旧 context 不能误关新预览（多屏双 dock）。
+     * pointer_inside 是 enter/leave 的状态机，只在转换时发事件。 */
+    struct dock_context *preview_owner;
+    bool preview_owner_is_list; /* tooltip 不发 enter/leave */
+    bool preview_pointer_inside;
 
     /* 诊断：最近一次请求被怎么处置（wctl get_tree.toplevel_manager） */
     uint32_t request_count;
@@ -1021,6 +1027,57 @@ static struct dock_context *context_for_anchor(struct woodland_proto_toplevel *f
     return NULL;
 }
 
+/* 释放 owner 身份：指针还在区内先补 leave（协议保证 leave 前必有 enter，
+ * 这里 inside 为真即 enter 已发）。不隐藏 popover，调用方决定。 */
+static void context_release_owner(struct dock_context *ctx)
+{
+    struct woodland_proto_toplevel *ftl = ctx->ftl;
+    if (!ftl || ftl->preview_owner != ctx) {
+        return;
+    }
+    if (ftl->preview_pointer_inside && ftl->preview_owner_is_list && ctx->resource) {
+        treeland_dock_preview_context_v3_send_leave(ctx->resource);
+    }
+    ftl->preview_owner = NULL;
+    ftl->preview_owner_is_list = false;
+    ftl->preview_pointer_inside = false;
+}
+
+/* 成为 owner（show/show_list/show_tooltip 成功渲染后）：旧 owner 先收到
+ * leave（若指针在区内），新 owner 的 inside 从 false 起算，靠后续 motion
+ * 转换发 enter。 */
+static void context_become_owner(struct dock_context *ctx, bool is_list)
+{
+    struct woodland_proto_toplevel *ftl = ctx->ftl;
+    if (ftl->preview_owner && ftl->preview_owner != ctx) {
+        context_release_owner(ftl->preview_owner);
+    }
+    if (ftl->preview_owner == ctx && ftl->preview_owner_is_list && !is_list &&
+        ftl->preview_pointer_inside && ctx->resource) {
+        /* 同一 context 从列表切 tooltip：先补 leave，tooltip 不发 enter/leave */
+        treeland_dock_preview_context_v3_send_leave(ctx->resource);
+        ftl->preview_pointer_inside = false;
+    }
+    ftl->preview_owner = ctx;
+    ftl->preview_owner_is_list = is_list;
+    if (!is_list) {
+        ftl->preview_pointer_inside = false;
+    }
+    /* 同一 owner 重复 show 列表：inside 保持，避免无 leave 的重复 enter */
+}
+
+/* 只在 ctx 是 owner 时隐藏 popover 并释放 owner；非 owner 的
+ * close/destroy/anchor 销毁不得误关别人的预览。 */
+static void context_hide_if_owner(struct dock_context *ctx)
+{
+    if (ctx->ftl && ctx->ftl->preview_owner == ctx) {
+        context_release_owner(ctx);
+        if (ctx->ftl->dock_preview) {
+            woodland_dock_preview_hide(ctx->ftl->dock_preview);
+        }
+    }
+}
+
 static void context_anchor_destroy(struct wl_listener *listener, void *data)
 {
     struct dock_context *ctx = wl_container_of(listener, ctx, anchor_destroy);
@@ -1032,9 +1089,7 @@ static void context_anchor_destroy(struct wl_listener *listener, void *data)
     ctx->inert = true;
     ctx->preview_visible = false;
     ctx->tooltip_visible = false;
-    if (ctx->ftl->dock_preview) {
-        woodland_dock_preview_hide(ctx->ftl->dock_preview);
-    }
+    context_hide_if_owner(ctx);
 }
 
 static void context_request_destroy(struct wl_client *client, struct wl_resource *resource)
@@ -1053,10 +1108,10 @@ static void context_resource_destroy(struct wl_resource *resource)
         wl_list_remove(&ctx->anchor_destroy.link);
     }
     wl_list_remove(&ctx->link);
-    /* 这个 context 显示的 popover 随对象销毁一起收起（协议：destroy 立即隐藏） */
-    if (ctx->ftl && ctx->ftl->dock_preview) {
-        woodland_dock_preview_hide(ctx->ftl->dock_preview);
-    }
+    /* owner 的 popover 随对象销毁一起收起（协议：destroy 立即隐藏）；
+     * 非 owner 销毁不影响正在显示的预览。注意先释放 owner 再 free，
+     * 否则 preview_owner 悬空。 */
+    context_hide_if_owner(ctx);
     free(ctx);
 }
 
@@ -1087,7 +1142,17 @@ static void context_request_preview(struct wl_client *client, struct wl_resource
             wl_list_for_each(e, &ctx->ftl->entries, link)
             {
                 if (e->identifier == ids[i] && e->view) {
-                    views[count++] = e->view;
+                    /* 重复 identifier 只收一次（dock_preview 侧再去重一层） */
+                    bool dup = false;
+                    for (size_t j = 0; j < count; j++) {
+                        if (views[j] == e->view) {
+                            dup = true;
+                            break;
+                        }
+                    }
+                    if (!dup) {
+                        views[count++] = e->view;
+                    }
                     break;
                 }
             }
@@ -1108,8 +1173,22 @@ static void context_request_preview(struct wl_client *client, struct wl_resource
     ctx->y = y;
     ctx->direction = direction;
 
+    if (count == 0 && ctx->ftl->preview_owner && ctx->ftl->preview_owner != ctx) {
+        /* 空列表语义是收起 popover，但非 owner 不能收别人的预览 */
+        record_dock_request(ctx->ftl, what, "ignored: empty show from non-owner context");
+        return;
+    }
     woodland_dock_preview_show_list(ctx->ftl->dock_preview, views, count, anchor_x, anchor_y,
                                     (int)x, (int)y, direction);
+    if (count > 0 && woodland_dock_preview_is_active(ctx->ftl->dock_preview)) {
+        context_become_owner(ctx, true);
+    } else {
+        /* 空列表/锁屏门控：popover 没显示，owner 一并释放 */
+        context_release_owner(ctx);
+        if (ctx->ftl->preview_owner) {
+            context_release_owner(ctx->ftl->preview_owner);
+        }
+    }
 
     char detail[160];
     snprintf(detail, sizeof(detail), "%s ids=%u matched=%u at %d,%d dir=%u (popover rendered)",
@@ -1188,6 +1267,9 @@ static void context_request_show_tooltip(struct wl_client *client, struct wl_res
 
     woodland_dock_preview_show_tooltip(ctx->ftl->dock_preview, surface, anchor_x, anchor_y,
                                        (int)x, (int)y, direction);
+    if (woodland_dock_preview_is_active(ctx->ftl->dock_preview)) {
+        context_become_owner(ctx, false);
+    }
 
     char detail[128];
     snprintf(detail, sizeof(detail), "show_tooltip at %d,%d dir=%u (popover rendered)",
@@ -1204,10 +1286,10 @@ static void context_request_close(struct wl_client *client, struct wl_resource *
     }
     ctx->preview_visible = false;
     ctx->tooltip_visible = false;
-    if (ctx->ftl->dock_preview) {
-        woodland_dock_preview_hide(ctx->ftl->dock_preview);
-    }
-    record_dock_request(ctx->ftl, "close", "popover hidden");
+    bool was_owner = ctx->ftl->preview_owner == ctx;
+    context_hide_if_owner(ctx);
+    record_dock_request(ctx->ftl, "close",
+                        was_owner ? "popover hidden" : "ignored: not preview owner");
 }
 
 static const struct treeland_dock_preview_context_v3_interface context_impl = {
@@ -1432,11 +1514,45 @@ static bool dock_preview_active(struct woodland_server *server)
     return ftl && ftl->dock_preview && woodland_dock_preview_is_active(ftl->dock_preview);
 }
 
-static void dock_preview_motion(struct woodland_server *server, double lx, double ly)
+static bool dock_preview_motion(struct woodland_server *server, double lx, double ly)
 {
     struct woodland_proto_toplevel *ftl = server ? server->proto->toplevel : NULL;
-    if (ftl && ftl->dock_preview) {
-        woodland_dock_preview_handle_motion(ftl->dock_preview, lx, ly);
+    if (!ftl || !ftl->dock_preview) {
+        return false;
+    }
+    if (!woodland_dock_preview_is_active(ftl->dock_preview)) {
+        /* popover 已被摘行摘空等路径收起：owner 状态一并清掉 */
+        if (ftl->preview_owner) {
+            context_release_owner(ftl->preview_owner);
+        }
+        return false;
+    }
+    bool inside = woodland_dock_preview_handle_motion(ftl->dock_preview, lx, ly);
+    struct dock_context *owner = ftl->preview_owner;
+    if (owner && ftl->preview_owner_is_list && inside != ftl->preview_pointer_inside) {
+        ftl->preview_pointer_inside = inside;
+        if (owner->resource) {
+            if (inside) {
+                treeland_dock_preview_context_v3_send_enter(owner->resource);
+            } else {
+                treeland_dock_preview_context_v3_send_leave(owner->resource);
+            }
+        }
+    }
+    return inside;
+}
+
+static void dock_preview_hide(struct woodland_server *server)
+{
+    struct woodland_proto_toplevel *ftl = server ? server->proto->toplevel : NULL;
+    if (!ftl) {
+        return;
+    }
+    if (ftl->preview_owner) {
+        context_release_owner(ftl->preview_owner);
+    }
+    if (ftl->dock_preview) {
+        woodland_dock_preview_hide(ftl->dock_preview);
     }
 }
 
@@ -1513,6 +1629,7 @@ bool woodland_proto_toplevel_init(struct woodland_proto *proto)
         .active = dock_preview_active,
         .handle_motion = dock_preview_motion,
         .handle_button = dock_preview_button,
+        .hide = dock_preview_hide,
     };
     server->hooks.dock_preview = &dock_preview_ops;
 
@@ -1598,6 +1715,19 @@ void woodland_protocol_toplevel_status(struct woodland_server *server, struct wo
     woodland_json_obj_str(&obj, "last_outcome", ftl ? ftl->last_outcome : NULL);
     woodland_json_obj_int(&obj, "dock_request_count", ftl ? ftl->dock_request_count : 0);
     woodland_json_obj_str(&obj, "last_dock_request", ftl ? ftl->last_dock_request : NULL);
+    int dp_x = 0, dp_y = 0, dp_w = 0, dp_h = 0;
+    bool dp_rect = ftl && ftl->dock_preview &&
+                   woodland_dock_preview_rect(ftl->dock_preview, &dp_x, &dp_y, &dp_w, &dp_h);
+    woodland_json_obj_int(&obj, "dock_preview_rows",
+                          ftl && ftl->dock_preview
+                              ? woodland_dock_preview_row_count(ftl->dock_preview)
+                              : 0);
+    woodland_json_obj_bool(&obj, "dock_preview_pointer_inside",
+                           ftl && ftl->preview_pointer_inside);
+    woodland_json_obj_int(&obj, "dock_preview_x", dp_rect ? dp_x : -1);
+    woodland_json_obj_int(&obj, "dock_preview_y", dp_rect ? dp_y : -1);
+    woodland_json_obj_int(&obj, "dock_preview_width", dp_rect ? dp_w : 0);
+    woodland_json_obj_int(&obj, "dock_preview_height", dp_rect ? dp_h : 0);
     /*
      * 稳定值：脚本据此判断“预览到底画没画”。现在真的画了（列表/tooltip 都挂
      * 场景树），所以是 rendered。

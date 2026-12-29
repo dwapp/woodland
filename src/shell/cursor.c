@@ -212,6 +212,9 @@ void woodland_cursor_process_motion(struct woodland_server *server, uint32_t tim
 {
     if (woodland_session_lock_is_locked(server)) {
         woodland_window_menu_hide(server);
+        if (server->hooks.dock_preview) {
+            server->hooks.dock_preview->hide(server);
+        }
         woodland_multitask_view_close(server, false);
         if (server->cursor_mode != WOODLAND_CURSOR_PASSTHROUGH) {
             woodland_cursor_reset_mode(server);
@@ -241,9 +244,12 @@ void woodland_cursor_process_motion(struct woodland_server *server, uint32_t tim
         wlr_seat_pointer_notify_clear_focus(server->seat);
         return;
     }
-    /* dock preview popover 正显示时，悬停归它（列表行高亮），不给窗口/SSD */
-    if (server->hooks.dock_preview && server->hooks.dock_preview->active(server)) {
-        server->hooks.dock_preview->handle_motion(server, server->cursor->x, server->cursor->y);
+    /* dock preview popover：指针在矩形内时悬停归它（列表行高亮）；
+     * 矩形外不消费，继续正常命中测试——关闭时机由 dock 客户端控制
+     * （Treeland #1903），它必须能观察到指针离开。 */
+    if (server->hooks.dock_preview && server->hooks.dock_preview->active(server) &&
+        server->hooks.dock_preview->handle_motion(server, server->cursor->x,
+                                                  server->cursor->y)) {
         woodland_cursor_set(server, "default");
         ssd_update_hover(server, NULL, WOODLAND_SSD_NONE);
         if (server->seat) {
@@ -422,6 +428,9 @@ void woodland_cursor_handle_button(struct woodland_server *server, uint32_t time
     }
     if (woodland_session_lock_is_locked(server)) {
         woodland_window_menu_hide(server);
+        if (server->hooks.dock_preview) {
+            server->hooks.dock_preview->hide(server);
+        }
         woodland_multitask_view_close(server, false);
         double sx = 0, sy = 0;
         struct wlr_surface *surface = NULL;

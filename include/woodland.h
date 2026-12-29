@@ -184,8 +184,11 @@ struct woodland_server_ops {
 struct woodland_dock_preview_ops {
     /** 是否有 popover 正显示（列表或 tooltip）。 */
     bool (*active)(struct woodland_server *server);
-    /** 指针移动：刷新 hover 高亮。 */
-    void (*handle_motion)(struct woodland_server *server, double lx, double ly);
+    /** 指针移动：刷新 hover 高亮；指针在 popover 矩形内返回 true（消费），
+     * 矩形外返回 false，调用方继续正常命中测试。 */
+    bool (*handle_motion)(struct woodland_server *server, double lx, double ly);
+    /** 隐藏 popover（锁屏时调用）。 */
+    void (*hide)(struct woodland_server *server);
     /** 指针按下/释放：命中行/关闭按钮时返回 true 并消费事件。 */
     bool (*handle_button)(struct woodland_server *server, uint32_t button, uint32_t state,
                           double lx, double ly);

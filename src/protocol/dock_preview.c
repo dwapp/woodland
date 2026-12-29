@@ -41,6 +41,7 @@
 #include "icon.h"
 #include "output.h"
 #include "scene.h"
+#include "session_lock.h"
 #include "ui.h"
 #include "view.h"
 #include "woodland.h"
@@ -81,6 +82,14 @@ struct woodland_dock_preview {
     bool list_visible;
     bool tooltip_visible;
     float scale;
+    /* 最近一次 show 的锚点参数：行数变化（关窗摘行）后按原参数重定位，
+     * 不能拿当前左上角冒充锚点（每关一窗向左偏半宽）。 */
+    int anchor_x, anchor_y;
+    int offset_x, offset_y;
+    uint32_t direction;
+    /* 按下时命中的行/控件：释放必须落在同一目标才执行动作。 */
+    int press_row; /* -1 无按下记录 */
+    bool press_close;
 };
 
 /* ==================== 颜色/字体（复用 config） ==================== */
@@ -251,6 +260,8 @@ static void dp_clear_nodes(struct woodland_dock_preview *dp)
     }
     dp->row_count = 0;
     dp->hovered = -1;
+    dp->press_row = -1;
+    dp->press_close = false;
 }
 
 struct woodland_dock_preview *woodland_dock_preview_create(struct woodland_server *server)
@@ -261,6 +272,7 @@ struct woodland_dock_preview *woodland_dock_preview_create(struct woodland_serve
     }
     dp->server = server;
     dp->hovered = -1;
+    dp->press_row = -1;
     wl_list_init(&dp->tooltip_destroy.link);
     return dp;
 }
@@ -632,6 +644,12 @@ void woodland_dock_preview_show_list(struct woodland_dock_preview *dp,
     if (!dp) {
         return;
     }
+    /* 锁屏期间不显示：popover tree 挂 scene 根并 raise_to_top，
+     * 无门控会画到锁屏上方。 */
+    if (woodland_session_lock_is_locked(dp->server)) {
+        woodland_dock_preview_hide(dp);
+        return;
+    }
     dp->scale = 1.0f;
     struct woodland_output *out = dp_output_at(dp, anchor_x, anchor_y);
     if (!out) {
@@ -648,10 +666,26 @@ void woodland_dock_preview_show_list(struct woodland_dock_preview *dp,
         if (!views[i]) {
             continue;
         }
+        /* 重复 identifier 去重：同一 view 多行时 unmapped 摘不干净会 UAF */
+        bool dup = false;
+        for (int j = 0; j < dp->row_count; j++) {
+            if (dp->rows[j].view == views[i]) {
+                dup = true;
+                break;
+            }
+        }
+        if (dup) {
+            continue;
+        }
         dp->rows[dp->row_count].view = views[i];
         dp->rows[dp->row_count].icon = NULL;
         dp->row_count++;
     }
+    dp->anchor_x = anchor_x;
+    dp->anchor_y = anchor_y;
+    dp->offset_x = x;
+    dp->offset_y = y;
+    dp->direction = direction;
 
     if (dp->row_count <= 0) {
         /* 空列表：协议语义是收起 popover */
@@ -683,6 +717,10 @@ void woodland_dock_preview_show_tooltip(struct woodland_dock_preview *dp,
     if (!dp || !surface) {
         return;
     }
+    if (woodland_session_lock_is_locked(dp->server)) {
+        woodland_dock_preview_hide(dp);
+        return;
+    }
     int w = surface->current.width;
     int h = surface->current.height;
     if (w <= 0 || h <= 0) {
@@ -701,6 +739,11 @@ void woodland_dock_preview_show_tooltip(struct woodland_dock_preview *dp,
     }
 
     dp_clear_nodes(dp);
+    dp->anchor_x = anchor_x;
+    dp->anchor_y = anchor_y;
+    dp->offset_x = x;
+    dp->offset_y = y;
+    dp->direction = direction;
     dp->list_visible = false;
     dp->tooltip_visible = true;
     dp_ensure_tree(dp);
@@ -786,17 +829,48 @@ static bool dp_hit_close(struct woodland_dock_preview *dp, double lx, double ly,
     return false;
 }
 
-void woodland_dock_preview_handle_motion(struct woodland_dock_preview *dp, double lx, double ly)
+bool woodland_dock_preview_handle_motion(struct woodland_dock_preview *dp, double lx, double ly)
 {
     if (!dp || !dp->list_visible) {
-        return;
+        /* tooltip 不消费 motion：指针照常命中 dock 本体 */
+        return false;
     }
-    int idx = dp_hit_row(dp, lx, ly);
-    if (idx == dp->hovered) {
-        return;
+    double rx = lx - dp->x;
+    double ry = ly - dp->y;
+    bool inside = rx >= 0 && ry >= 0 && rx < dp->width && ry < dp->height;
+    int idx = inside ? dp_hit_row(dp, lx, ly) : -1;
+    if (idx != dp->hovered) {
+        dp->hovered = idx;
+        dp_render_panel(dp);
     }
-    dp->hovered = idx;
-    dp_render_panel(dp);
+    /* 只在矩形内消费；矩形外放行正常命中测试，dock 才能观察指针离开 */
+    return inside;
+}
+
+int woodland_dock_preview_row_count(const struct woodland_dock_preview *dp)
+{
+    return (dp && dp->list_visible) ? dp->row_count : 0;
+}
+
+bool woodland_dock_preview_rect(const struct woodland_dock_preview *dp, int *x, int *y,
+                                int *width, int *height)
+{
+    if (!dp || !(dp->list_visible || dp->tooltip_visible)) {
+        return false;
+    }
+    if (x) {
+        *x = dp->x;
+    }
+    if (y) {
+        *y = dp->y;
+    }
+    if (width) {
+        *width = dp->width;
+    }
+    if (height) {
+        *height = dp->height;
+    }
+    return true;
 }
 
 bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint32_t button,
@@ -809,21 +883,39 @@ bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint3
         return false;
     }
     if (state == WL_POINTER_BUTTON_STATE_PRESSED) {
-        return dp_hit_row(dp, lx, ly) >= 0 || dp_hit_close(dp, lx, ly, NULL);
+        int close_idx = -1;
+        if (dp_hit_close(dp, lx, ly, &close_idx)) {
+            dp->press_row = close_idx;
+            dp->press_close = true;
+            return true;
+        }
+        int idx = dp_hit_row(dp, lx, ly);
+        dp->press_row = idx;
+        dp->press_close = false;
+        return idx >= 0;
     }
-    /* RELEASED：命中的行执行动作 */
-    int close_idx = -1;
-    if (dp_hit_close(dp, lx, ly, &close_idx)) {
-        if (close_idx >= 0 && close_idx < dp->row_count && dp->rows[close_idx].view) {
-            woodland_view_close(dp->rows[close_idx].view);
+    /* RELEASED：只认按下时记录的目标，同行同控件释放才执行；
+     * 按下被 popover 消费时释放也消费，避免 release 漏给客户端错配。 */
+    int press_row = dp->press_row;
+    bool press_close = dp->press_close;
+    dp->press_row = -1;
+    dp->press_close = false;
+    if (press_row < 0) {
+        return false;
+    }
+    if (press_close) {
+        int close_idx = -1;
+        if (dp_hit_close(dp, lx, ly, &close_idx) && close_idx == press_row &&
+            press_row < dp->row_count && dp->rows[press_row].view) {
+            woodland_view_close(dp->rows[press_row].view);
         }
         return true;
     }
     int idx = dp_hit_row(dp, lx, ly);
-    if (idx >= 0 && idx < dp->row_count && dp->rows[idx].view) {
+    if (idx == press_row && idx >= 0 && idx < dp->row_count && dp->rows[idx].view) {
         woodland_focus_view(dp->rows[idx].view, true);
     }
-    return idx >= 0;
+    return true;
 }
 
 void woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
@@ -832,37 +924,43 @@ void woodland_dock_preview_view_unmapped(struct woodland_dock_preview *dp,
     if (!dp || !dp->list_visible || !view) {
         return;
     }
-    /* 找到该窗口在列表里的下标 */
-    int found = -1;
+    /* 摘除全部匹配行（双保险：show 已去重，这里仍不假设唯一），
+     * 否则残留行重绘时会读已释放的 view。 */
+    bool removed = false;
+    int write = 0;
     for (int i = 0; i < dp->row_count; i++) {
         if (dp->rows[i].view == view) {
-            found = i;
-            break;
+            if (dp->rows[i].icon) {
+                wlr_scene_node_destroy(&dp->rows[i].icon->node);
+            }
+            removed = true;
+            continue;
         }
+        if (write != i) {
+            dp->rows[write] = dp->rows[i];
+        }
+        write++;
     }
-    if (found < 0) {
+    if (!removed) {
         return;
     }
-    /* 销毁被摘掉那一行的图标节点，然后把后面的行整体前移 */
-    if (dp->rows[found].icon) {
-        wlr_scene_node_destroy(&dp->rows[found].icon->node);
-        dp->rows[found].icon = NULL;
+    for (int i = write; i < dp->row_count; i++) {
+        dp->rows[i].view = NULL;
+        dp->rows[i].icon = NULL;
     }
-    for (int i = found; i + 1 < dp->row_count; i++) {
-        dp->rows[i] = dp->rows[i + 1];
-    }
-    dp->row_count--;
-    dp->rows[dp->row_count].view = NULL;
-    dp->rows[dp->row_count].icon = NULL;
-    if (dp->hovered >= dp->row_count) {
-        dp->hovered = -1;
-    }
+    dp->row_count = write;
+    /* 行序变了，hover/press 下标不再可信 */
+    dp->hovered = -1;
+    dp->press_row = -1;
+    dp->press_close = false;
     if (dp->row_count <= 0) {
         woodland_dock_preview_hide(dp);
         return;
     }
     dp_measure(dp);
-    dp_place(dp, dp->x, dp->y, 0, 0, 0, dp->width, dp->height);
+    /* 按最近一次 show 的锚点参数重定位，不拿当前左上角冒充锚点 */
+    dp_place(dp, dp->anchor_x, dp->anchor_y, dp->offset_x, dp->offset_y, dp->direction,
+             dp->width, dp->height);
     dp_render_panel(dp);
     dp_update_icons(dp);
 }
