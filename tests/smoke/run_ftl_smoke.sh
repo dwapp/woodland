@@ -333,6 +333,40 @@ expect_probe '^POINTER_BUTTON .*state=pressed' "click after hidden preview must 
 expect_probe '^POINTER_BUTTON .*state=released' "click after hidden preview must reach the client (release)"
 stop_probe
 
+echo "== press 被消费后 release 永不到达：下一次点击不得丢 release =="
+# 模拟 release 被快捷键捕获吃掉/设备拔掉：按住行（press 被 popover
+# 消费）、预览定时 close 隐藏后不松手，直接在窗口上再 press+release。
+# 新 press 开启新配对，残留记账不得误吞这次点击的 release。
+scenario dock-press-stale show-close-delayed 2000
+expect '.toplevel_manager.dock_preview == "rendered"' "preview must render"
+PX=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_x')
+PY=$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview_y')
+ROW_Y=$((PY + 6 + 15))
+BODY_X=$((PX + 40))
+CX=$(echo "$TREE" | jq -r '.views[0].content[0]')
+CY=$(echo "$TREE" | jq -r '.views[0].content[1]')
+CW=$(echo "$TREE" | jq -r '.views[0].content[2]')
+CH=$(echo "$TREE" | jq -r '.views[0].content[3]')
+OUT_X=$((CX + CW / 2))
+OUT_Y=$((CY + CH / 2))
+"$WCTL" -s "$SOCK" pointer_move "$BODY_X" "$ROW_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+_i=0
+while [ "$_i" -lt 100 ]; do
+    TREE=$("$WCTL" -s "$SOCK" get_tree)
+    [ "$(echo "$TREE" | jq -r '.toplevel_manager.dock_preview')" != "rendered" ] && break
+    sleep 0.05; _i=$((_i+1))
+done
+expect '.toplevel_manager.dock_preview != "rendered"' "preview must hide after delayed close"
+# 不补 release（上一对的 release 永不到达），直接在窗口上新点击
+"$WCTL" -s "$SOCK" pointer_move "$OUT_X" "$OUT_Y" >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left press >/dev/null
+"$WCTL" -s "$SOCK" pointer_button left release >/dev/null
+sleep 0.3
+expect_probe '^POINTER_BUTTON .*state=pressed' "click after missed release must reach the client (press)"
+expect_probe '^POINTER_BUTTON .*state=released' "stale consumed press must not swallow the next click release"
+stop_probe
+
 echo "== 重复 identifier：去重成一行 =="
 scenario dock-dup show-dup
 expect '.toplevel_manager.dock_preview == "rendered"' "dup preview must render"
