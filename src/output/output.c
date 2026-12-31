@@ -484,8 +484,13 @@ static void handle_new_output(struct wl_listener *listener, void *data)
     wlr_scene_node_lower_to_bottom(&output->layer_tree[0]->node);
     wlr_scene_node_raise_to_top(&output->layer_tree[2]->node);
     wlr_scene_node_raise_to_top(&output->layer_tree[3]->node);
+    struct wlr_scene_node *below_popup = &output->layer_tree[3]->node;
+    if (server->xwayland_unmanaged_tree) {
+        wlr_scene_node_place_above(&server->xwayland_unmanaged_tree->node, below_popup);
+        below_popup = &server->xwayland_unmanaged_tree->node;
+    }
     if (server->popup_tree) {
-        wlr_scene_node_place_above(&server->popup_tree->node, &output->layer_tree[3]->node);
+        wlr_scene_node_place_above(&server->popup_tree->node, below_popup);
     }
     /*
      * 新建的 layer tree 是插到 scene->tree 末尾的（= 全场景最顶层），

@@ -47,44 +47,49 @@ static bool region_equal(const struct woodland_xwl_region *a, const struct woodl
            a->scale == b->scale;
 }
 
+static double region_scale(const struct woodland_xwl_region *r)
+{
+    return r->scale > 0.0 ? r->scale : 1.0;
+}
+
 int woodland_xwl_to_x(const struct woodland_xwl_region *r, int layout_x)
 {
-    return r->x.x + scaled(layout_x - r->layout.x, r->scale);
+    return r->x.x + scaled(layout_x - r->layout.x, region_scale(r));
 }
 
 int woodland_xwl_to_y(const struct woodland_xwl_region *r, int layout_y)
 {
-    return r->x.y + scaled(layout_y - r->layout.y, r->scale);
+    return r->x.y + scaled(layout_y - r->layout.y, region_scale(r));
 }
 
 int woodland_xwl_to_layout_x(const struct woodland_xwl_region *r, int x)
 {
-    return r->layout.x + scaled(x - r->x.x, 1.0 / r->scale);
+    return r->layout.x + scaled(x - r->x.x, 1.0 / region_scale(r));
 }
 
 int woodland_xwl_to_layout_y(const struct woodland_xwl_region *r, int y)
 {
-    return r->layout.y + scaled(y - r->x.y, 1.0 / r->scale);
+    return r->layout.y + scaled(y - r->x.y, 1.0 / region_scale(r));
 }
 
 int woodland_xwl_to_x_width(const struct woodland_xwl_region *r, int width)
 {
-    return width == r->layout.width ? r->x.width : scaled(width, r->scale);
+    return width == r->layout.width ? r->x.width : scaled(width, region_scale(r));
 }
 
 int woodland_xwl_to_x_height(const struct woodland_xwl_region *r, int height)
 {
-    return height == r->layout.height ? r->x.height : scaled(height, r->scale);
+    return height == r->layout.height ? r->x.height : scaled(height, region_scale(r));
 }
 
 int woodland_xwl_to_layout_width(const struct woodland_xwl_region *r, int width)
 {
-    return width == r->x.width ? r->layout.width : scaled(width, 1.0 / r->scale);
+    return width == r->x.width ? r->layout.width : scaled(width, 1.0 / region_scale(r));
 }
 
 int woodland_xwl_to_layout_height(const struct woodland_xwl_region *r, int height)
 {
-    return height == r->x.height ? r->layout.height : scaled(height, 1.0 / r->scale);
+    return height == r->x.height ? r->layout.height : scaled(height, 1.0 / region_scale(r));
 }
 
 bool woodland_xwl_map_update(struct woodland_xwl_map *map, struct wlr_output_layout *layout)
@@ -199,7 +204,9 @@ struct wlr_box woodland_xwl_map_x_box(const struct woodland_xwl_map *map,
 bool woodland_xwl_view_region(struct woodland_view *view, struct woodland_xwl_region *out)
 {
     if (!view || !view->server || view->type != WOODLAND_VIEW_XWAYLAND ||
-        !view->server->xwl_map.enabled || !view->scene_tree) {
+        !(view->server->xwl_outputs || view->server->xwl_map.enabled ||
+          view->server->xwl_map.count > 0) ||
+        !view->scene_tree) {
         return false;
     }
     struct woodland_server *server = view->server;

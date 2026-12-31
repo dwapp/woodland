@@ -507,6 +507,7 @@ struct woodland_server {
     struct wl_list xwayland_unmanaged;              // override-redirect 窗口链表头
     struct wlr_scene_tree *xwayland_unmanaged_tree; // 浮在普通视图之上
     struct wl_listener new_xwayland_surface;
+    struct wl_listener xwayland_server_start;
     struct wl_listener xwayland_ready;
 
     /*

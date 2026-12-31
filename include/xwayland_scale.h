@@ -15,7 +15,8 @@
  * 缩放系数，所有交给 X11 或从 X11 收到的几何都要过这里的换算。
  *
  * 本文件只含纯几何换算（不依赖 Xwayland 协议），shell 与 xwayland 两侧共用。
- * 关闭时 map->enabled == false，所有换算恒等。
+ * 关闭 native_resolution 时 map->enabled == false，尺寸换算恒等（scale == 1），
+ * 但只要 Xwayland 输出映射已激活，位置仍按输出布局 extents 平移到非负 X 坐标。
  */
 
 #include <stdbool.h>
@@ -37,7 +38,7 @@ struct woodland_xwl_region {
 };
 
 struct woodland_xwl_map {
-    bool enabled;  // native_resolution 是否启用；false 时换算恒等
+    bool enabled;  // native_resolution 是否启用；false 时 scale == 1（尺寸恒等，位置仍按 extents 平移）
     double scale;  // 所有输出里最大的缩放；输出间距按它放大，保证不重叠
     int count;
     const struct wlr_output *outputs[WOODLAND_XWL_MAX_OUTPUTS];
@@ -74,8 +75,9 @@ int woodland_xwl_to_layout_width(const struct woodland_xwl_region *r, int width)
 int woodland_xwl_to_layout_height(const struct woodland_xwl_region *r, int height);
 
 /**
- * view 当前所在输出的区域。native_resolution 关闭、或不是 X11 视图时返回
- * false（调用方此时不做任何换算）。
+ * view 当前所在输出的区域。Xwayland 输出映射未激活（xwl_outputs/enabled/count
+ * 全空）、或不是 X11 视图时返回 false（调用方此时不做任何换算）。
+ * native_resolution 关闭但输出映射激活时仍返回 true（scale == 1，仅做位置平移）。
  */
 bool woodland_xwl_view_region(struct woodland_view *view, struct woodland_xwl_region *out);
 

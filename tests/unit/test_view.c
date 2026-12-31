@@ -231,6 +231,63 @@ static void test_xwayland_native_resolution_and_xsettings(void)
 
     wlr_scene_node_destroy(&xv.scene_tree->node);
     wlr_scene_node_destroy(&xsrv.scene->tree.node);
+
+    /* 3b. native_resolution = false 且存在负坐标输出时：仍通过 xwl_map 做位置平移（scale == 1） */
+    {
+        struct wlr_output *o_top = add_scaled_headless(backend, layout, 2560, 1440, 1.0f, 0, -1440);
+        struct woodland_server nsrv = {0};
+        nsrv.display = disp;
+        nsrv.event_loop = loop;
+        nsrv.backend = backend;
+        nsrv.output_layout = layout;
+        nsrv.scene = wlr_scene_create();
+        assert(nsrv.scene != NULL);
+        wl_list_init(&nsrv.outputs);
+        wl_list_init(&nsrv.views);
+
+        struct woodland_output wo_bot = {.server = &nsrv, .id_bit = 1, .wlr_output = o_frac};
+        struct woodland_output wo_top = {.server = &nsrv, .id_bit = 2, .wlr_output = o_top};
+        wl_list_insert(&nsrv.outputs, &wo_bot.link);
+        wl_list_insert(&nsrv.outputs, &wo_top.link);
+        nsrv.xwl_map.enabled = false;
+        assert(woodland_xwl_map_update(&nsrv.xwl_map, layout));
+
+        struct wlr_xwayland_surface nxs = {
+            .x = 0,
+            .y = 0,
+            .width = 800,
+            .height = 600,
+            .decorations = WLR_XWAYLAND_SURFACE_DECORATIONS_NO_BORDER |
+                           WLR_XWAYLAND_SURFACE_DECORATIONS_NO_TITLE,
+        };
+        struct woodland_view nxv = {
+            .server = &nsrv,
+            .id = 43,
+            .type = WOODLAND_VIEW_XWAYLAND,
+            .xwayland_surface = &nxs,
+            .scene_tree = wlr_scene_tree_create(&nsrv.scene->tree),
+            .deco_csd = true,
+            .placed = true,
+        };
+        wlr_scene_node_set_position(&nxv.scene_tree->node, 100, 200);
+
+        struct woodland_xwl_region reg = {0};
+        assert(woodland_xwl_view_region(&nxv, &reg));
+        assert(reg.scale == 1.0);
+
+        struct wlr_box ncbox = {0};
+        woodland_view_content_box(&nxv, &ncbox);
+        assert(ncbox.width == 800 && ncbox.height == 600);
+
+        woodland_view_request_size(&nxv, 800, 600);
+        struct wlr_box expected_bot = woodland_xwl_map_x_box(&nsrv.xwl_map, o_frac);
+        assert(expected_bot.y == 1440);
+        assert(nxs.x == 100 && nxs.y == 200 + 1440);
+        assert(nxs.width == 800 && nxs.height == 600);
+
+        wlr_scene_node_destroy(&nxv.scene_tree->node);
+        wlr_scene_node_destroy(&nsrv.scene->tree.node);
+    }
 #endif
 
     wlr_output_layout_destroy(layout);
@@ -1075,6 +1132,86 @@ int main(void)
     assert(server.views.next == &child_v.link);
     assert(child_v.link.next == &parent_v.link);
     assert(parent_v.link.next == &other_v.link);
+
+    /* 2.3 X11 restack 兄弟查找：跳过 XDG、OR、未入 stack_link 与不同 xwm 的窗口 */
+    {
+        struct wlr_xwm *dummy_xwm = (struct wlr_xwm *)0x1;
+        struct wlr_xwm *other_xwm = (struct wlr_xwm *)0x2;
+        struct wl_list stack_head;
+        wl_list_init(&stack_head);
+
+        struct wlr_xwayland_surface a_xs = {.xwm = dummy_xwm};
+        struct wlr_xwayland_surface b_xs = {.xwm = dummy_xwm};
+        struct wlr_xwayland_surface or_xs = {.xwm = dummy_xwm, .override_redirect = true};
+        struct wlr_xwayland_surface unstacked_xs = {.xwm = dummy_xwm};
+        struct wlr_xwayland_surface foreign_xs = {.xwm = other_xwm};
+        wl_list_init(&unstacked_xs.stack_link);
+        wl_list_insert(&stack_head, &a_xs.stack_link);
+        wl_list_insert(&stack_head, &b_xs.stack_link);
+        wl_list_insert(&stack_head, &or_xs.stack_link);
+        wl_list_insert(&stack_head, &foreign_xs.stack_link);
+
+        struct woodland_view a_v = {
+            .server = &server,
+            .type = WOODLAND_VIEW_XWAYLAND,
+            .xwayland_surface = &a_xs,
+            .mapped = true,
+            .always_on_top = true,
+        };
+        struct woodland_view or_v = {
+            .server = &server,
+            .type = WOODLAND_VIEW_XWAYLAND,
+            .xwayland_surface = &or_xs,
+            .mapped = true,
+        };
+        struct woodland_view unstacked_v = {
+            .server = &server,
+            .type = WOODLAND_VIEW_XWAYLAND,
+            .xwayland_surface = &unstacked_xs,
+            .mapped = true,
+        };
+        struct woodland_view foreign_v = {
+            .server = &server,
+            .type = WOODLAND_VIEW_XWAYLAND,
+            .xwayland_surface = &foreign_xs,
+            .mapped = true,
+        };
+        struct woodland_view xdg_v = {
+            .server = &server,
+            .type = WOODLAND_VIEW_XDG,
+            .mapped = true,
+        };
+        struct woodland_view b_v = {
+            .server = &server,
+            .type = WOODLAND_VIEW_XWAYLAND,
+            .xwayland_surface = &b_xs,
+            .mapped = true,
+        };
+
+        /* server.views 顺序（顶 -> 底）：A -> OR -> unstacked -> foreign -> XDG -> B */
+        wl_list_insert(&server.views, &b_v.link);
+        wl_list_insert(&server.views, &xdg_v.link);
+        wl_list_insert(&server.views, &foreign_v.link);
+        wl_list_insert(&server.views, &unstacked_v.link);
+        wl_list_insert(&server.views, &or_v.link);
+        wl_list_insert(&server.views, &a_v.link);
+
+        assert(woodland_xwayland_restack_sibling(&b_v) == &a_xs);
+        assert(woodland_xwayland_restack_sibling(&a_v) == NULL);
+
+        /* 把 B 移到 A 之上后：B 为最高层，A 的上方兄弟为 B */
+        wl_list_remove(&b_v.link);
+        wl_list_insert(&server.views, &b_v.link);
+        assert(woodland_xwayland_restack_sibling(&b_v) == NULL);
+        assert(woodland_xwayland_restack_sibling(&a_v) == &b_xs);
+
+        wl_list_remove(&b_v.link);
+        wl_list_remove(&a_v.link);
+        wl_list_remove(&or_v.link);
+        wl_list_remove(&unstacked_v.link);
+        wl_list_remove(&foreign_v.link);
+        wl_list_remove(&xdg_v.link);
+    }
 
     server.hooks.xwayland = NULL;
     wl_list_remove(&other_v.link);
