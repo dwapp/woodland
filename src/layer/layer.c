@@ -234,6 +234,56 @@ void woodland_server_raise_special_trees(struct woodland_server *server, bool ab
     }
 }
 
+void woodland_server_place_xwayland_unmanaged_tree(struct woodland_server *server)
+{
+    if (!server || !server->scene || !server->xwayland_unmanaged_tree) {
+        return;
+    }
+    struct wlr_scene_node *unmanaged = &server->xwayland_unmanaged_tree->node;
+    struct wlr_scene_node *topmost_top = NULL;
+    struct wlr_scene_node *lowest_overlay = NULL;
+
+    if (server->outputs.next) {
+        struct wlr_scene_node *node;
+        wl_list_for_each(node, &server->scene->tree.children, link) {
+            struct woodland_output *output;
+            wl_list_for_each(output, &server->outputs, link) {
+                if (output->layer_tree[2] && node == &output->layer_tree[2]->node) {
+                    topmost_top = node;
+                }
+                if (!lowest_overlay && output->layer_tree[3] &&
+                    node == &output->layer_tree[3]->node) {
+                    lowest_overlay = node;
+                }
+            }
+        }
+    }
+
+    if (topmost_top) {
+        wlr_scene_node_place_above(unmanaged, topmost_top);
+        struct wlr_scene_node *topmost_overlay = unmanaged;
+        bool overlay_moved = false;
+        struct woodland_output *output;
+        wl_list_for_each(output, &server->outputs, link) {
+            if (output->layer_tree[3]) {
+                wlr_scene_node_place_above(&output->layer_tree[3]->node, topmost_overlay);
+                topmost_overlay = &output->layer_tree[3]->node;
+                overlay_moved = true;
+            }
+        }
+        if (overlay_moved && server->popup_tree) {
+            wlr_scene_node_place_above(&server->popup_tree->node, topmost_overlay);
+            woodland_server_raise_special_trees(server, false);
+        }
+    } else if (lowest_overlay) {
+        wlr_scene_node_place_below(unmanaged, lowest_overlay);
+    } else if (server->popup_tree) {
+        wlr_scene_node_place_below(unmanaged, &server->popup_tree->node);
+    } else if (server->snap_mask_tree) {
+        wlr_scene_node_place_below(unmanaged, &server->snap_mask_tree->node);
+    }
+}
+
 /* ==================== arrange ==================== */
 
 static void sync_layer_surface_popups(struct woodland_layer_surface *surface)

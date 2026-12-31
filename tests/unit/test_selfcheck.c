@@ -545,13 +545,16 @@ int main(void) {
 
     /*
      * xwayland_unmanaged_tree 层级不变量：
-     *   layer_tree[0..3] < xwayland_unmanaged_tree < popup_tree < snap_mask_tree < privileged_overlay_tree
+     *   layer_tree[0..2] (BG/BOTTOM/TOP) < xwayland_unmanaged_tree < layer_tree[3] (OVERLAY)
+     *     < popup_tree < snap_mask_tree < privileged_overlay_tree
      */
+    fake.layer_tree[2] = wlr_scene_tree_create(&server.scene->tree);
+    assert(fake.layer_tree[2]);
+    wlr_scene_node_place_below(&fake.layer_tree[2]->node, &fake.layer_tree[3]->node);
     server.xwayland_unmanaged_tree = wlr_scene_tree_create(&server.scene->tree);
     assert(server.xwayland_unmanaged_tree);
-    wlr_scene_node_place_below(&server.xwayland_unmanaged_tree->node, &server.popup_tree->node);
-    wlr_scene_node_place_above(&server.xwayland_unmanaged_tree->node, &fake.layer_tree[3]->node);
-    assert_all_ok(&server, "xwayland_unmanaged_tree ordered between layer and popup");
+    woodland_server_place_xwayland_unmanaged_tree(&server);
+    assert_all_ok(&server, "xwayland_unmanaged_tree ordered between top and overlay");
 
     /* 违规 1：压在 snap_mask_tree 之上 */
     wlr_scene_node_place_above(&server.xwayland_unmanaged_tree->node, &server.snap_mask_tree->node);
@@ -559,29 +562,30 @@ int main(void) {
     st = find(out, n, "special_trees_consistent");
     assert(!st->ok);
 
-    /* 违规 2：压在 popup_tree 之上（仍在 snap_mask 之下不可能，只测高于 popup） */
-    wlr_scene_node_place_above(&server.xwayland_unmanaged_tree->node, &server.popup_tree->node);
+    /* 违规 2：压在 OVERLAY (layer_tree[3]) 之上 */
+    wlr_scene_node_place_above(&server.xwayland_unmanaged_tree->node, &fake.layer_tree[3]->node);
     n = run(&server, out);
     st = find(out, n, "special_trees_consistent");
     assert(!st->ok);
+    assert(strstr(st->actual, "overlay"));
 
-    /* 违规 3：热插拔后被 layer_tree[3] 压在底下 */
-    wlr_scene_node_place_below(&server.xwayland_unmanaged_tree->node, &fake.layer_tree[3]->node);
+    /* 违规 3：热插拔后被 TOP (layer_tree[2]) 压在底下 */
+    wlr_scene_node_place_below(&server.xwayland_unmanaged_tree->node, &fake.layer_tree[2]->node);
     n = run(&server, out);
     st = find(out, n, "special_trees_consistent");
     assert(!st->ok);
     assert(strstr(st->actual, "xwayland_unmanaged_tree"));
 
-    /* 照 output.c 的收敛步骤恢复 */
-    wlr_scene_node_place_above(&server.xwayland_unmanaged_tree->node, &fake.layer_tree[3]->node);
-    wlr_scene_node_place_above(&server.popup_tree->node, &server.xwayland_unmanaged_tree->node);
-    woodland_server_raise_special_trees(&server, false);
+    /* 通过单一 helper 恢复不变量 */
+    woodland_server_place_xwayland_unmanaged_tree(&server);
     assert_all_ok(&server, "xwayland_unmanaged_tree restored after hotplug");
 
     wlr_scene_node_destroy(&server.xwayland_unmanaged_tree->node);
     server.xwayland_unmanaged_tree = NULL;
 
     wl_list_remove(&fake.link);
+    wlr_scene_node_destroy(&fake.layer_tree[2]->node);
+    fake.layer_tree[2] = NULL;
     wlr_scene_node_destroy(&fake.layer_tree[3]->node);
     fake.layer_tree[3] = NULL;
 

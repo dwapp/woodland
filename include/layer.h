@@ -123,4 +123,13 @@ void woodland_layer_update_top_layer_visibility(struct woodland_server *server);
  */
 void woodland_server_raise_special_trees(struct woodland_server *server, bool above_all);
 
+/**
+ * 收敛 xwayland_unmanaged_tree 的场景 Z 序：
+ *   layer_tree[0..2] (BG/BOTTOM/TOP) < xwayland_unmanaged_tree < layer_tree[3] (OVERLAY)
+ *     < popup_tree < snap_mask_tree < privileged_overlay_tree
+ * 既保证 TOP 面板（如 Dock）上的 XEmbed 托盘图标与 X11 菜单可见，又避免 X11 悬浮窗
+ * 盖住 OVERLAY 层（截屏选区/OSD）。
+ */
+void woodland_server_place_xwayland_unmanaged_tree(struct woodland_server *server);
+
 #endif
