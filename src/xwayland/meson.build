@@ -16,4 +16,4 @@ woodland_xwayland_lib = static_library('woodland-xwayland',
   ['xwayland.c', 'xwayland_outputs.c', xwl_proto_srcs],
   include_directories: woodland_inc,
   dependencies: [scene_deps, wayland_server, xwayland_dep],
-  link_with: [shell_lib, ssd_lib, util_lib])
+  link_with: [shell_lib, layer_lib, ssd_lib, util_lib])

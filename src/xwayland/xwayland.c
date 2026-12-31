@@ -34,6 +34,7 @@
 #include <wlr/xwayland.h>
 
 #include "effect.h"
+#include "layer.h"
 #include "layout.h"
 #include "rule_apply.h"
 #include "ssd.h"
@@ -1551,13 +1552,7 @@ bool woodland_xwayland_init(struct woodland_server *server) {
         server->xwayland = NULL;
         return false;
     }
-    if (server->popup_tree) {
-        wlr_scene_node_place_below(&server->xwayland_unmanaged_tree->node,
-                                   &server->popup_tree->node);
-    } else if (server->snap_mask_tree) {
-        wlr_scene_node_place_below(&server->xwayland_unmanaged_tree->node,
-                                   &server->snap_mask_tree->node);
-    }
+    woodland_server_place_xwayland_unmanaged_tree(server);
 
     woodland_listener_connect(&server->new_xwayland_surface, &server->xwayland->events.new_surface,
                           xwl_new_surface, "xwayland.new_surface");

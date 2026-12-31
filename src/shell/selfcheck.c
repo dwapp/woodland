@@ -572,9 +572,16 @@ static void check_special_trees(struct woodland_server *server,
         struct wlr_scene_node *unmanaged = &server->xwayland_unmanaged_tree->node;
         struct wlr_scene_node *node;
         bool seen_unmanaged = false;
+        bool seen_overlay = false;
         bool seen_popup = false;
         wl_list_for_each(node, &server->scene->tree.children, link) {
             if (node == unmanaged) {
+                if (seen_overlay) {
+                    check->ok = false;
+                    set_text(check->actual, sizeof(check->actual),
+                             "xwayland_unmanaged_tree sits above an overlay layer tree");
+                    return;
+                }
                 if (seen_popup) {
                     check->ok = false;
                     set_text(check->actual, sizeof(check->actual),
@@ -588,16 +595,20 @@ static void check_special_trees(struct woodland_server *server,
                 seen_popup = true;
                 continue;
             }
-            if (!seen_unmanaged) {
-                continue;
-            }
             struct woodland_output *output;
             wl_list_for_each(output, &server->outputs, link) {
-                for (int i = 0; i < 4; i++) {
+                if (output->layer_tree[3] && node == &output->layer_tree[3]->node) {
+                    seen_overlay = true;
+                }
+                if (!seen_unmanaged) {
+                    continue;
+                }
+                for (int i = 0; i < 3; i++) {
                     if (output->layer_tree[i] && node == &output->layer_tree[i]->node) {
                         check->ok = false;
                         set_text(check->actual, sizeof(check->actual),
-                                 "a layer tree sits above xwayland_unmanaged_tree");
+                                 "a background/bottom/top layer tree sits above "
+                                 "xwayland_unmanaged_tree");
                         return;
                     }
                 }
