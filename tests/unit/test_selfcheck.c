@@ -543,6 +543,44 @@ int main(void) {
     woodland_server_raise_special_trees(&server, false);
     assert_all_ok(&server, "special trees re-raised after hotplug");
 
+    /*
+     * xwayland_unmanaged_tree 层级不变量：
+     *   layer_tree[0..3] < xwayland_unmanaged_tree < popup_tree < snap_mask_tree < privileged_overlay_tree
+     */
+    server.xwayland_unmanaged_tree = wlr_scene_tree_create(&server.scene->tree);
+    assert(server.xwayland_unmanaged_tree);
+    wlr_scene_node_place_below(&server.xwayland_unmanaged_tree->node, &server.popup_tree->node);
+    wlr_scene_node_place_above(&server.xwayland_unmanaged_tree->node, &fake.layer_tree[3]->node);
+    assert_all_ok(&server, "xwayland_unmanaged_tree ordered between layer and popup");
+
+    /* 违规 1：压在 snap_mask_tree 之上 */
+    wlr_scene_node_place_above(&server.xwayland_unmanaged_tree->node, &server.snap_mask_tree->node);
+    n = run(&server, out);
+    st = find(out, n, "special_trees_consistent");
+    assert(!st->ok);
+
+    /* 违规 2：压在 popup_tree 之上（仍在 snap_mask 之下不可能，只测高于 popup） */
+    wlr_scene_node_place_above(&server.xwayland_unmanaged_tree->node, &server.popup_tree->node);
+    n = run(&server, out);
+    st = find(out, n, "special_trees_consistent");
+    assert(!st->ok);
+
+    /* 违规 3：热插拔后被 layer_tree[3] 压在底下 */
+    wlr_scene_node_place_below(&server.xwayland_unmanaged_tree->node, &fake.layer_tree[3]->node);
+    n = run(&server, out);
+    st = find(out, n, "special_trees_consistent");
+    assert(!st->ok);
+    assert(strstr(st->actual, "xwayland_unmanaged_tree"));
+
+    /* 照 output.c 的收敛步骤恢复 */
+    wlr_scene_node_place_above(&server.xwayland_unmanaged_tree->node, &fake.layer_tree[3]->node);
+    wlr_scene_node_place_above(&server.popup_tree->node, &server.xwayland_unmanaged_tree->node);
+    woodland_server_raise_special_trees(&server, false);
+    assert_all_ok(&server, "xwayland_unmanaged_tree restored after hotplug");
+
+    wlr_scene_node_destroy(&server.xwayland_unmanaged_tree->node);
+    server.xwayland_unmanaged_tree = NULL;
+
     wl_list_remove(&fake.link);
     wlr_scene_node_destroy(&fake.layer_tree[3]->node);
     fake.layer_tree[3] = NULL;

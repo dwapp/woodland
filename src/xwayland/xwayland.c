@@ -93,13 +93,17 @@ static bool xwl_point_accepts_input(struct wlr_scene_buffer *buffer, double *sx,
         *sx *= (double)surface->current.width / buffer->dst_width;
         *sy *= (double)surface->current.height / buffer->dst_height;
     }
+    struct wlr_xwayland_surface *xsurface = wlr_xwayland_surface_try_from_wlr_surface(surface);
+    if (xsurface != NULL) {
+        return wlr_xwayland_surface_point_accepts_input(xsurface, *sx, *sy);
+    }
     return wlr_surface_point_accepts_input(surface, *sx, *sy);
 }
 
 /*
  * 把 surface 缩回 region 对应的逻辑尺寸。必须在 wlr_scene_surface 自己处理完
  * commit 之后调用（它每次 commit 都会把显示尺寸重置成 surface 的像素尺寸）。
- * region 为 NULL（未启用 native_resolution）时什么也不做。
+ * region 为 NULL（未启用映射）或 scale == 1 且显示尺寸未变时什么也不做。
  * 返回显示尺寸（dst_width / dst_height）是否发生了变化。
  */
 static bool xwl_rescale_surface(struct wlr_scene_surface *scene_surface,
@@ -123,6 +127,9 @@ static bool xwl_rescale_surface(struct wlr_scene_surface *scene_surface,
     }
     bool changed = (scene_surface->buffer->dst_width != dst_w ||
                     scene_surface->buffer->dst_height != dst_h);
+    if (region->scale == 1.0 && !changed) {
+        return false;
+    }
 
     pixman_region32_t opaque;
     pixman_region32_init(&opaque);
@@ -139,8 +146,9 @@ static bool xwl_rescale_surface(struct wlr_scene_surface *scene_surface,
     return changed;
 }
 
-static bool xwl_native(const struct woodland_server *server) {
-    return server && server->xwl_map.enabled;
+static bool xwl_has_map(const struct woodland_server *server) {
+    return server && (server->xwl_outputs != NULL || server->xwl_map.enabled ||
+                      server->xwl_map.count > 0);
 }
 
 /* 受管理视图：按它所在输出把 surface 缩回逻辑尺寸（未启用时空操作） */
@@ -154,7 +162,7 @@ static bool xwl_rescale_view(struct woodland_view *view) {
 
 /* override-redirect 窗口：位置按 X 坐标换回布局坐标，并缩回逻辑尺寸 */
 static void unmanaged_place(struct woodland_unmanaged *unmanaged, int x, int y) {
-    if (xwl_native(unmanaged->server)) {
+    if (xwl_has_map(unmanaged->server)) {
         struct woodland_xwl_region region;
         woodland_xwl_map_region_at_x(&unmanaged->server->xwl_map, x, y, &region);
         wlr_scene_node_set_position(&unmanaged->scene_tree->node,
@@ -210,7 +218,7 @@ static void unmanaged_commit(struct wl_listener *listener, void *data) {
     struct woodland_unmanaged *unmanaged =
         wl_container_of(listener, unmanaged, commit);
     (void)data;
-    if (!xwl_native(unmanaged->server)) {
+    if (!unmanaged->server || !unmanaged->server->xwl_map.enabled) {
         return;
     }
     /* 注册在 wlr_scene_surface 的 commit 监听之后，此时它已重置过显示尺寸 */
@@ -432,7 +440,7 @@ static void xwl_place_and_configure(struct woodland_view *view) {
         int16_t x, y;
         if (woodland_xwayland_initial_position_hint(view->xwayland_surface, &x, &y)) {
             int lx = x, ly = y;
-            if (xwl_native(view->server)) {
+            if (xwl_has_map(view->server)) {
                 /* 位置提示是 X 坐标，换回布局坐标 */
                 struct woodland_xwl_region region;
                 woodland_xwl_map_region_at_x(&view->server->xwl_map, x, y, &region);
@@ -836,8 +844,8 @@ static void xwl_request_activate(struct wl_listener *listener, void *data) {
 }
 
 static void xwl_request_close(struct wl_listener *listener, void *data) {
-    /* 客户端自己的 WM_DELETE_WINDOW 请求：由 wlroots 转发，无需处理 */
-    (void)listener;
+    struct woodland_view *view = wl_container_of(listener, view, request_close);
+    woodland_view_close(view);
     (void)data;
 }
 
@@ -1338,7 +1346,7 @@ void woodland_xwayland_refresh_unmanaged_filters(struct woodland_server *server)
     }
     struct woodland_unmanaged *u;
     wl_list_for_each(u, &server->xwayland_unmanaged, link) {
-        if (xwl_native(server)) {
+        if (xwl_has_map(server)) {
             unmanaged_set_geometry(u);
         } else {
             unmanaged_update_filter_mode(u);
@@ -1488,8 +1496,18 @@ static const struct woodland_xwayland_ops xwayland_ops = {
     .move_by_wid = woodland_xwayland_move_by_wid,
 };
 
+static void xwl_server_start(struct wl_listener *listener, void *data) {
+    struct woodland_server *server =
+        wl_container_of(listener, server, xwayland_server_start);
+    (void)data;
+    if (server->xwayland && server->seat) {
+        wlr_xwayland_set_seat(server->xwayland, server->seat);
+    }
+}
+
 bool woodland_xwayland_init(struct woodland_server *server) {
     wl_list_init(&server->xwayland_unmanaged);
+    wl_list_init(&server->xwayland_server_start.link);
 
     server->xwayland = wlr_xwayland_create(server->display, server->compositor,
                                            true);
@@ -1523,9 +1541,32 @@ bool woodland_xwayland_init(struct woodland_server *server) {
 
     server->xwayland_unmanaged_tree =
         wlr_scene_tree_create(&server->scene->tree);
+    if (!server->xwayland_unmanaged_tree) {
+        wlr_log(WLR_ERROR, "failed to create xwayland unmanaged scene tree");
+        woodland_xwl_outputs_destroy(server->xwl_outputs);
+        server->xwl_outputs = NULL;
+        server->xwl_map.enabled = false;
+        woodland_global_filter_remove(server->display, "xwayland_shell");
+        wlr_xwayland_destroy(server->xwayland);
+        server->xwayland = NULL;
+        return false;
+    }
+    if (server->popup_tree) {
+        wlr_scene_node_place_below(&server->xwayland_unmanaged_tree->node,
+                                   &server->popup_tree->node);
+    } else if (server->snap_mask_tree) {
+        wlr_scene_node_place_below(&server->xwayland_unmanaged_tree->node,
+                                   &server->snap_mask_tree->node);
+    }
 
     woodland_listener_connect(&server->new_xwayland_surface, &server->xwayland->events.new_surface,
                           xwl_new_surface, "xwayland.new_surface");
+
+    if (server->xwayland->server) {
+        woodland_listener_connect(&server->xwayland_server_start,
+                              &server->xwayland->server->events.start,
+                              xwl_server_start, "xwayland.server_start");
+    }
 
     woodland_listener_connect(&server->xwayland_ready, &server->xwayland->events.ready,
                           xwl_ready, "xwayland.ready");
@@ -1547,12 +1588,20 @@ void woodland_xwayland_finish(struct woodland_server *server) {
     server->xwl_xsettings = NULL;
     server->xwl_map.enabled = false;
     wl_list_remove(&server->new_xwayland_surface.link);
+    if (server->xwayland_server_start.link.prev != NULL) {
+        wl_list_remove(&server->xwayland_server_start.link);
+        wl_list_init(&server->xwayland_server_start.link);
+    }
     wl_list_remove(&server->xwayland_ready.link);
     if (server->hooks.xwayland == &xwayland_ops) {
         server->hooks.xwayland = NULL;
     }
     wlr_xwayland_destroy(server->xwayland);
     server->xwayland = NULL;
+    if (server->xwayland_unmanaged_tree) {
+        wlr_scene_node_destroy(&server->xwayland_unmanaged_tree->node);
+        server->xwayland_unmanaged_tree = NULL;
+    }
 }
 void woodland_xwayland_flush(struct woodland_server *server) {
     if (!server || !server->xwayland) {
@@ -1608,7 +1657,7 @@ bool woodland_xwayland_move_by_wid(struct woodland_server *server, uint32_t wid,
         /* 协议只改位置：宽高用 X11 窗口自己的几何，别用 content_box——
          * 带 SSD / transform 时两者不等，会附带触发一次 resize。 */
         int xx = x, xy = y;
-        if (xwl_native(server)) {
+        if (xwl_has_map(server)) {
             struct woodland_output *wo = woodland_output_at(server, x, y);
             struct woodland_xwl_region region;
             woodland_xwl_map_region(&server->xwl_map, wo ? wo->wlr_output : NULL, x, y, &region);
@@ -1649,8 +1698,8 @@ bool woodland_xwayland_move_by_wid(struct woodland_server *server, uint32_t wid,
         }
         int xx = x, xy = y;
         struct woodland_xwl_region region;
-        bool native = xwl_native(server);
-        if (native) {
+        bool has_map = xwl_has_map(server);
+        if (has_map) {
             struct woodland_output *wo = woodland_output_at(server, x, y);
             woodland_xwl_map_region(&server->xwl_map, wo ? wo->wlr_output : NULL, x, y, &region);
             xx = woodland_xwl_to_x(&region, x);
@@ -1662,7 +1711,7 @@ bool woodland_xwayland_move_by_wid(struct woodland_server *server, uint32_t wid,
             return false;
         }
         wlr_scene_node_set_position(&u->scene_tree->node, x, y);
-        if (native) {
+        if (has_map) {
             xwl_rescale_surface(u->scene_surface, &region);
         }
         if (xsurface->xwm) {
@@ -1681,13 +1730,38 @@ bool woodland_xwayland_move_by_wid(struct woodland_server *server, uint32_t wid,
     return false;
 }
 
+struct wlr_xwayland_surface *woodland_xwayland_restack_sibling(const struct woodland_view *view) {
+    if (!view || !view->server || view->type != WOODLAND_VIEW_XWAYLAND ||
+        !view->xwayland_surface || !view->link.prev || !view->link.next ||
+        wl_list_empty(&view->link)) {
+        return NULL;
+    }
+    for (struct wl_list *l = view->link.prev; l != &view->server->views; l = l->prev) {
+        struct woodland_view *it = wl_container_of(l, it, link);
+        if (it->type == WOODLAND_VIEW_XWAYLAND && it->mapped && it->xwayland_surface &&
+            !it->xwayland_surface->override_redirect &&
+            it->xwayland_surface->xwm == view->xwayland_surface->xwm &&
+            it->xwayland_surface->stack_link.prev != NULL &&
+            !wl_list_empty(&it->xwayland_surface->stack_link)) {
+            return it->xwayland_surface;
+        }
+    }
+    return NULL;
+}
+
 void woodland_xwayland_restack_view(struct woodland_view *view) {
-    if (!view || view->type != WOODLAND_VIEW_XWAYLAND || !view->xwayland_surface) {
+    if (!view || !view->server || view->type != WOODLAND_VIEW_XWAYLAND ||
+        !view->xwayland_surface) {
         return;
     }
     struct wlr_xwayland_surface *xsurface = view->xwayland_surface;
     if (xsurface->override_redirect || !xsurface->xwm) {
         return;
     }
-    wlr_xwayland_surface_restack(xsurface, NULL, XCB_STACK_MODE_ABOVE);
+    struct wlr_xwayland_surface *above = woodland_xwayland_restack_sibling(view);
+    if (above) {
+        wlr_xwayland_surface_restack(xsurface, above, XCB_STACK_MODE_BELOW);
+    } else {
+        wlr_xwayland_surface_restack(xsurface, NULL, XCB_STACK_MODE_ABOVE);
+    }
 }
