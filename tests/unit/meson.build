@@ -15,6 +15,14 @@ test_window_rules = executable('test_window_rules', 'test_window_rules.c',
   link_with: rules_lib)
 test('window_rules', test_window_rules, suite: ['unit', 'quick'])
 
+# 摆位/约束/贴边的纯几何层。刻意只链 geometry_lib，不带 harness / scene / server：
+# 这些计算不该需要起 display 才能测，谁往 src/geometry 里塞运行时依赖会第一个链接失败。
+test_geometry = executable('test_geometry', 'test_geometry.c',
+  include_directories: woodland_inc,
+  dependencies: [wlroots.partial_dependency(compile_args: true, includes: true)],
+  link_with: geometry_lib)
+test('geometry', test_geometry, suite: ['unit', 'quick'])
+
 test_output = executable('test_output', 'test_output.c',
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,
