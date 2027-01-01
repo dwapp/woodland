@@ -4,6 +4,8 @@ subdir('util')
 subdir('rules')
 # output_config 的纯数据层（解析/合并/格式校验，零依赖），output 消费它
 subdir('output_config')
+# geometry 同样是零依赖纯计算层（摆位/约束/贴边），shell 消费它
+subdir('geometry')
 # ui 只依赖 cairo/wlroots，给 menu / switcher / multitask 等自绘浮层共用
 subdir('ui')
 # trace 只依赖 util，要排在所有会写轨迹的模块之前

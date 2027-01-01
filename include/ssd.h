@@ -5,6 +5,7 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#include "geometry.h"
 #include "view_state.h"
 
 struct woodland_view;
@@ -76,13 +77,6 @@ struct woodland_ssd_overrides {
     uint32_t shadow_rgba; /* 0xRRGGBBAA */
 };
 
-/* SSD 占用的外边距（内容矩形之外的部分），语义同 labwc ssd_thickness() */
-struct woodland_ssd_margins {
-    int left;
-    int top;
-    int right;
-    int bottom;
-};
 
 /*
  * 一个窗口最终会画出来的 SSD 颜色（0xRRGGBB，非预乘）。

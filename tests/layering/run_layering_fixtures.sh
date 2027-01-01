@@ -26,7 +26,7 @@ make_tree() {
     mkdir -p "$dir/src/ui" "$dir/src/layer" "$dir/src/util" \
              "$dir/src/trace" "$dir/src/anim" "$dir/src/output" "$dir/src/cursor" "$dir/src/dnd" \
              "$dir/src/capture" "$dir/src/ssd" "$dir/src/effect" "$dir/src/workspace" \
-             "$dir/src/ime" "$dir/src/session_lock" "$dir/src/output_config" \
+             "$dir/src/ime" "$dir/src/session_lock" "$dir/src/output_config" "$dir/src/geometry" \
              "$dir/include/util" "$dir/src/shell" "$dir/src/protocol"
     printf '// clean\n#include "ui.h"\n' > "$dir/src/ui/ui.c"
     printf '// clean\n#include "util/surface.h"\n' > "$dir/src/layer/layer.c"
@@ -34,6 +34,7 @@ make_tree() {
     printf '// clean\n#include "action.h"\n' > "$dir/src/protocol/shortcut.c"
     printf '// clean\n#include "output_config_core.h"\n' > "$dir/src/output_config/output_config_core.c"
     printf '// clean\n#include <stdbool.h>\n#include <wayland-server-protocol.h>\n' > "$dir/include/output_config_core.h"
+    printf '// clean\n#include "geometry.h"\n' > "$dir/src/geometry/geometry.c"
     mkdir -p "$dir/src/ipc"
     printf '// clean\n#include "action.h"\n' > "$dir/src/ipc/ctl.c"
     printf '// clean\n' > "$dir/include/ssd.h"
@@ -138,6 +139,11 @@ expect "ctl include show_desktop.h" 1 "src/ipc/ctl.c 不得直接 include" "$WOR
 make_tree "$WORK/t"
 printf '#include "magnifier.h"\n' >> "$WORK/t/src/ipc/ctl.c"
 expect "ctl include magnifier.h" 1 "src/ipc/ctl.c 不得直接 include" "$WORK/t"
+
+# 9c. geometry 纯计算层不得 include view.h
+make_tree "$WORK/t"
+printf '#include "view.h"\n' >> "$WORK/t/src/geometry/geometry.c"
+expect "geometry include view.h" 1 "src/geometry 不得直接 include" "$WORK/t"
 
 # 9d. output_config_core 纯数据层白名单（覆盖源码、尖括号与公共头）
 make_tree "$WORK/t"
