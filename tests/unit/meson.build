@@ -592,3 +592,10 @@ test_xdg_foreign = executable('test_xdg_foreign', test_xdg_foreign_srcs,
               ssd_lib, effect_lib, workspace_lib, session_lock_lib, capture_lib, util_lib,
               config_lib, trace_lib, dnd_lib] + xwayland_libs)
 test('xdg_foreign', test_xdg_foreign, suite: ['unit', 'quick'])
+
+# 纯 libc TOML 解析器护栏与语料回放测试（与 shortcutd_core_lib 同源，不链 -lm）
+test_toml = executable('test_toml', ['test_toml.c', '../../src/config/toml.c'],
+  include_directories: include_directories('../../src/config'))
+test('toml', test_toml,
+  args: [meson.project_source_root() / 'tests' / 'corpus' / 'toml'],
+  suite: ['unit', 'quick'])

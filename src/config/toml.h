@@ -6,6 +6,13 @@
 #include <stddef.h>
 #include <stdint.h>
 
+/* 解析器护栏上限：防畸形输入触发栈溢出、O(N^2) 退化或内存耗尽 */
+#define TOML_MAX_INPUT_BYTES (1024 * 1024) /* 单份配置最大 1 MiB */
+#define TOML_MAX_DEPTH       32            /* 数组最大嵌套层数 */
+#define TOML_MAX_TABLES      4096          /* 文档最多表数量（含 [[table]]） */
+#define TOML_MAX_NODES       16384         /* 文档最多键值节点总数 */
+#define TOML_MAX_ARRAY_ITEMS 4096          /* 单个数组最多元素数 */
+
 enum toml_type {
     TOML_STRING,
     TOML_INT,
@@ -44,6 +51,7 @@ struct toml_table {
     bool is_array_elem; /* 是否由 [[table]] 产生 */
     int line;           /* 表头所在的源文件行号（1 起）；root 为 0 */
     struct toml_node *nodes;
+    struct toml_node *nodes_tail;
     struct toml_table *next;
 };
 

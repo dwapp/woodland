@@ -3,9 +3,41 @@
 
 #include <ctype.h>
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static bool is_value_delim(char c)
+{
+    return c == '\0' || isspace((unsigned char)c) || c == ',' || c == ']' || c == '#';
+}
+
+static bool is_valid_key(const char *s, bool allow_dot)
+{
+    if (!s || !*s) {
+        return false;
+    }
+    bool prev_dot = true; /* 禁止前导 '.' */
+    for (const unsigned char *p = (const unsigned char *)s; *p; p++) {
+        if (*p == '.') {
+            if (!allow_dot || prev_dot) {
+                return false;
+            }
+            prev_dot = true;
+        } else if (isalnum(*p) || *p == '_' || *p == '-') {
+            prev_dot = false;
+        } else {
+            return false;
+        }
+    }
+    return !prev_dot; /* 禁止尾随 '.' */
+}
+
+static bool is_forbidden_string_ctrl(unsigned char ch)
+{
+    return (ch < 0x20 && ch != '\t') || ch == 0x7f;
+}
 
 static void set_err(char *errbuf, size_t errbuf_len, const char *fmt, int line, const char *msg)
 {
@@ -93,6 +125,10 @@ static struct toml_table *toml_create_table(const char *name, bool is_array_elem
     }
     if (name) {
         t->name = strdup(name);
+        if (!t->name) {
+            free(t);
+            return NULL;
+        }
     }
     t->is_array_elem = is_array_elem;
     t->line = line;
@@ -187,6 +223,10 @@ static char *parse_quoted_string(const char *src, const char **endpos)
 
     while (*src && *src != '"') {
         char ch = *src++;
+        if (is_forbidden_string_ctrl((unsigned char)ch)) {
+            free(buf);
+            return NULL;
+        }
         if (ch == '\\') {
             if (!*src) {
                 free(buf);
@@ -253,6 +293,9 @@ static char *parse_literal_string(const char *src, const char **endpos)
     src++;
     const char *start = src;
     while (*src && *src != '\'') {
+        if (is_forbidden_string_ctrl((unsigned char)*src)) {
+            return NULL;
+        }
         src++;
     }
     if (*src != '\'') {
@@ -273,7 +316,7 @@ static char *parse_literal_string(const char *src, const char **endpos)
 }
 
 /* 单个值解析 */
-static bool parse_value(const char *src, struct toml_value *out, const char **endpos)
+static bool parse_value(const char *src, struct toml_value *out, const char **endpos, int depth)
 {
     while (*src == ' ' || *src == '\t') {
         src++;
@@ -304,6 +347,9 @@ static bool parse_value(const char *src, struct toml_value *out, const char **en
 
     /* 2. 数组 [item, item] */
     if (*src == '[') {
+        if (depth >= TOML_MAX_DEPTH) {
+            return false;
+        }
         src++; // 跳过 '['
         size_t cap = 4;
         size_t count = 0;
@@ -320,7 +366,7 @@ static bool parse_value(const char *src, struct toml_value *out, const char **en
                 src++;
                 break;
             }
-            if (!*src) {
+            if (!*src || count >= TOML_MAX_ARRAY_ITEMS) {
                 for (size_t i = 0; i < count; i++) {
                     toml_free_value(&items[i]);
                 }
@@ -329,7 +375,7 @@ static bool parse_value(const char *src, struct toml_value *out, const char **en
             }
             struct toml_value val = {0};
             const char *next_pos = NULL;
-            if (!parse_value(src, &val, &next_pos)) {
+            if (!parse_value(src, &val, &next_pos, depth + 1)) {
                 for (size_t i = 0; i < count; i++) {
                     toml_free_value(&items[i]);
                 }
@@ -378,8 +424,7 @@ static bool parse_value(const char *src, struct toml_value *out, const char **en
     }
 
     /* 3. 布尔值 */
-    if (strncmp(src, "true", 4) == 0 && (!src[4] || isspace((unsigned char)src[4]) ||
-                                         src[4] == ',' || src[4] == ']' || src[4] == '#')) {
+    if (strncmp(src, "true", 4) == 0 && is_value_delim(src[4])) {
         out->type = TOML_BOOL;
         out->b = true;
         if (endpos) {
@@ -387,8 +432,7 @@ static bool parse_value(const char *src, struct toml_value *out, const char **en
         }
         return true;
     }
-    if (strncmp(src, "false", 5) == 0 && (!src[5] || isspace((unsigned char)src[5]) ||
-                                          src[5] == ',' || src[5] == ']' || src[5] == '#')) {
+    if (strncmp(src, "false", 5) == 0 && is_value_delim(src[5])) {
         out->type = TOML_BOOL;
         out->b = false;
         if (endpos) {
@@ -399,7 +443,6 @@ static bool parse_value(const char *src, struct toml_value *out, const char **en
 
     /* 4. 数值 (整数或浮点数) */
     char *end = NULL;
-    errno = 0;
     /* 检查是否含小数点或科学计数法 */
     const char *p = src;
     bool is_float = false;
@@ -414,9 +457,9 @@ static bool parse_value(const char *src, struct toml_value *out, const char **en
     }
 
     if (is_float) {
+        errno = 0;
         double d = strtod(src, &end);
-        if (end != src && (end == p || !*end || isspace((unsigned char)*end) || *end == ',' ||
-                           *end == ']' || *end == '#')) {
+        if (end != src && is_value_delim(*end) && isfinite(d)) {
             out->type = TOML_FLOAT;
             out->d = d;
             if (endpos) {
@@ -425,9 +468,9 @@ static bool parse_value(const char *src, struct toml_value *out, const char **en
             return true;
         }
     } else {
+        errno = 0;
         int64_t i = strtoll(src, &end, 0);
-        if (end != src && (end == p || !*end || isspace((unsigned char)*end) || *end == ',' ||
-                           *end == ']' || *end == '#')) {
+        if (end != src && errno != ERANGE && is_value_delim(*end)) {
             out->type = TOML_INT;
             out->i = i;
             if (endpos) {
@@ -462,6 +505,10 @@ static char *next_line(char **cursor)
         *nl = '\0';
         *cursor = nl + 1;
     } else {
+        size_t len = strlen(start);
+        if (len > 0 && start[len - 1] == '\r') {
+            start[len - 1] = '\0';
+        }
         *cursor = NULL; /* 最后一行（没有结尾换行）；之后再取就是 NULL */
     }
     return start;
@@ -473,6 +520,10 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
         set_err(errbuf, errbuf_len, NULL, 0, "source is null");
         return NULL;
     }
+    if (strnlen(src, TOML_MAX_INPUT_BYTES + 1) > TOML_MAX_INPUT_BYTES) {
+        set_err(errbuf, errbuf_len, NULL, 0, "input exceeds maximum size");
+        return NULL;
+    }
 
     struct toml_doc *doc = calloc(1, sizeof(*doc));
     if (!doc) {
@@ -481,15 +532,20 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
     }
     doc->root = toml_create_table(NULL, false, 0);
     if (!doc->root) {
+        set_err(errbuf, errbuf_len, NULL, 0, "out of memory");
         toml_free(doc);
         return NULL;
     }
 
     struct toml_table *current_tbl = doc->root;
+    struct toml_table *tables_tail = NULL;
+    size_t table_count = 0;
+    size_t node_count = 0;
 
     /* 复制一份用于按行切割处理 */
     char *content = strdup(src);
     if (!content) {
+        set_err(errbuf, errbuf_len, NULL, 0, "out of memory");
         toml_free(doc);
         return NULL;
     }
@@ -535,23 +591,34 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
                 toml_free(doc);
                 return NULL;
             }
-
-            struct toml_table *new_tbl = toml_create_table(tbl_name, true, line_no);
-            if (!new_tbl) {
+            if (!is_valid_key(tbl_name, true)) {
+                set_err(errbuf, errbuf_len, NULL, line_no, "invalid table array name");
                 free(content);
                 toml_free(doc);
                 return NULL;
             }
-            /* 追加到 doc->tables 尾部 */
-            if (!doc->tables) {
+            if (table_count >= TOML_MAX_TABLES) {
+                set_err(errbuf, errbuf_len, NULL, line_no, "too many tables");
+                free(content);
+                toml_free(doc);
+                return NULL;
+            }
+
+            struct toml_table *new_tbl = toml_create_table(tbl_name, true, line_no);
+            if (!new_tbl) {
+                set_err(errbuf, errbuf_len, NULL, line_no, "out of memory");
+                free(content);
+                toml_free(doc);
+                return NULL;
+            }
+            /* 追加到 doc->tables 尾部（O(1)） */
+            if (!tables_tail) {
                 doc->tables = new_tbl;
             } else {
-                struct toml_table *tail = doc->tables;
-                while (tail->next) {
-                    tail = tail->next;
-                }
-                tail->next = new_tbl;
+                tables_tail->next = new_tbl;
             }
+            tables_tail = new_tbl;
+            table_count++;
             current_tbl = new_tbl;
             line = next_line(&cursor);
             continue;
@@ -583,27 +650,38 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
                 toml_free(doc);
                 return NULL;
             }
+            if (!is_valid_key(tbl_name, true)) {
+                set_err(errbuf, errbuf_len, NULL, line_no, "invalid table name");
+                free(content);
+                toml_free(doc);
+                return NULL;
+            }
 
             /* 如果表已存在则复用，否则新建追加 */
             struct toml_table *existing = toml_find_table(doc, tbl_name);
             if (existing && !existing->is_array_elem) {
                 current_tbl = existing;
             } else {
-                struct toml_table *new_tbl = toml_create_table(tbl_name, false, line_no);
-                if (!new_tbl) {
+                if (table_count >= TOML_MAX_TABLES) {
+                    set_err(errbuf, errbuf_len, NULL, line_no, "too many tables");
                     free(content);
                     toml_free(doc);
                     return NULL;
                 }
-                if (!doc->tables) {
+                struct toml_table *new_tbl = toml_create_table(tbl_name, false, line_no);
+                if (!new_tbl) {
+                    set_err(errbuf, errbuf_len, NULL, line_no, "out of memory");
+                    free(content);
+                    toml_free(doc);
+                    return NULL;
+                }
+                if (!tables_tail) {
                     doc->tables = new_tbl;
                 } else {
-                    struct toml_table *tail = doc->tables;
-                    while (tail->next) {
-                        tail = tail->next;
-                    }
-                    tail->next = new_tbl;
+                    tables_tail->next = new_tbl;
                 }
+                tables_tail = new_tbl;
+                table_count++;
                 current_tbl = new_tbl;
             }
             line = next_line(&cursor);
@@ -628,11 +706,17 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
             toml_free(doc);
             return NULL;
         }
+        if (!is_valid_key(key, false)) {
+            set_err(errbuf, errbuf_len, NULL, line_no, "invalid key name");
+            free(content);
+            toml_free(doc);
+            return NULL;
+        }
 
         char *val_str = skip_ws(eq + 1);
         struct toml_value val = {0};
         const char *endpos = NULL;
-        if (!parse_value(val_str, &val, &endpos)) {
+        if (!parse_value(val_str, &val, &endpos, 0)) {
             set_err(errbuf, errbuf_len, NULL, line_no, "malformed value expression");
             free(content);
             toml_free(doc);
@@ -651,28 +735,43 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
             }
         }
 
+        if (node_count >= TOML_MAX_NODES) {
+            set_err(errbuf, errbuf_len, NULL, line_no, "too many key-value entries");
+            toml_free_value(&val);
+            free(content);
+            toml_free(doc);
+            return NULL;
+        }
+
         /* 挂载节点到当前表 */
         struct toml_node *node = calloc(1, sizeof(*node));
         if (!node) {
+            set_err(errbuf, errbuf_len, NULL, line_no, "out of memory");
             toml_free_value(&val);
             free(content);
             toml_free(doc);
             return NULL;
         }
         node->key = strdup(key);
+        if (!node->key) {
+            set_err(errbuf, errbuf_len, NULL, line_no, "out of memory");
+            free(node);
+            toml_free_value(&val);
+            free(content);
+            toml_free(doc);
+            return NULL;
+        }
         node->val = val;
         node->line = line_no;
 
-        /* 追加到 current_tbl->nodes 链表 */
-        if (!current_tbl->nodes) {
+        /* 追加到 current_tbl->nodes 链表（O(1)） */
+        if (!current_tbl->nodes_tail) {
             current_tbl->nodes = node;
         } else {
-            struct toml_node *tail = current_tbl->nodes;
-            while (tail->next) {
-                tail = tail->next;
-            }
-            tail->next = node;
+            current_tbl->nodes_tail->next = node;
         }
+        current_tbl->nodes_tail = node;
+        node_count++;
 
         line = next_line(&cursor);
     }

@@ -1,0 +1,28 @@
+# All supported value types and string escapes
+empty_basic = ""
+empty_literal = ''
+escaped = "quote:\" slash:\\ b:\b f:\f n:\n t:\t r:\r"
+literal = 'no\nescape\there'
+utf8 = "中文窗口标题 🚀"
+with_tab = "a	b"
+
+dec_zero = 0
+dec_pos = +42
+dec_neg = -123
+hex_val = 0x1a2B
+oct_val = 0755
+
+flt_simple = 3.14
+flt_neg = -0.5
+flt_pos = +2.25
+flt_exp = 1e5
+flt_exp_neg = 2.5E-3
+flt_exp_pos = 4e+2
+
+bool_t = true # inline comment
+bool_f = false
+
+arr_empty = []
+arr_nums = [1, 2, -3, 0x10]
+arr_trailing = ["a", 'b', true, false, 1.5,]
+arr_nested = [[1, 2], [3, [4, 5]], []]
