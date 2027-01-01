@@ -7,6 +7,9 @@
 （C++23 + in-tree `umbrielfx`）、`reference/kylin-wayland-compositor`（下称 KYWC，
 纯 C、自研 scene 与 render pass）。
 
+> 代码引用约定：本文一律以「文件 + 函数/符号名」锚定现状，**不写行号**——
+> 行号随实现漂移，符号不随。
+
 ---
 
 ## 1. 背景与定位
@@ -52,9 +55,9 @@
 ### P0：窗口开关的淡入淡出（opacity only）
 
 - **观感收益最大、实现最便宜**：不改变任何几何，只改 alpha。
-- 完整链路已存在：`wlr_scene_node_for_each_buffer()`（`wlr_scene.h:421`）遍历节点下
-  全部 buffer，`wlr_scene_buffer_set_opacity()`（`:850`）逐 buffer 设值。仓库里
-  `view_card.c:746`、`window_switcher.c:632` 已在用同款接口，不需要新依赖。
+- 完整链路已存在：`wlr_scene_node_for_each_buffer()` 遍历节点下
+  全部 buffer，`wlr_scene_buffer_set_opacity()` 逐 buffer 设值。仓库里
+  `view_card.c`、`window_switcher.c` 已在用同款接口，不需要新依赖。
 - 不需要快照：map 时从 0→1；unmap 时先不销毁场景树，1→0 结束后再走既有清理。
 - 不叠乘 `[appearance] window_opacity`：上游 `treeland` 仅落盘并经 `treeland-appearance-v1`
   广播给客户端，不在合成器侧强行压低窗口 alpha；若只在动画期间叠乘，客户端重绘后内容会
@@ -62,11 +65,11 @@
 
 ### P1：几何补间（最大化/还原/平铺重排/贴边）
 
-- 复用唯一几何落点 `woodland_view_apply_outer_geometry()`（`src/shell/placement.c:925`）。
+- 复用唯一几何落点 `woodland_view_apply_outer_geometry()`（`src/shell/placement.c`）。
 - 只补间**外框**（x/y/w/h 一起插值），内容尺寸仍由 `woodland_view_request_size()`
   按动画末值一次性发给客户端——即"客户端只收到一次 configure，画面由合成器拉伸到中间值"。
   这样避免 60fps 的 configure 风暴，也避免 X11 与 xdg 两条路径产生不同的中途状态。
-- 拉伸靠 scenefx 已有的 `wlr_scene_buffer_set_dest_size()`（`scenefx/types/wlr_scene.h:838`）
+- 拉伸靠 scenefx 已有的 `wlr_scene_buffer_set_dest_size()`（`scenefx/types/wlr_scene.h`）
   逐 buffer 设置，与 `set_position` 在同一个 tick 里成对更新；不需要新接口。
 - **全屏不参与补间**：全屏切到/切出直接跳变（`WOODLAND_VIEW_MODE_FULLSCREEN`），
   避免"全屏画面被逐帧拉伸"这种最刺眼的观感，也避开全屏自己那套 layer/top-layer
@@ -118,7 +121,7 @@ Umbriel（`reference/umbriel`）的方案比 Hyprland/Mango 更完整，直接�
    而不是一个结构体里混着两套语义。
    **配置 schema 要跟着拆**：当前只有单个事件表 `[animation.geometry]`
    （`struct woodland_config_animation_event geometry` + 一次
-   `anim_parse_event(doc, "animation.geometry", ...)` 调用，`src/config/config.c:547`），
+   `anim_parse_event(doc, "animation.geometry", ...)` 调用，`src/config/config.c`），
    二期要拆成 `[animation.geometry_move]` / `[animation.geometry_resize]` 两个子表，
    各自独立的 `enabled`/`duration_ms`/`curve`，对应两次 `anim_parse_event` 调用和
    `struct woodland_config_animation` 里两个独立字段，而不是复用同一个 `geometry` 结构体。
@@ -133,7 +136,7 @@ Umbriel（`reference/umbriel`）的方案比 Hyprland/Mango 更完整，直接�
    §9.2 "与关窗快照共用能力"这个前提可以去掉了。
 3. **装饰跟手**：SSD 边框/标题栏/阴影/圆角裁切框要跟着**尺寸时间线**的插值系数走
    （位置和尺寸拆开后不存在统一的 factor，装饰只认尺寸那条），不能只缩放 surface 内容——
-   这是我们 P1 踩过的坑，二期必须显式处理。落点是 `ssd_layout()`（`src/ssd/ssd.c:697`），
+   这是我们 P1 踩过的坑，二期必须显式处理。落点是 `ssd_layout()`（`src/ssd/ssd.c`），
    它是当前唯一的 SSD 几何入口：标题栏/按钮/图标已经是预渲染好的 `scene_buffer`
    （`wlr_scene_buffer_set_dest_size()` 固定像素大小，不是每帧用 Cairo/Pango 重新排版文字），
    所以“跟手”要做的是在动画期间把 `ssd_layout()` 的输入外框换成当前插值值，
@@ -145,13 +148,13 @@ Umbriel（`reference/umbriel`）的方案比 Hyprland/Mango 更完整，直接�
    不是默认拉伸之外平白多出的开关：
    - Umbriel 里 `waitForRedraw` 只在对应的 `windows_resize` 动画**本身关闭**时生效
      （`waitsForClient(enabled)` 本质是 `waitForRedraw && !(animationEnabled && resizeEnabled)`，
-     `src/config/config.h:898`）——它是“尺寸不插值时，怎么避免中间丑陋的裁切/拉伸旧帧”的
+     `src/config/config.h`）——它是“尺寸不插值时，怎么避免中间丑陋的裁切/拉伸旧帧”的
      兜底方案，不能和逐帧拉伸同时打开。放进 `[animation.geometry_resize]` 子表而不是
      顶层 `[animation.geometry]`。
    - 冻结用的不是实时 buffer，而是**持有的快照**，与关窗淡出同一类型
-     （`captureHeldSnapshot()` 返回 `CloseSnapshotId`，`src/view/view_animation.cpp:1113`）——
+     （`captureHeldSnapshot()` 返回 `CloseSnapshotId`，`src/view/view_animation.cpp`）——
      这条路径要复用 `view_fade.c` 的 buffer 捕获能力，不是“两者完全独立”。
-   - **必须有超时上限**：Umbriel 用 `kRedrawWaitMs = 150.0`（`src/server/server.h:122`），
+   - **必须有超时上限**：Umbriel 用 `kRedrawWaitMs = 150.0`（`src/server/server.h`），
      超时后强制切换，没来得及重绘的窗口继续用旧帧拉伸追上——否则遇到卡顿或无响应的
      客户端会永久卡在起始帧。
    - **判断“已重绘”不能要求精确等于请求尺寸**：接受客户端自选尺寸（终端按整字符格调整、
@@ -188,8 +191,8 @@ Umbriel（`reference/umbriel`）的方案比 Hyprland/Mango 更完整，直接�
 
 ### P3：工作区切换的位移过渡（可选，默认关）
 
-- 现状是 `src/workspace/workspace.c:622-640` 的裸开关：旧树 `set_enabled(false)`，
-  新树 `set_enabled(true)`。
+- 现状是 `woodland_workspace_switch_focus()`（`src/workspace/workspace.c`）的裸开关：
+  旧树 `set_enabled(false)`，新树 `set_enabled(true)`。
 - 做法：切换时两棵树同时可见，各自给 `ws->tree->node` 一个水平位移补间，结束后
   再把旧树关掉。收益明显但成本最高（两屏同时绘制 + 全屏 damage），故默认关闭，
   且只给普通工作区切换用，不进 overview。
@@ -205,7 +208,7 @@ Woodland 已有唯一先例——放大镜（`docs/magnifier.md`）：用单调�
 
 ```
 wlr_output.events.frame
-  └─ handle_frame()            src/output/output.c:191
+  └─ handle_frame()            src/output/output.c
        ├─ woodland_magnifier_tick_output()   现有
        ├─ woodland_animation_tick(server, output)   ← 新增，并列
        └─ woodland_output_commit()
@@ -293,7 +296,7 @@ void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct
 
 注意三点：
 
-1. `shell_view_apply_geometry()`（`src/shell/view_state.c:126`，5 个调用点）是拖动期的
+1. `shell_view_apply_geometry()`（`src/shell/view_state.c`，5 个调用点）是拖动期的
    直接落点，**不参与动画**。拖动/取消拖动/VT 恢复必须瞬时，否则手感变成豆腐。
    所以 `should_animate()` 要能识别交互上下文（点击抓取进行中、session inactive 等）
    并直接返回 false。
@@ -307,10 +310,10 @@ void woodland_view_apply_outer_geometry(struct woodland_view *view, const struct
 
 现状（已核实）：
 
-- `woodland_view_unmap()`（`src/shell/shell.c:522`）：`view_unmapped` 信号 →
+- `woodland_view_unmap()`（`src/shell/shell.c`）：`view_unmapped` 信号 →
   `view_detach_from_desktop()` → **`woodland_ssd_destroy(view)`** → 焦点回退。
   xdg 的 `scene_tree` 由 surface 级联释放，此时树还活着；X11 的树也还活着，直到 destroy。
-- `woodland_view_destroy()`（`shell.c:549`）：`destroying=true` → detach → handles →
+- `woodland_view_destroy()`（`shell.c`）：`destroying=true` → detach → handles →
   capture → ssd → **X11 才 `wlr_scene_node_destroy()`** → `free(view)`。
 
 > **实测结论（2026-12，推翻本节最初设计）**：最初设想"unmap 时把 xdg 的 `scene_tree`
@@ -355,7 +358,7 @@ X11 不适用本节：X11 的树由 `woodland_view_destroy()` 主动销毁。
   仅绑定静态背景层，动画期间不受污染。若后续在真实 GPU 上发现圆角/阴影/模糊边缘残影，
   再针对对应外扩区域补显式 damage，而非回退整屏。
 - **direct scanout 抑制**：全仓目前**没有任何抑制机制**，唯一相近手法在
-  `src/ipc/inspect.c:270`（`wlr_output_lock_attach_render()` 包住
+  `src/ipc/inspect.c`（`wlr_output_lock_attach_render()` 包住
   `wlr_scene_output_build_state()`）。动画期必须照此在
   `woodland_output_commit()` 内、build 之前加锁，否则窗口淡出时可能被 scanout
   直接送上屏幕而看不到中间帧。注意 `magnifier` 的 scale 手法是"build 后摘 SCALE 位"，
@@ -534,7 +537,7 @@ headless 下用 `--debug-ctl` 驱动，配合 `wctl`：
   用 `wlr_scene_buffer_set_dest_size()` 缩放的画面。观感上等价于"窗口在飞的过程中
   内容被压扁"。把 `geometry` 时长压在 200ms 内可接受（mango 同样如此）；不接受就要
   每帧 configure，代价更大，不做。
-- **X11 窗口的 configure 位置**：`woodland_view_request_size()`（`src/shell/shell.c:113`）
+- **X11 窗口的 configure 位置**：`woodland_view_request_size()`（`src/shell/shell.c`）
   对 X11 走 `wlr_xwayland_surface_configure()`，位置取 `scene_tree->node.x/y`
   （int16 clamp、`native_resolution` 时换算物理像素）。动画中该值是渲染值，可能让
   X11 应用看到中间坐标。一期做法：动画期改用逻辑目标值发 configure（在
@@ -558,7 +561,7 @@ headless 下用 `--debug-ctl` 驱动，配合 `wctl`：
 | 缓动 | cubic-bezier 二分 24 次 | spring 解析解 + cubic-bezier 字符串 | Newton-Raphson 8 次 + 二分回退 | cubic-bezier 二分 24 次，**不引入 spring** |
 | 关闭动画 | 自研 `wlr_scene_tree_snapshot()`（共享 buffer，rect 分支被注释掉、blur 跳过） | 快照 + 淡出 | 快照 | **快照淡出**（已实现，不持有 view） |
 | damage | 每帧整屏 | 局部 | 沿父链上抛后合并 | 每帧整屏（局部化二期） |
-| scanout 抑制 | 有 | 有 | 有 | **需新增**（`lock_attach_render`，全仓唯一相近手法在 `inspect.c:270`） |
+| scanout 抑制 | 有 | 有 | 有 | **需新增**（`lock_attach_render`，全仓唯一相近手法在 `inspect.c`） |
 | 开关 | 配置 + 事件级 | 配置 + 事件级 | 配置 | `[animation]` 总开关 + 每事件子表，**`enabled=false` 行为逐字节回退** |
 
 结论：Woodland 应当拿 mango 的"帧驱动 + 双几何 + cubic-bezier"这套骨架（它本来就是
