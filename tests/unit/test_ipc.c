@@ -171,13 +171,23 @@ int main(void) {
     wl_list_init(&server.workspaces);
 
     char buf[32768];
+    char expected_ver[32];
+    snprintf(expected_ver, sizeof(expected_ver), "\"schema_version\":%d",
+             WOODLAND_IPC_SCHEMA_VERSION);
 
-    /* help 列出 pixel / screenshot / wait 且都带 fields */
+    /* help 列出 pixel / screenshot / wait 且都带 fields，并包含 schema_version */
     assert(dispatch_cmd(&server, "help", buf, sizeof(buf)));
+    assert(strstr(buf, expected_ver) != NULL);
+    assert(strstr(buf, "\"name\":\"schema_version\"") != NULL);
     assert(strstr(buf, "\"name\":\"pixel\"") != NULL);
     assert(strstr(buf, "\"name\":\"screenshot\"") != NULL);
     assert(strstr(buf, "\"name\":\"wait\"") != NULL);
     assert(strstr(buf, "\"fields\":[{\"name\":") != NULL);
+
+    /* get_tree 顶层导出 schema_version */
+    assert(dispatch_cmd(&server, "get_tree", buf, sizeof(buf)));
+    assert(strstr(buf, "\"cmd\":\"get_tree\"") != NULL);
+    assert(strstr(buf, expected_ver) != NULL);
 
     /*
      * 别名路由：命令表化之后，别名只活在 ipc_commands[].names[] 里——写错一个

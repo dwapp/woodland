@@ -96,6 +96,7 @@ static const struct ipc_field_doc magnifier_fields[] = {
 
 static const struct ipc_field_doc get_tree_fields[] = {
     {"views[].anim_offset", "[int,int]", "geometry tween render offset, [0,0] at rest"},
+    {"schema_version", "int", "wctl JSON schema version (incremented on breaking changes)"},
     {"pid", "int", "compositor process id"},
     {"ipc", "str", "debug socket path"},
     {"placement_policy", "str", "cascade | center | cursor | autoplace"},
@@ -297,6 +298,7 @@ static const struct ipc_field_doc wait_fields[] = {
 };
 
 static const struct ipc_field_doc help_fields[] = {
+    {"schema_version", "int", "wctl JSON schema version (incremented on breaking changes)"},
     {"commands", "obj[]", "this list: name, desc, fields[{name,type,desc}]"},
 };
 /* handler 原型：表在上面，实现在后面；新增命令时两边一起补 */
@@ -947,6 +949,7 @@ static void ipc_get_tree(struct woodland_server *server, struct woodland_json *o
     /* first=false：ok/cmd 前缀已经手写，后面的字段自动带前置逗号 */
     struct woodland_json_obj obj = {.json = out, .first = false};
     woodland_json_raw(out, "{\"ok\":true,\"cmd\":\"get_tree\"");
+    woodland_json_obj_int(&obj, "schema_version", WOODLAND_IPC_SCHEMA_VERSION);
     woodland_json_obj_int(&obj, "pid", (long long)getpid());
     woodland_json_obj_str(&obj, "ipc", server->ipc_path);
     woodland_json_obj_str(&obj, "placement_policy",
@@ -1362,6 +1365,7 @@ static void ipc_help(const struct woodland_server *server, struct woodland_json 
     woodland_json_obj_open(&obj, out);
     woodland_json_obj_bool(&obj, "ok", true);
     woodland_json_obj_str(&obj, "cmd", "help");
+    woodland_json_obj_int(&obj, "schema_version", WOODLAND_IPC_SCHEMA_VERSION);
 
     woodland_json_obj_key(&obj, "commands");
     struct woodland_json_arr cmds;
