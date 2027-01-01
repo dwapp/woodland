@@ -29,6 +29,7 @@
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
+#include "popup.h"
 #include "view_anim.h"
 #include "woodland.h"
 #include "workspace.h"

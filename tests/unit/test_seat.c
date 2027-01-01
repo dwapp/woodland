@@ -17,6 +17,7 @@
 #include "touch.h"
 #include "ssd.h"
 #include "view.h"
+#include "shell.h"
 #include "woodland.h"
 #include "workspace.h"
 

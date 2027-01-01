@@ -15,7 +15,7 @@
 #include <string.h>
 
 #include "cursor.h"
-#include "protocol.h"
+#include "protocol_appearance.h"
 #include "ssd.h"
 #include "text_buffer.h"
 

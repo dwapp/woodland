@@ -58,7 +58,7 @@
 #include <wlr/util/log.h>
 
 #include "config.h" /* WOODLAND_HAVE_XWAYLAND：宏判断必须在 include 之后 */
-#include "protocol.h"
+#include "protocol_xwindow.h"
 #include "protocol_internal.h"
 #include "scene.h"
 #include "trace.h"

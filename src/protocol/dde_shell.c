@@ -15,7 +15,7 @@
 
 #include "action.h"
 #include "output.h"
-#include "protocol.h"
+#include "protocol_dde_shell.h"
 #include "protocol_internal.h"
 #include "trace.h"
 #include "util/json.h"

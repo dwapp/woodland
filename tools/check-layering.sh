@@ -56,6 +56,26 @@ check_scope() {
     fi
 }
 
+# 协议公共头按关注点拆成了 protocol_*.h；守卫必须按同一模式拦，
+# 否则拆完后只挡旧的 protocol.h 等于没挡。
+# check_protocol_scope <path> <reason>
+check_protocol_scope() {
+    scope="$1"
+    reason="$2"
+    rules=$((rules + 1))
+    if [ ! -e "$scope" ]; then
+        report_hit "$scope：检查目标不存在，这条规则已失效" ""
+        fail=1
+        return
+    fi
+    hits=$(grep -REn --include='*.c' --include='*.h' \
+        "#include[[:space:]]*\"protocol(_[A-Za-z0-9_]+)?\.h\"" "$scope" 2>/dev/null || true)
+    if [ -n "$hits" ]; then
+        report_hit "$scope 不得直接 include 协议公共头（protocol*.h）：$reason" "$hits"
+        fail=1
+    fi
+}
+
 # check_scope_headers <path> <reason> <header>...
 check_scope_headers() {
     scope="$1"
@@ -90,7 +110,7 @@ check_allowed_includes() {
     fi
 }
 
-# 公共头是真正的传播路径：include/ssd.h 一旦 include protocol.h，所有 include
+# 公共头是真正的传播路径：include/ssd.h 一旦 include protocol*.h，所有 include
 # 它的模块就静默继承了整条协议依赖，而 src/ 里的 grep 永远看不到。所以同一批
 # 模块的公开头按同样规则再扫一遍。每个模块算一条规则（include/<dir>.h 与
 # include/<dir>/*.h 合起来算），没有公开头的模块跳过。
@@ -99,9 +119,9 @@ check_public_headers() {
     rules=$((rules + 1))
     for header in "include/$dir.h" include/"$dir"/*.h; do
         [ -f "$header" ] || continue
-        hits=$(grep -En '#include[[:space:]]*"protocol\.h"' "$header" 2>/dev/null || true)
+        hits=$(grep -En '#include[[:space:]]*"protocol(_[A-Za-z0-9_]+)?\.h"' "$header" 2>/dev/null || true)
         if [ -n "$hits" ]; then
-            report_hit "$header 不得直接 include \"protocol.h\"：公共头会把协议依赖传给所有使用方" \
+            report_hit "$header 不得直接 include 协议公共头（protocol*.h）：公共头会把协议依赖传给所有使用方" \
                 "$hits"
             fail=1
         fi
@@ -110,12 +130,12 @@ check_public_headers() {
 
 # 下层模块只能通过公开 API / server 钩子工作，不能把协议头拖进来。
 # 例外：src/seat 是键盘输入到全局快捷键的转发链，src/ipc 是调试查询层，
-# 两者按设计直接调用 protocol.h。
+# 两者按设计直接调用协议公共头。
 LAYER_DIRS="util ui trace anim output cursor dnd capture ssd effect workspace ime
 session_lock layer shell"
 
 for dir in $LAYER_DIRS; do
-    check_scope "src/$dir" protocol.h \
+    check_protocol_scope "src/$dir" \
         "本层不依赖协议实现；需要协议数据时用 server 上的钩子"
     check_public_headers "$dir"
 done

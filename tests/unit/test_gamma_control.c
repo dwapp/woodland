@@ -20,11 +20,12 @@
 
 #include "cursor.h"
 #include "output.h"
-#include "protocol.h"
+#include "protocol_core.h"
 #include "seat.h"
 #include "wlr-gamma-control-unstable-v1-client-protocol.h"
 #include "woodland.h"
 #include "workspace.h"
+#include "shell.h"
 
 struct client_state {
     struct zwlr_gamma_control_manager_v1 *manager;

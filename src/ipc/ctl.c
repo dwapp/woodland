@@ -36,6 +36,7 @@
 #include "trace.h"
 #include "util/json.h"
 #include "view.h"
+#include "shell.h"
 #include "view_anim.h"
 #include "woodland.h"
 #include "workspace.h"

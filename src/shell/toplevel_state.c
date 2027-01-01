@@ -31,6 +31,7 @@
 #include "util/listener.h"
 #include "trace.h"
 #include "view.h"
+#include "popup.h"
 #include "window_menu.h"
 #include "woodland.h"
 

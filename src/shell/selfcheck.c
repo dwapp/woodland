@@ -14,6 +14,7 @@
 
 #include <stdarg.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <wlr/types/wlr_data_device.h>
@@ -38,6 +39,37 @@
 
 /* 链表遍历的硬上限：检测到环时不会把合成器卡死在这里 */
 #define SELFCHECK_LIST_LIMIT 4096
+
+/*
+ * 自检运行期状态：从 struct woodland_server 收拢到这里（不透明指针）。
+ * enabled 由 main 经 woodland_selfcheck_set_enabled() 设置，其余字段本模块私有。
+ */
+struct woodland_selfcheck_state {
+    bool enabled;
+    struct wl_event_source *idle;
+    const char *reason;
+};
+
+static struct woodland_selfcheck_state *selfcheck_ensure(struct woodland_server *server) {
+    if (!server) {
+        return NULL;
+    }
+    if (!server->selfcheck) {
+        server->selfcheck = calloc(1, sizeof(*server->selfcheck));
+    }
+    return server->selfcheck;
+}
+
+bool woodland_selfcheck_enabled(const struct woodland_server *server) {
+    return server && server->selfcheck && server->selfcheck->enabled;
+}
+
+void woodland_selfcheck_set_enabled(struct woodland_server *server, bool enabled) {
+    struct woodland_selfcheck_state *state = selfcheck_ensure(server);
+    if (state) {
+        state->enabled = enabled;
+    }
+}
 
 /* ==================== 小工具 ==================== */
 
@@ -1159,9 +1191,13 @@ int woodland_selfcheck_run(struct woodland_server *server,
 
 static void selfcheck_idle(void *data) {
     struct woodland_server *server = data;
+    struct woodland_selfcheck_state *state = server ? server->selfcheck : NULL;
+    if (!state) {
+        return;
+    }
     /* idle 源在回调返回后自动销毁，指针必须在这里清掉，
      * 否则下次 schedule 会误以为还有一个待跑的检查 */
-    server->selfcheck_idle = NULL;
+    state->idle = NULL;
 
     struct woodland_check checks[WOODLAND_SELFCHECK_MAX];
     int n = woodland_selfcheck_collect(server, checks, WOODLAND_SELFCHECK_MAX);
@@ -1171,38 +1207,46 @@ static void selfcheck_idle(void *data) {
         }
         wlr_log(WLR_ERROR, "self-check %s failed after %s: expected %s, got %s",
                 checks[i].name,
-                server->selfcheck_reason ? server->selfcheck_reason : "?",
+                state->reason ? state->reason : "?",
                 checks[i].expected, checks[i].actual);
     }
 }
 
 void woodland_selfcheck_schedule(struct woodland_server *server,
                                  const char *reason) {
-    if (!server || !server->self_check || server->selfcheck_idle) {
+    if (!server || !server->selfcheck || !server->selfcheck->enabled ||
+        server->selfcheck->idle) {
         return;
     }
     if (!server->event_loop) {
         return;
     }
-    server->selfcheck_reason = reason;
-    server->selfcheck_idle =
-        wl_event_loop_add_idle(server->event_loop, selfcheck_idle, server);
+    struct woodland_selfcheck_state *state = server->selfcheck;
+    state->reason = reason;
+    state->idle = wl_event_loop_add_idle(server->event_loop, selfcheck_idle, server);
 }
 
 void woodland_selfcheck_init(struct woodland_server *server) {
     if (!server) {
         return;
     }
-    server->selfcheck_idle = NULL;
-    server->selfcheck_reason = NULL;
+    struct woodland_selfcheck_state *state = selfcheck_ensure(server);
+    if (!state) {
+        return;
+    }
+    state->idle = NULL;
+    state->reason = NULL;
 }
 
 void woodland_selfcheck_finish(struct woodland_server *server) {
-    if (!server) {
+    if (!server || !server->selfcheck) {
         return;
     }
-    if (server->selfcheck_idle) {
-        wl_event_source_remove(server->selfcheck_idle);
-        server->selfcheck_idle = NULL;
+    struct woodland_selfcheck_state *state = server->selfcheck;
+    if (state->idle) {
+        wl_event_source_remove(state->idle);
+        state->idle = NULL;
     }
+    free(state);
+    server->selfcheck = NULL;
 }

@@ -76,7 +76,13 @@ int woodland_selfcheck_run(struct woodland_server *server,
 void woodland_selfcheck_schedule(struct woodland_server *server,
                                  const char *reason);
 
-/** 开启/关闭检查（server->self_check 由 main 设置，这里只建 idle 源）。 */
+/** 查询 self-check 是否开启（未初始化或未开启返回 false）。 */
+bool woodland_selfcheck_enabled(const struct woodland_server *server);
+
+/** 开关 self-check（main 解析 --self-check 后调用，所有状态由本模块持有）。 */
+void woodland_selfcheck_set_enabled(struct woodland_server *server, bool enabled);
+
+/** 初始化 idle 源（enabled 状态由 set_enabled 决定）。 */
 void woodland_selfcheck_init(struct woodland_server *server);
 void woodland_selfcheck_finish(struct woodland_server *server);
 

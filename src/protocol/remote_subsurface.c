@@ -44,7 +44,7 @@
 #include <wlr/util/log.h>
 
 #include "config.h"
-#include "protocol.h"
+#include "protocol_remote_subsurface.h"
 #include "protocol_internal.h"
 #include "scene.h"
 #include "trace.h"

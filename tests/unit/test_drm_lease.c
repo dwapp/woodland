@@ -9,7 +9,7 @@
 
 #include "cursor.h"
 #include "output.h"
-#include "protocol.h"
+#include "protocol_core.h"
 #include "seat.h"
 #include "woodland.h"
 #include "workspace.h"

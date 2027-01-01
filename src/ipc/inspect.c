@@ -22,7 +22,6 @@
 #include "ipc_internal.h"
 #include "multitask_view.h"
 #include "output.h"
-#include "protocol.h"
 #include "ssd.h"
 #include "util/json.h"
 #include "util/surface.h"

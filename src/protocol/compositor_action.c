@@ -35,7 +35,7 @@
 #include <wlr/util/log.h>
 
 #include "action.h"
-#include "protocol.h"
+#include "protocol_action.h"
 #include "protocol_internal.h"
 #include "trace.h"
 #include "workspace.h"

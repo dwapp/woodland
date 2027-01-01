@@ -47,6 +47,8 @@
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
+#include "shell.h"
+#include "popup.h"
 #include "view_fade.h"
 #include "woodland.h"
 #include "layout.h"

@@ -14,6 +14,7 @@
 #include "scene.h"
 #include "ssd.h"
 #include "view.h"
+#include "shell.h"
 #include "view_anim.h"
 #include "view_fade.h"
 #include "window_switcher.h"

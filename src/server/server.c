@@ -41,7 +41,7 @@
 #include "layer.h"
 #include "magnifier.h"
 #include "output.h"
-#include "protocol.h"
+#include "protocol_core.h"
 #include "seat.h"
 #include "touch.h"
 #include "input_config.h"
@@ -52,6 +52,7 @@
 #include "view_anim.h"
 #include "util/env.h"
 #include "view.h"
+#include "shell.h"
 #include "woodland.h"
 #include "woodland_config.h"
 #include "workspace.h"
@@ -339,9 +340,6 @@ static const struct woodland_server_ops server_ops = {
 
 bool woodland_server_init(struct woodland_server *server)
 {
-    /* ipc_fd 的 0 是 stdin：先置 -1，避免 finish 里误关标准输入 */
-    server->ipc_fd = -1;
-    wl_list_init(&server->ipc_clients);
     /*
      * finish 会被 main 在 init **失败之后**无条件调用（`if (!init) { finish;
      * return 1; }`），而它要遍历下面这几个链表。头是 {0} 时

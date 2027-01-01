@@ -9,6 +9,7 @@
 #include <wlr/types/wlr_ext_image_copy_capture_v1.h>
 
 #include "capture.h"
+#include "../../src/capture/capture_internal.h"
 #include "scene.h"
 #include "session_lock.h"
 #include "view.h"
@@ -40,18 +41,18 @@ int main(void) {
     server.hooks.shell = &stub_shell_ops;
 
     assert(woodland_capture_init(&server));
-    assert(server.screencopy_manager);
-    assert(server.image_copy_capture_manager);
-    assert(server.output_capture_source_manager);
-    assert(server.output_capture_request.link.prev);
-    assert(server.output_capture_request.link.next);
-    assert(server.toplevel_capture_manager);
-    assert(server.toplevel_capture_request.link.prev);
-    assert(server.toplevel_capture_request.link.next);
-    assert(server.image_copy_new_session.link.prev);
-    assert(server.image_copy_new_session.link.next);
-    assert(server.capture_lock_changed.link.prev);
-    assert(server.capture_lock_changed.link.next);
+    assert(server.capture->screencopy_manager);
+    assert(server.capture->image_copy_capture_manager);
+    assert(server.capture->output_capture_source_manager);
+    assert(server.capture->output_capture_request.link.prev);
+    assert(server.capture->output_capture_request.link.next);
+    assert(server.capture->toplevel_capture_manager);
+    assert(server.capture->toplevel_capture_request.link.prev);
+    assert(server.capture->toplevel_capture_request.link.next);
+    assert(server.capture->image_copy_new_session.link.prev);
+    assert(server.capture->image_copy_new_session.link.next);
+    assert(server.capture->capture_lock_changed.link.prev);
+    assert(server.capture->capture_lock_changed.link.next);
 
     /* 1) 同一窗口两个并发会话：只在 0->1 与 1->0 触发 sync_suspended */
     struct wlr_ext_image_capture_source_v1 fake_source = {0};
@@ -70,7 +71,8 @@ int main(void) {
         .source = &other_source,
     };
     wl_signal_init(&s_other.events.destroy);
-    wl_signal_emit_mutable(&server.image_copy_capture_manager->events.new_session, &s_other);
+    wl_signal_emit_mutable(&server.capture->image_copy_capture_manager->events.new_session,
+                           &s_other);
     assert(view.active_capture_count == 0);
     assert(sync_suspended_calls == 0);
     wl_signal_emit_mutable(&s_other.events.destroy, NULL);
@@ -84,12 +86,12 @@ int main(void) {
     wl_signal_init(&s1.events.destroy);
     wl_signal_init(&s2.events.destroy);
 
-    wl_signal_emit_mutable(&server.image_copy_capture_manager->events.new_session, &s1);
+    wl_signal_emit_mutable(&server.capture->image_copy_capture_manager->events.new_session, &s1);
     assert(view.active_capture_count == 1);
     assert(sync_suspended_calls == 1);
     assert(last_sync_view == &view);
 
-    wl_signal_emit_mutable(&server.image_copy_capture_manager->events.new_session, &s2);
+    wl_signal_emit_mutable(&server.capture->image_copy_capture_manager->events.new_session, &s2);
     assert(view.active_capture_count == 2);
     assert(sync_suspended_calls == 1);
 
@@ -107,7 +109,7 @@ int main(void) {
         .source = &fake_source,
     };
     wl_signal_init(&s3.events.destroy);
-    wl_signal_emit_mutable(&server.image_copy_capture_manager->events.new_session, &s3);
+    wl_signal_emit_mutable(&server.capture->image_copy_capture_manager->events.new_session, &s3);
     assert(view.active_capture_count == 1);
     assert(sync_suspended_calls == 3);
 
@@ -126,13 +128,14 @@ int main(void) {
         .capture_source = &fake_source,
     };
     wl_list_init(&unmapped_view.capture_source_destroy.link);
-    wl_list_insert(&server.capture_views, &unmapped_view.capture_link);
+    wl_list_insert(&server.capture->capture_views, &unmapped_view.capture_link);
 
     struct wlr_ext_image_copy_capture_session_v1 s_unmap = {
         .source = &fake_source,
     };
     wl_signal_init(&s_unmap.events.destroy);
-    wl_signal_emit_mutable(&server.image_copy_capture_manager->events.new_session, &s_unmap);
+    wl_signal_emit_mutable(&server.capture->image_copy_capture_manager->events.new_session,
+                           &s_unmap);
     assert(unmapped_view.active_capture_count == 1);
     wl_signal_emit_mutable(&s_unmap.events.destroy, NULL);
     assert(unmapped_view.active_capture_count == 0);
@@ -146,7 +149,7 @@ int main(void) {
     };
     assert(locked_view.capture_scene != NULL);
     wl_list_init(&locked_view.capture_source_destroy.link);
-    wl_list_insert(&server.capture_views, &locked_view.capture_link);
+    wl_list_insert(&server.capture->capture_views, &locked_view.capture_link);
 
     struct woodland_view tagged_locked_view = {
         .server = &server,
@@ -157,7 +160,7 @@ int main(void) {
     };
     assert(tagged_locked_view.capture_scene != NULL);
     wl_list_init(&tagged_locked_view.capture_source_destroy.link);
-    wl_list_insert(&server.capture_views, &tagged_locked_view.capture_link);
+    wl_list_insert(&server.capture->capture_views, &tagged_locked_view.capture_link);
 
     fake_lock.locked = true;
     wl_signal_emit_mutable(&fake_lock.lock_changed, NULL);
@@ -207,18 +210,11 @@ int main(void) {
         .source = &fake_source,
     };
     wl_signal_init(&s4.events.destroy);
-    wl_signal_emit_mutable(&server.image_copy_capture_manager->events.new_session, &s4);
+    wl_signal_emit_mutable(&server.capture->image_copy_capture_manager->events.new_session, &s4);
     assert(view2.active_capture_count == 1);
 
     woodland_capture_finish(&server);
-    assert(server.output_capture_request.link.prev == NULL);
-    assert(server.output_capture_request.link.next == NULL);
-    assert(server.toplevel_capture_request.link.prev == NULL);
-    assert(server.toplevel_capture_request.link.next == NULL);
-    assert(server.image_copy_new_session.link.prev == NULL);
-    assert(server.image_copy_new_session.link.next == NULL);
-    assert(server.capture_lock_changed.link.prev == NULL);
-    assert(server.capture_lock_changed.link.next == NULL);
+    assert(server.capture == NULL);
     assert(view2.active_capture_count == 0);
 
     wl_signal_emit_mutable(&s4.events.destroy, NULL);

@@ -4,6 +4,7 @@
 #include "ssd.h"
 #include "util/json.h"
 #include "view.h"
+#include "shell.h"
 #include "window_menu.h"
 #include "window_switcher.h"
 #include "woodland.h"

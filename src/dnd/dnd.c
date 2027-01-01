@@ -34,6 +34,7 @@
 #include "dnd.h"
 #include "trace.h"
 #include "woodland.h"
+#include "shell.h"
 
 /* drag->events.destroy 的处理器（定义在生命周期一节） */
 static void dnd_handle_destroy(struct wl_listener *listener, void *data);

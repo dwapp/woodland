@@ -2,6 +2,7 @@
 #include "output.h"
 #include "ssd.h"
 #include "view.h"
+#include "shell.h"
 #include "woodland.h"
 #include "woodland_config.h"
 #include "xwayland.h"

@@ -23,6 +23,7 @@
 #include "seat.h"
 #include "wlr-virtual-pointer-unstable-v1-client-protocol.h"
 #include "woodland.h"
+#include "shell.h"
 
 struct client_state {
     struct zwlr_virtual_pointer_manager_v1 *vp_mgr;

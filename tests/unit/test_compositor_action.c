@@ -15,7 +15,7 @@
 #include <wayland-server-core.h>
 
 #include "harness.h"
-#include "protocol.h"
+#include "protocol_action.h"
 #include "woodland.h"
 #include "workspace.h"
 

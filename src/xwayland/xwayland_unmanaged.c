@@ -19,6 +19,7 @@
 #include "layer.h"
 #include "output.h"
 #include "view.h"
+#include "shell.h"
 #include "woodland.h"
 #include "xwayland.h"
 #include "xwayland_scale.h"

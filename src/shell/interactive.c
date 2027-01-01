@@ -22,6 +22,7 @@
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
+#include "shell.h"
 #include "view_anim.h"
 #include "window_menu.h"
 #include "woodland.h"

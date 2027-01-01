@@ -34,7 +34,9 @@
 #include <wlr/util/log.h>
 
 #include "protocol_internal.h"
-#include "protocol.h"
+#include "protocol_action.h"
+#include "protocol_appearance.h"
+#include "protocol_core.h"
 #include "woodland.h"
 
 bool woodland_protocol_init(struct woodland_server *server) {
