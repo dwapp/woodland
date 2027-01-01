@@ -887,6 +887,28 @@ static void test_appearance_persist_edge_cases(void)
     assert(!cfg->cursor.theme_core);
     woodland_config_destroy(cfg);
 
+    /* 5. 超大 hinting 不触发 UB；含换行或结尾反斜杠的资源值被拒绝 */
+    appearance_test_write_raw(config_home,
+                              "{\"hintstyle\":\"hint\\nEvil\","
+                              "\"rgba\":\"vrgb\\\\\","
+                              "\"lcdfilter\":\"lcdnone\","
+                              "\"hinting\":1e100}");
+    cfg = woodland_config_create_default();
+    assert(cfg != NULL);
+    woodland_config_appearance_overlay(cfg);
+    assert(cfg->appearance.hinting == 1);
+    assert(strcmp(cfg->appearance.hintstyle, "hintslight") == 0);
+    assert(strcmp(cfg->appearance.rgba, "rgb") == 0);
+    assert(strcmp(cfg->appearance.lcdfilter, "lcdnone") == 0);
+    woodland_config_destroy(cfg);
+
+    appearance_test_write_raw(config_home, "{\"hinting\":0}");
+    cfg = woodland_config_create_default();
+    assert(cfg != NULL);
+    woodland_config_appearance_overlay(cfg);
+    assert(cfg->appearance.hinting == 0);
+    woodland_config_destroy(cfg);
+
     appearance_test_cleanup(dir, old_home);
 }
 

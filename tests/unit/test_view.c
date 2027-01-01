@@ -1443,6 +1443,65 @@ int main(void)
         assert(woodland_xrm_merge_keys(existing, strlen(existing), keys2, vals2, 3,
                                        tiny2, sizeof(tiny2)) == 0);
         assert(tiny2[0] == '\x01');
+
+        /* 含换行/控制字符或以反斜杠结尾的 bare value 拒绝写入 */
+        const char *bad_keys[] = {"Xft.hintstyle"};
+        const char *bad_nl[] = {"hint\nXcursor.theme:\tEvil"};
+        assert(woodland_xrm_merge_keys(NULL, 0, bad_keys, bad_nl, 1,
+                                       out, sizeof(out)) == 0);
+        const char *bad_bs[] = {"hint\\"};
+        assert(woodland_xrm_merge_keys(NULL, 0, bad_keys, bad_bs, 1,
+                                       out, sizeof(out)) == 0);
+
+        /* 超过原 256 字节格式化缓冲的长值不被截断 */
+        char long_theme[300];
+        memset(long_theme, 'a', sizeof(long_theme) - 1);
+        long_theme[sizeof(long_theme) - 1] = '\0';
+        const char *long_keys[] = {"Xcursor.theme"};
+        const char *long_vals[] = {long_theme};
+        n = woodland_xrm_merge_keys(NULL, 0, long_keys, long_vals, 1, out, sizeof(out));
+        assert(n == strlen("Xcursor.theme:\t") + strlen(long_theme) + 1);
+        assert(strstr(out, long_theme) != NULL);
+
+        /* merge_entries 原样写回含续行的完整逻辑条目 */
+        const char *orig_cont =
+            "Xterm*font: Mono\n"
+            "Xft.hintstyle: \\\n"
+            "  hintfull\n"
+            "Xft.antialias:\t1\n";
+        const char *pub_keys[] = {"Xft.hintstyle", "Xft.antialias"};
+        const char *pub_vals[] = {"hintslight", "0"};
+        n = woodland_xrm_merge_keys(orig_cont, strlen(orig_cont), pub_keys, pub_vals, 2,
+                                    out, sizeof(out));
+        assert(n > 0);
+        assert(strcmp(out,
+                      "Xterm*font: Mono\n"
+                      "Xft.hintstyle:\thintslight\n"
+                      "Xft.antialias:\t0\n") == 0);
+        const char *restore_entries[] = {"Xft.hintstyle: \\\n  hintfull",
+                                         "Xft.antialias:\t1"};
+        char restored[512];
+        size_t rn = woodland_xrm_merge_entries(out, n, pub_keys, restore_entries, 2,
+                                               restored, sizeof(restored));
+        assert(rn > 0);
+        assert(strcmp(restored,
+                      "Xterm*font: Mono\n"
+                      "Xft.hintstyle: \\\n"
+                      "  hintfull\n"
+                      "Xft.antialias:\t1\n") == 0);
+
+        /* 原来不存在的 key 用 NULL 条目在恢复时删除 */
+        const char *orig_absent = "Xterm*font: Mono\nXft.rgba:\trgb\n";
+        const char *pub_keys2[] = {"Xft.rgba", "Xcursor.size"};
+        const char *pub_vals2[] = {"rgb", "24"};
+        n = woodland_xrm_merge_keys(orig_absent, strlen(orig_absent), pub_keys2,
+                                    pub_vals2, 2, out, sizeof(out));
+        assert(n > 0);
+        const char *restore_entries2[] = {"Xft.rgba:\trgb", NULL};
+        rn = woodland_xrm_merge_entries(out, n, pub_keys2, restore_entries2, 2,
+                                        restored, sizeof(restored));
+        assert(rn == strlen("Xterm*font: Mono\nXft.rgba:\trgb\n"));
+        assert(strcmp(restored, "Xterm*font: Mono\nXft.rgba:\trgb\n") == 0);
     }
 
 #if WOODLAND_HAVE_XWAYLAND

@@ -671,11 +671,29 @@ static bool xrm_replace_key(const char *existing, size_t existing_len,
     return true;
 }
 
-size_t woodland_xrm_merge_keys(const char *existing, size_t existing_len,
-                               const char *const *keys, const char *const *values,
-                               size_t n, char *out, size_t out_cap)
+/* 新写入的 bare value 不能带换行/控制字符，也不能以反斜杠结尾（续行符），
+ * 否则会伪造出别的 RESOURCE_MANAGER 条目。 */
+static bool xrm_value_is_safe(const char *value)
 {
-    if (!out || out_cap == 0 || (n > 0 && (!keys || !values))) {
+    if (!value || value[0] == '\0') {
+        return false;
+    }
+    for (const unsigned char *p = (const unsigned char *)value; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) {
+            return false;
+        }
+    }
+    size_t len = strlen(value);
+    return value[len - 1] != '\\';
+}
+
+/* 滚动缓冲区合并：bare values 与 raw entries 二选一（raw_entries 优先）。 */
+static size_t xrm_merge_impl(const char *existing, size_t existing_len,
+                             const char *const *keys, const char *const *values,
+                             const char *const *raw_entries, size_t n,
+                             char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0 || (n > 0 && (!keys || (!values && !raw_entries)))) {
         return 0;
     }
     if (n == 0) {
@@ -718,18 +736,29 @@ size_t woodland_xrm_merge_keys(const char *existing, size_t existing_len,
 
     bool ok = true;
     for (size_t i = 0; i < n && ok; i++) {
-        char tail[256];
+        char *formatted = NULL;
         const char *replacement = NULL;
-        if (values[i] && values[i][0] != '\0') {
-            int tn = snprintf(tail, sizeof(tail), "%s:\t%s", keys[i], values[i]);
-            if (tn <= 0 || (size_t)tn >= sizeof(tail)) {
+        if (raw_entries) {
+            replacement = (raw_entries[i] && raw_entries[i][0] != '\0') ? raw_entries[i] : NULL;
+        } else if (values[i] && values[i][0] != '\0') {
+            if (!xrm_value_is_safe(values[i])) {
                 ok = false;
                 break;
             }
-            replacement = tail;
+            size_t need = strlen(keys[i]) + 2 + strlen(values[i]) + 1;
+            formatted = malloc(need);
+            if (!formatted) {
+                ok = false;
+                break;
+            }
+            snprintf(formatted, need, "%s:\t%s", keys[i], values[i]);
+            replacement = formatted;
         }
         size_t written = 0;
-        if (!xrm_replace_key(cur, cur_len, keys[i], replacement, scratch, out_cap, &written)) {
+        bool step_ok = xrm_replace_key(cur, cur_len, keys[i], replacement, scratch, out_cap,
+                                       &written);
+        free(formatted);
+        if (!step_ok) {
             ok = false;
             break;
         }
@@ -749,4 +778,19 @@ size_t woodland_xrm_merge_keys(const char *existing, size_t existing_len,
     free(cur);
     free(scratch);
     return result;
+}
+
+size_t woodland_xrm_merge_keys(const char *existing, size_t existing_len,
+                               const char *const *keys, const char *const *values,
+                               size_t n, char *out, size_t out_cap)
+{
+    return xrm_merge_impl(existing, existing_len, keys, values, NULL, n, out, out_cap);
+}
+
+size_t woodland_xrm_merge_entries(const char *existing, size_t existing_len,
+                                  const char *const *keys,
+                                  const char *const *entries, size_t n,
+                                  char *out, size_t out_cap)
+{
+    return xrm_merge_impl(existing, existing_len, keys, NULL, entries, n, out, out_cap);
 }

@@ -133,12 +133,24 @@ size_t woodland_xrm_merge_dpi(const char *existing, size_t existing_len,
 /**
  * 将任意多个 key 合并进已有 RESOURCE_MANAGER 字符串：保留未涉及的用户条目，
  * 按 keys[i]/values[i] 逐个替换或追加（values[i] 为 NULL 或空串时仅移除该
- * key，不追加）。keys/values 长度均为 n。返回写入字节数（不含结尾 NUL），
+ * key，不追加）。values[i] 含换行/控制字符或以反斜杠结尾时拒绝合并（返回 0）。
+ * keys/values 长度均为 n。返回写入字节数（不含结尾 NUL），
  * 缓冲区不足或任一中间步骤失败返回 0。
  */
 size_t woodland_xrm_merge_keys(const char *existing, size_t existing_len,
                                const char *const *keys, const char *const *values,
                                size_t n, char *out, size_t out_cap);
+
+/**
+ * 与 woodland_xrm_merge_keys 相同，但 entries[i] 是完整逻辑条目
+ * （如 "Xft.hintstyle:\thintslight"，可含 `\` 续行的多行原样条目），
+ * 逐字替换/追加而不重新拼 key；NULL 或空串时移除该 key。
+ * 用于把捕获到的用户原始条目原样恢复。
+ */
+size_t woodland_xrm_merge_entries(const char *existing, size_t existing_len,
+                                  const char *const *keys,
+                                  const char *const *entries, size_t n,
+                                  char *out, size_t out_cap);
 
 /**
  * 泛化版 woodland_xrm_extract_dpi：按任意 key 提取已有 RESOURCE_MANAGER

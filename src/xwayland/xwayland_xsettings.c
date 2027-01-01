@@ -43,7 +43,7 @@ struct woodland_xwl_xsettings {
     bool ext_captured;
     bool had_prev_ext[WOODLAND_XRM_EXT_KEY_COUNT];
     char *prev_ext_entry[WOODLAND_XRM_EXT_KEY_COUNT];
-    char last_ext_value[WOODLAND_XRM_EXT_KEY_COUNT][64];
+    char *last_ext_value[WOODLAND_XRM_EXT_KEY_COUNT];
 };
 
 /* RESOURCE_MANAGER 扩展 key 清单：Xft 字体渲染 + Xcursor.theme_core。
@@ -53,6 +53,59 @@ static const char *const xrm_ext_keys[WOODLAND_XRM_EXT_KEY_COUNT] = {
     "Xft.antialias", "Xft.hinting", "Xft.hintstyle", "Xft.rgba", "Xft.lcdfilter",
     "Xcursor.theme", "Xcursor.size", "Xcursor.theme_core",
 };
+
+/* 拼出 "key:\tvalue" 形式的完整逻辑条目（无结尾换行），调用方 free。 */
+static char *xwl_format_entry(const char *key, const char *value) {
+    if (!key || !value) {
+        return NULL;
+    }
+    size_t need = strlen(key) + 2 + strlen(value) + 1;
+    char *buf = malloc(need);
+    if (!buf) {
+        return NULL;
+    }
+    snprintf(buf, need, "%s:\t%s", key, value);
+    return buf;
+}
+
+/* 提取 key 当前完整条目（动态长度，调用方 free）；不存在或分配失败返回 NULL。 */
+static char *xwl_extract_entry(const char *existing, size_t existing_len, const char *key) {
+    size_t len = 0;
+    woodland_xrm_extract_key(existing, existing_len, key, NULL, 0, &len);
+    if (len == 0) {
+        return NULL;
+    }
+    char *buf = malloc(len + 1);
+    if (!buf) {
+        return NULL;
+    }
+    if (!woodland_xrm_extract_key(existing, existing_len, key, buf, len + 1, &len)) {
+        free(buf);
+        return NULL;
+    }
+    return buf;
+}
+
+/* 捕获用户原有条目到 *out（不存在时 *out=NULL 返回 true，分配失败返回 false）。 */
+static bool xwl_capture_entry(const char *existing, size_t existing_len, const char *key,
+                              char **out) {
+    *out = NULL;
+    size_t len = 0;
+    woodland_xrm_extract_key(existing, existing_len, key, NULL, 0, &len);
+    if (len == 0) {
+        return true;
+    }
+    char *buf = malloc(len + 1);
+    if (!buf) {
+        return false;
+    }
+    if (!woodland_xrm_extract_key(existing, existing_len, key, buf, len + 1, &len)) {
+        free(buf);
+        return false;
+    }
+    *out = buf;
+    return true;
+}
 
 
 static bool xwl_resolve_xsettings_atoms(const char *display_name, xcb_atom_t *sel,
@@ -104,12 +157,14 @@ void xwl_free_xsettings(struct woodland_server *server) {
     free(server->xwl_xsettings->prev_dpi_entry);
     for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
         free(server->xwl_xsettings->prev_ext_entry[i]);
+        free(server->xwl_xsettings->last_ext_value[i]);
     }
     free(server->xwl_xsettings);
     server->xwl_xsettings = NULL;
 }
 
-/* 用独立短连接读取现有 RESOURCE_MANAGER（避免在 XWM 连接上等 reply 读空事件） */
+/* 用独立短连接读取现有 RESOURCE_MANAGER（避免在 XWM 连接上等 reply 读空事件）。
+ * 分块循环读完整个属性，避免超过单次 64KiB 读取上限后误判截断。 */
 static enum xwl_xrm_read_status xwl_read_resource_manager(const char *display_name,
                                                           char **data_out,
                                                           size_t *len_out) {
@@ -128,41 +183,87 @@ static enum xwl_xrm_read_status xwl_read_resource_manager(const char *display_na
     enum xwl_xrm_read_status status = XWL_XRM_READ_ERROR;
     xcb_screen_iterator_t screens = xcb_setup_roots_iterator(xcb_get_setup(c));
     if (screens.rem != 0) {
-        xcb_get_property_cookie_t cookie =
-            xcb_get_property(c, 0, screens.data->root, XCB_ATOM_RESOURCE_MANAGER,
-                             XCB_ATOM_STRING, 0, 16384);
-        xcb_generic_error_t *err = NULL;
-        xcb_get_property_reply_t *reply = xcb_get_property_reply(c, cookie, &err);
-        if (err) {
-            free(err);
-            free(reply);
-            status = XWL_XRM_READ_ERROR;
-        } else if (!reply) {
-            status = XWL_XRM_READ_ERROR;
-        } else if (reply->type == XCB_ATOM_NONE) {
-            status = XWL_XRM_READ_ABSENT;
-        } else if (reply->type != XCB_ATOM_STRING || reply->format != 8 ||
-                   reply->bytes_after > 0) {
-            status = XWL_XRM_READ_ERROR;
-        } else {
-            int vlen = xcb_get_property_value_length(reply);
-            if (vlen <= 0) {
-                status = XWL_XRM_READ_ABSENT;
-            } else {
-                char *result = malloc((size_t)vlen + 1);
-                if (result) {
-                    memcpy(result, xcb_get_property_value(reply), (size_t)vlen);
-                    result[vlen] = '\0';
-                    *data_out = result;
-                    *len_out = (size_t)vlen;
-                    status = XWL_XRM_READ_OK;
-                } else {
-                    status = XWL_XRM_READ_ERROR;
-                }
+        uint32_t root = screens.data->root;
+        char *buf = NULL;
+        size_t len = 0;
+        size_t cap = 0;
+        uint32_t offset = 0;
+        bool first = true;
+        bool failed = false;
+        for (;;) {
+            xcb_get_property_cookie_t cookie =
+                xcb_get_property(c, 0, root, XCB_ATOM_RESOURCE_MANAGER,
+                                 XCB_ATOM_STRING, offset, 16384);
+            xcb_generic_error_t *err = NULL;
+            xcb_get_property_reply_t *reply = xcb_get_property_reply(c, cookie, &err);
+            if (err) {
+                free(err);
+                free(reply);
+                failed = true;
+                break;
             }
-        }
-        if (reply && !err) {
+            if (!reply) {
+                failed = true;
+                break;
+            }
+            if (first) {
+                if (reply->type == XCB_ATOM_NONE) {
+                    free(reply);
+                    status = XWL_XRM_READ_ABSENT;
+                    break;
+                }
+                if (reply->type != XCB_ATOM_STRING || reply->format != 8) {
+                    free(reply);
+                    failed = true;
+                    break;
+                }
+                first = false;
+            } else if (reply->type != XCB_ATOM_STRING || reply->format != 8) {
+                free(reply);
+                failed = true;
+                break;
+            }
+            int vlen = xcb_get_property_value_length(reply);
+            uint32_t after = reply->bytes_after;
+            if (vlen > 0) {
+                size_t need = len + (size_t)vlen + 1;
+                if (need > cap) {
+                    size_t want = cap ? cap * 2 : 256;
+                    while (want < need) {
+                        want *= 2;
+                    }
+                    char *grown = realloc(buf, want);
+                    if (!grown) {
+                        free(reply);
+                        failed = true;
+                        break;
+                    }
+                    buf = grown;
+                    cap = want;
+                }
+                memcpy(buf + len, xcb_get_property_value(reply), (size_t)vlen);
+                len += (size_t)vlen;
+            }
             free(reply);
+            if (after == 0) {
+                break;
+            }
+            if (vlen <= 0) {
+                failed = true;
+                break;
+            }
+            offset += (uint32_t)(((size_t)vlen + 3) / 4);
+        }
+        if (failed || status == XWL_XRM_READ_ABSENT) {
+            free(buf);
+        } else if (len == 0) {
+            free(buf);
+            status = XWL_XRM_READ_ABSENT;
+        } else {
+            buf[len] = '\0';
+            *data_out = buf;
+            *len_out = len;
+            status = XWL_XRM_READ_OK;
         }
     }
     xcb_disconnect(c);
@@ -220,27 +321,29 @@ static void xwl_restore_resource_manager(struct woodland_server *server,
     }
 
     /* 第二步：恢复扩展 key（字体渲染 + Xcursor.theme_core），仅还原当前仍
-     * 等于我们上次发布值的条目，避免覆盖用户在此期间手动改过的设置。 */
+     * 等于我们上次发布值的条目，避免覆盖用户在此期间手动改过的设置。
+     * 恢复的是捕获到的完整原始条目（可含续行），用 merge_entries 原样写回。 */
     const char *restore_keys[WOODLAND_XRM_EXT_KEY_COUNT];
-    const char *restore_values[WOODLAND_XRM_EXT_KEY_COUNT];
+    const char *restore_entries[WOODLAND_XRM_EXT_KEY_COUNT];
     size_t restore_n = 0;
     for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
-        char cur_buf[256];
-        size_t cur_len = 0;
-        char expected[300];
-        int elen = snprintf(expected, sizeof(expected), "%s:\t%s", xrm_ext_keys[i],
-                            xs->last_ext_value[i]);
-        if (elen <= 0 || (size_t)elen >= sizeof(expected)) {
+        if (!xs->last_ext_value[i]) {
             continue;
         }
-        if (!woodland_xrm_extract_key(stage1, stage1_len, xrm_ext_keys[i], cur_buf,
-                                      sizeof(cur_buf), &cur_len) ||
-            strcmp(cur_buf, expected) != 0) {
+        char *expected = xwl_format_entry(xrm_ext_keys[i], xs->last_ext_value[i]);
+        if (!expected) {
+            continue;
+        }
+        char *cur = xwl_extract_entry(stage1, stage1_len, xrm_ext_keys[i]);
+        bool match = cur && strcmp(cur, expected) == 0;
+        free(cur);
+        free(expected);
+        if (!match) {
             /* 当前值已不是我们发布的那份（用户改过或还没发布过）：不动它。 */
             continue;
         }
         restore_keys[restore_n] = xrm_ext_keys[i];
-        restore_values[restore_n] = xs->had_prev_ext[i] ? xs->prev_ext_entry[i] : NULL;
+        restore_entries[restore_n] = xs->had_prev_ext[i] ? xs->prev_ext_entry[i] : NULL;
         restore_n++;
     }
 
@@ -248,15 +351,20 @@ static void xwl_restore_resource_manager(struct woodland_server *server,
     size_t final_len = 0;
     char *restored = NULL;
     if (restore_n > 0) {
-        /* 恢复值可能比发布值长（用户原条目），给足余量 */
-        size_t out_cap = stage1_len + restore_n * 320 + 64;
+        /* 恢复条目按实际长度计入容量，用户原条目可能远长于发布值 */
+        size_t out_cap = stage1_len + 64;
+        for (size_t i = 0; i < restore_n; i++) {
+            if (restore_entries[i]) {
+                out_cap += strlen(restore_entries[i]) + 2;
+            }
+        }
         restored = malloc(out_cap);
         if (restored) {
-            /* merge_keys 失败与"成功但结果为空"都返回 0：用哨兵区分 */
+            /* merge_entries 失败与"成功但结果为空"都返回 0：用哨兵区分 */
             restored[0] = '\x01';
-            size_t n = woodland_xrm_merge_keys(stage1, stage1_len, restore_keys,
-                                               restore_values, restore_n,
-                                               restored, out_cap);
+            size_t n = woodland_xrm_merge_entries(stage1, stage1_len, restore_keys,
+                                                  restore_entries, restore_n,
+                                                  restored, out_cap);
             if (n > 0 || restored[0] == '\0') {
                 final_data = restored;
                 final_len = n;
@@ -375,7 +483,60 @@ void xwl_publish_xsettings(struct woodland_server *server) {
     }
 
     int dpi = (int)lround(96.0 * scale);
-    if (dpi != xs->last_dpi) {
+    bool dpi_changed = (dpi != xs->last_dpi);
+
+    const struct woodland_config *cfg = server->config;
+    char *ext_values[WOODLAND_XRM_EXT_KEY_COUNT] = {0};
+    bool ext_ready = false;
+    if (cfg) {
+        char num_buf[32];
+        ext_values[0] = strdup(cfg->appearance.antialias ? "1" : "0");
+        snprintf(num_buf, sizeof(num_buf), "%d", (int)cfg->appearance.hinting);
+        ext_values[1] = strdup(num_buf);
+        ext_values[2] = strdup(cfg->appearance.hintstyle ? cfg->appearance.hintstyle
+                                                         : "hintslight");
+        ext_values[3] = strdup(cfg->appearance.rgba ? cfg->appearance.rgba : "rgb");
+        ext_values[4] = strdup(cfg->appearance.lcdfilter ? cfg->appearance.lcdfilter
+                                                         : "lcddefault");
+        ext_values[5] = strdup(cursor_theme ? cursor_theme : "default");
+        snprintf(num_buf, sizeof(num_buf), "%d", cursor_size);
+        ext_values[6] = strdup(num_buf);
+        ext_values[7] = strdup(cfg->cursor.theme_core ? "true" : "false");
+        ext_ready = true;
+        for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
+            if (!ext_values[i]) {
+                ext_ready = false;
+            }
+        }
+    }
+
+    /* 一次 read-modify-write 同时落 DPI 与扩展 key：单独读两次会让后一次读到
+     * 前一次尚未 flush 的旧快照，覆盖掉刚写入的 Xft.dpi。后续刷新只更新配置
+     * 发生变化的 key，不覆盖用户手动改过的其它条目。 */
+    const char *update_keys[1 + WOODLAND_XRM_EXT_KEY_COUNT];
+    const char *update_values[1 + WOODLAND_XRM_EXT_KEY_COUNT];
+    bool ext_write[WOODLAND_XRM_EXT_KEY_COUNT] = {0};
+    size_t update_n = 0;
+    char dpi_buf[32];
+    if (dpi_changed) {
+        snprintf(dpi_buf, sizeof(dpi_buf), "%d", dpi);
+        update_keys[update_n] = "Xft.dpi";
+        update_values[update_n] = dpi_buf;
+        update_n++;
+    }
+    if (ext_ready) {
+        for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
+            if (!xs->ext_captured || !xs->last_ext_value[i] ||
+                strcmp(ext_values[i], xs->last_ext_value[i]) != 0) {
+                ext_write[i] = true;
+                update_keys[update_n] = xrm_ext_keys[i];
+                update_values[update_n] = ext_values[i];
+                update_n++;
+            }
+        }
+    }
+
+    if (update_n > 0) {
         xcb_screen_iterator_t screens = xcb_setup_roots_iterator(xcb_get_setup(conn));
         if (screens.rem != 0) {
             char *existing = NULL;
@@ -385,111 +546,83 @@ void xwl_publish_xsettings(struct woodland_server *server) {
                                           &existing, &existing_len);
             if (status == XWL_XRM_READ_ERROR) {
                 wlr_log(WLR_DEBUG,
-                        "xwayland: failed or truncated RESOURCE_MANAGER read; skipping Xft.dpi update");
+                        "xwayland: failed to read RESOURCE_MANAGER; skipping update");
             } else {
+                bool capture_ok = true;
                 if (!xs->prev_dpi_captured) {
-                    if (status == XWL_XRM_READ_OK) {
-                        char prev_buf[256];
-                        size_t prev_len = 0;
-                        if (woodland_xrm_extract_dpi(existing, existing_len, prev_buf,
-                                                     sizeof(prev_buf), &prev_len)) {
-                            xs->prev_dpi_entry = strdup(prev_buf);
-                            xs->had_prev_dpi = (xs->prev_dpi_entry != NULL);
+                    char *prev = NULL;
+                    capture_ok = xwl_capture_entry(existing, existing_len, "Xft.dpi", &prev);
+                    if (capture_ok) {
+                        xs->prev_dpi_entry = prev;
+                        xs->had_prev_dpi = (prev != NULL);
+                        xs->prev_dpi_captured = true;
+                    }
+                }
+                if (capture_ok && !xs->ext_captured && ext_ready) {
+                    for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
+                        char *entry = NULL;
+                        if (!xwl_capture_entry(existing, existing_len, xrm_ext_keys[i],
+                                               &entry)) {
+                            capture_ok = false;
+                            break;
+                        }
+                        xs->prev_ext_entry[i] = entry;
+                        xs->had_prev_ext[i] = (entry != NULL);
+                    }
+                    if (capture_ok) {
+                        xs->ext_captured = true;
+                    } else {
+                        for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
+                            free(xs->prev_ext_entry[i]);
+                            xs->prev_ext_entry[i] = NULL;
+                            xs->had_prev_ext[i] = false;
                         }
                     }
-                    xs->prev_dpi_captured = true;
                 }
-                size_t out_cap = existing_len + 64;
-                char *merged = malloc(out_cap);
-                if (merged) {
-                    size_t n = woodland_xrm_merge_dpi(existing, existing_len, dpi,
-                                                      merged, out_cap);
-                    if (n > 0) {
-                        xcb_change_property(conn, XCB_PROP_MODE_REPLACE, screens.data->root,
-                                            XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 8,
-                                            (uint32_t)n, merged);
-                        xs->last_dpi = dpi;
-                        xs->xrm_published = true;
-                        flushed_needed = true;
+                if (capture_ok) {
+                    size_t out_cap = existing_len + 64;
+                    for (size_t i = 0; i < update_n; i++) {
+                        out_cap += strlen(update_keys[i]) + strlen(update_values[i]) + 4;
                     }
-                    free(merged);
+                    char *merged = malloc(out_cap);
+                    if (merged) {
+                        size_t n = woodland_xrm_merge_keys(existing, existing_len,
+                                                           update_keys, update_values,
+                                                           update_n, merged, out_cap);
+                        if (n > 0) {
+                            xcb_change_property(conn, XCB_PROP_MODE_REPLACE,
+                                                screens.data->root,
+                                                XCB_ATOM_RESOURCE_MANAGER,
+                                                XCB_ATOM_STRING, 8, (uint32_t)n, merged);
+                            if (dpi_changed) {
+                                xs->last_dpi = dpi;
+                            }
+                            for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
+                                if (!ext_write[i]) {
+                                    continue;
+                                }
+                                char *copy = strdup(ext_values[i]);
+                                if (copy) {
+                                    free(xs->last_ext_value[i]);
+                                    xs->last_ext_value[i] = copy;
+                                }
+                            }
+                            xs->xrm_published = true;
+                            flushed_needed = true;
+                        } else {
+                            wlr_log(WLR_ERROR,
+                                    "xwayland: failed to merge RESOURCE_MANAGER keys");
+                        }
+                        free(merged);
+                    }
                 }
             }
             free(existing);
         }
     }
 
-    if (server->config) {
-        const struct woodland_config *cfg = server->config;
-        char ext_values[WOODLAND_XRM_EXT_KEY_COUNT][64];
-        snprintf(ext_values[0], sizeof(ext_values[0]), "%s", cfg->appearance.antialias ? "1" : "0");
-        snprintf(ext_values[1], sizeof(ext_values[1]), "%d", (int)cfg->appearance.hinting);
-        snprintf(ext_values[2], sizeof(ext_values[2]), "%s", cfg->appearance.hintstyle ? cfg->appearance.hintstyle : "hintslight");
-        snprintf(ext_values[3], sizeof(ext_values[3]), "%s", cfg->appearance.rgba ? cfg->appearance.rgba : "rgb");
-        snprintf(ext_values[4], sizeof(ext_values[4]), "%s", cfg->appearance.lcdfilter ? cfg->appearance.lcdfilter : "lcddefault");
-        snprintf(ext_values[5], sizeof(ext_values[5]), "%s", cursor_theme ? cursor_theme : "default");
-        snprintf(ext_values[6], sizeof(ext_values[6]), "%d", cursor_size);
-        snprintf(ext_values[7], sizeof(ext_values[7]), "%s", cfg->cursor.theme_core ? "true" : "false");
-
-        bool changed = !xs->ext_captured;
-        for (int i = 0; !changed && i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
-            if (strcmp(ext_values[i], xs->last_ext_value[i]) != 0) {
-                changed = true;
-            }
-        }
-
-        if (changed) {
-            xcb_screen_iterator_t screens = xcb_setup_roots_iterator(xcb_get_setup(conn));
-            if (screens.rem != 0) {
-                char *existing = NULL;
-                size_t existing_len = 0;
-                enum xwl_xrm_read_status status =
-                    xwl_read_resource_manager(server->xwayland->display_name,
-                                              &existing, &existing_len);
-                if (status != XWL_XRM_READ_ERROR) {
-                    if (!xs->ext_captured) {
-                        if (status == XWL_XRM_READ_OK) {
-                            for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
-                                char prev_buf[256];
-                                size_t prev_len = 0;
-                                if (woodland_xrm_extract_key(existing, existing_len,
-                                                             xrm_ext_keys[i], prev_buf,
-                                                             sizeof(prev_buf), &prev_len)) {
-                                    xs->prev_ext_entry[i] = strdup(prev_buf);
-                                    xs->had_prev_ext[i] = (xs->prev_ext_entry[i] != NULL);
-                                }
-                            }
-                        }
-                        xs->ext_captured = true;
-                    }
-                    size_t out_cap = existing_len + 512;
-                    char *merged = malloc(out_cap);
-                    if (merged) {
-                        const char *values_ptr[WOODLAND_XRM_EXT_KEY_COUNT];
-                        for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
-                            values_ptr[i] = ext_values[i];
-                        }
-                        size_t n = woodland_xrm_merge_keys(existing, existing_len,
-                                                           xrm_ext_keys, values_ptr,
-                                                           WOODLAND_XRM_EXT_KEY_COUNT,
-                                                           merged, out_cap);
-                        if (n > 0) {
-                            xcb_change_property(conn, XCB_PROP_MODE_REPLACE, screens.data->root,
-                                                XCB_ATOM_RESOURCE_MANAGER, XCB_ATOM_STRING, 8,
-                                                (uint32_t)n, merged);
-                            for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
-                                snprintf(xs->last_ext_value[i], sizeof(xs->last_ext_value[i]),
-                                        "%s", ext_values[i]);
-                            }
-                            xs->xrm_published = true;
-                            flushed_needed = true;
-                        }
-                        free(merged);
-                    }
-                }
-                free(existing);
-            }
-        }
+    for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
+        free(ext_values[i]);
     }
 
     if (flushed_needed) {
@@ -521,6 +654,7 @@ void xwl_start_xsettings(struct woodland_server *server) {
         free(server->xwl_xsettings->prev_dpi_entry);
         for (int i = 0; i < WOODLAND_XRM_EXT_KEY_COUNT; i++) {
             free(server->xwl_xsettings->prev_ext_entry[i]);
+            free(server->xwl_xsettings->last_ext_value[i]);
         }
         memset(server->xwl_xsettings, 0, sizeof(*server->xwl_xsettings));
     }
