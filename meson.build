@@ -120,3 +120,4 @@ endif
 subdir('include')
 subdir('src')
 subdir('tests')
+subdir('man')

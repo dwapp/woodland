@@ -1,0 +1,105 @@
+.\" SPDX-License-Identifier: GPL-2.0-only
+.TH WCTL 1 "2027-01-01" "woodland" "用户命令"
+.SH 名称
+.B wctl
+\- woodland 合成器调试控制客户端
+.SH 描述
+.B wctl
+向运行中的
+.BR woodland (1)
+调试 socket（路径在环境变量
+.BR WOODLAND_IPC )
+发送请求并以 JSON 返回结果。命令分两类：\fB只读\fR命令随时可用；\fB写\fR命令
+需要合成器以
+.B --debug-ctl
+启动（socket 默认只读）。无参数运行或
+.B wctl help
+可列出全部命令及其返回字段。
+.SH 只读命令
+.TP
+.B get_tree
+完整合成器状态：视图列表、几何、SSD 调色板、快捷键绑定、工作区等。常用：
+.B wctl get_tree | jq '.views[] | {id,title,focused,outer}'
+.TP
+.B get_focus
+当前键盘与指针焦点视图及原因。
+.TP
+.B dump_scene
+完整 wlr_scene 场景图 JSON，排查图层遮挡或节点可见性。
+.TP
+.B self_check
+不变量断言状态（别名 self-check）。
+.TP
+.B get_trace
+最近 4096 条状态变更决策（合成器需以 \fB--trace\fR 启动）。
+.TP
+.B get_config
+运行时配置的 JSON。
+.TP
+.B get_magnifier
+放大镜状态。
+.TP
+.B get_listeners
+wl_listener 注册表（注册顺序即调用顺序）。
+.TP
+.B pixel " <x> <y>"
+按布局坐标采样单个渲染像素，含场景归因。
+.TP
+.B screenshot " [--output 名称] [--region x,y,w,h] [--expect #rrggbb]"
+区域/整屏主色统计与期望颜色匹配；加 \-\-dump\-ppm 可落盘 PPM（需合成器 \-\-debug\-ctl）。
+.TP
+.B wait " <条件> [key=val ...]"
+阻塞等待事件/状态/像素就绪或超时，替代脚本里的 sleep。
+.TP
+.B reload_config
+热重载配置文件（别名 reload-config / reload）。
+.TP
+.B ping ", " help
+连通性探测；列出全部命令与字段说明。
+.SH 写命令（需合成器 --debug-ctl）
+.TP
+.B focus_view " <view_id> | " close " <view_id>"
+聚焦/请求关闭视图。
+.TP
+.B move " <view_id> <x> <y> | " resize " <view_id> <w> <h>"
+移动（外框位置）/请求内容尺寸（客户端可拒绝）。
+.TP
+.B maximize ", " fullscreen ", " minimize ", " always_on_top ", " pin " <view_id> <0|1>"
+切换视图状态。
+.TP
+.B workspace " <名称>"
+按名称切换工作区（"1".."10"）。
+.TP
+.B layout " <stacking|master|scrolling|monocle> [workspace]"
+切换布局。
+.TP
+.B show_desktop " [on|off|toggle]"
+显示桌面。
+.TP
+.BR magnifier " / " zoom " <in|out|reset|off>"
+放大镜控制。
+.TP
+.B pointer_move " <x> <y> | " pointer_button " <left|right|middle> <press|release|click>"
+指针注入。
+.TP
+.BR key " / " inject_key " <linux_keycode> <press|release|tap>"
+按键注入（key 直接注入，inject_key 经虚拟键盘；合成器带 \-\-debug\-ctl 启动时
+自动接入 headless 虚拟键盘）。
+.TP
+.B gpu_reset
+请求 GPU 重置恢复。
+.SH 示例
+.PP
+.nf
+wctl get_tree | jq '.views[] | {id,title,focused,outer}'
+wctl wait pixel_at 200,100 expect=#3a6ea5
+wctl \-\-help
+nc -U "$WOODLAND_IPC"   # 直接说 JSON 协议
+.fi
+.SH 环境变量
+.TP
+.B WOODLAND_IPC
+调试 socket 路径（合成器启动后导出）。
+.SH 另见
+.BR woodland (1),
+.BR woodland-shortcutd (1)
