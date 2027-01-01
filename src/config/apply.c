@@ -323,7 +323,13 @@ bool woodland_config_reload(struct woodland_server *server)
         return false;
     }
     long size = ftell(f);
-    if (size < 0) {
+    if (size < 0 || (unsigned long)size > TOML_MAX_INPUT_BYTES) {
+        if (size >= 0) {
+            wlr_log(WLR_ERROR,
+                    "config: reload failed: %s exceeds maximum size (%d bytes) "
+                    "(keeping current config)",
+                    path, TOML_MAX_INPUT_BYTES);
+        }
         fclose(f);
         free(allocated_path);
         return false;

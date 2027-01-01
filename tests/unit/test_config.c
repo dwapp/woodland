@@ -1167,6 +1167,58 @@ static void test_window_rules_reload_restack(void)
     server.config = NULL;
 }
 
+static void test_oversized_config_rejection(void)
+{
+    /* 1. woodland_config_parse_string 在 strndup 之前拒绝超限长度 */
+    struct woodland_config *cfg =
+        woodland_config_parse_string("workspace_count = 2\n",
+                                     (size_t)TOML_MAX_INPUT_BYTES + 1, "oversized");
+    assert(cfg != NULL);
+    assert(cfg->general.workspace_count == 10);
+    woodland_config_destroy(cfg);
+
+    /* 2. woodland_config_load 与 reload 在分配/读取前拒绝超限文件 */
+    char path[] = "/tmp/woodland_oversized_cfg_XXXXXX";
+    int fd = mkstemp(path);
+    assert(fd >= 0);
+    const char *valid = "[general]\nworkspace_count = 3\n";
+    assert(write(fd, valid, strlen(valid)) == (ssize_t)strlen(valid));
+    close(fd);
+
+    cfg = woodland_config_load(path);
+    assert(cfg != NULL);
+    assert(cfg->general.workspace_count == 3);
+
+    struct woodland_server server = {0};
+    wl_list_init(&server.views);
+    wl_list_init(&server.outputs);
+    wl_list_init(&server.workspaces);
+    wl_list_init(&server.keyboards);
+    wl_list_init(&server.touchpads);
+    server.config = cfg;
+
+    /* 扩展文件至 TOML_MAX_INPUT_BYTES + 1 */
+    FILE *f = fopen(path, "wb");
+    assert(f != NULL);
+    assert(fseek(f, TOML_MAX_INPUT_BYTES, SEEK_SET) == 0);
+    assert(fputc('\n', f) == '\n');
+    fclose(f);
+
+    /* reload 必须拒绝并保留原配置 */
+    assert(!woodland_config_reload(&server));
+    assert(server.config->general.workspace_count == 3);
+
+    /* load 必须拒绝并回退默认值 */
+    struct woodland_config *loaded = woodland_config_load(path);
+    assert(loaded != NULL);
+    assert(loaded->general.workspace_count == 10);
+    woodland_config_destroy(loaded);
+
+    woodland_config_destroy(server.config);
+    server.config = NULL;
+    unlink(path);
+}
+
 int main(void)
 {
     test_default_config();
@@ -1185,6 +1237,7 @@ int main(void)
     test_toml_line_numbers();
     test_window_rules_parse();
     test_window_rules_reload_restack();
+    test_oversized_config_rejection();
 
     printf("test_config: all assertions passed\n");
     return 0;

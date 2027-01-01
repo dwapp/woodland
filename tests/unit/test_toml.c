@@ -457,6 +457,90 @@ static void test_guardrails(void)
     }
 }
 
+static void test_table_index_many_tables(void)
+{
+    char err[256] = "";
+
+    /* 4096 个长共同前缀的普通表 + 跨越阈值重新打开，验证顺序与复用语义 */
+    {
+        size_t cap = (size_t)(TOML_MAX_TABLES + 1) * 48 + 512;
+        char *buf = malloc(cap);
+        assert(buf != NULL);
+        size_t pos = 0;
+        for (int i = 0; i < TOML_MAX_TABLES; i++) {
+            pos += (size_t)snprintf(buf + pos, cap - pos,
+                                    "[long_shared_table_prefix_%04d]\na=%d\n", i, i);
+        }
+        static const int reopen_ids[] = {0, 15, 16, 2048, TOML_MAX_TABLES - 1};
+        for (size_t k = 0; k < sizeof(reopen_ids) / sizeof(reopen_ids[0]); k++) {
+            int idx = reopen_ids[k];
+            pos += (size_t)snprintf(buf + pos, cap - pos,
+                                    "[long_shared_table_prefix_%04d]\nb=%d\n", idx, idx + 10000);
+        }
+        assert(pos <= TOML_MAX_INPUT_BYTES);
+
+        struct toml_doc *doc = toml_parse(buf, err, sizeof(err));
+        assert(doc != NULL);
+
+        int count = 0;
+        char expected_name[64];
+        for (struct toml_table *t = doc->tables; t; t = t->next) {
+            snprintf(expected_name, sizeof(expected_name),
+                     "long_shared_table_prefix_%04d", count);
+            assert(t->name && strcmp(t->name, expected_name) == 0);
+            assert(!t->is_array_elem);
+            assert(toml_get_int(t, "a", -1) == count);
+            bool reopened = false;
+            for (size_t k = 0; k < sizeof(reopen_ids) / sizeof(reopen_ids[0]); k++) {
+                if (reopen_ids[k] == count) {
+                    reopened = true;
+                    break;
+                }
+            }
+            if (reopened) {
+                assert(toml_get_int(t, "b", -1) == count + 10000);
+            } else {
+                assert(toml_get(t, "b") == NULL);
+            }
+            count++;
+        }
+        assert(count == TOML_MAX_TABLES);
+        toml_free(doc);
+
+        /* 多加一个不同的普通表必须触发 TOML_MAX_TABLES 上限 */
+        pos += (size_t)snprintf(buf + pos, cap - pos,
+                                "[long_shared_table_prefix_%04d]\n", TOML_MAX_TABLES);
+        err[0] = '\0';
+        assert(toml_parse(buf, err, sizeof(err)) == NULL);
+        assert(err[0] != '\0');
+        free(buf);
+    }
+
+    /* 索引激活后（>=16 个表），[[arr]] 先出现时后续 [arr] 不应复用首个数组表 */
+    {
+        char buf[2048];
+        size_t pos = 0;
+        for (int i = 0; i < 20; i++) {
+            pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos, "[t%d]\nv=%d\n", i, i);
+        }
+        pos += (size_t)snprintf(buf + pos, sizeof(buf) - pos,
+                                "[[arr]]\nx=1\n"
+                                "[arr]\ny=2\n"
+                                "[arr]\nz=3\n");
+        struct toml_doc *doc = toml_parse(buf, err, sizeof(err));
+        assert(doc != NULL);
+        const struct toml_table *t1 = toml_find_table(doc, "arr");
+        assert(t1 && t1->is_array_elem && toml_get_int(t1, "x", 0) == 1);
+        const struct toml_table *t2 = toml_next_table(t1, "arr");
+        assert(t2 && !t2->is_array_elem && toml_get_int(t2, "y", 0) == 2);
+        assert(toml_get(t2, "z") == NULL);
+        const struct toml_table *t3 = toml_next_table(t2, "arr");
+        assert(t3 && !t3->is_array_elem && toml_get_int(t3, "z", 0) == 3);
+        assert(toml_next_table(t3, "arr") == NULL);
+        toml_free(doc);
+    }
+}
+
 static uint64_t xorshift64(uint64_t *state)
 {
     uint64_t x = *state;
@@ -539,6 +623,7 @@ int main(int argc, char **argv)
     test_corpus_dir(argv[1]);
     test_values_and_api();
     test_guardrails();
+    test_table_index_many_tables();
     test_deterministic_mutations();
     printf("toml tests OK\n");
     return 0;

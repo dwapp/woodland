@@ -15,6 +15,7 @@
 #include <unistd.h>
 
 #include "shortcutd_config.h"
+#include "../../src/config/toml.h"
 
 static char *write_temp(const char *content)
 {
@@ -410,6 +411,42 @@ static void test_default_path(void)
     }
 }
 
+static void test_oversized_file(void)
+{
+    /* 1. 恰好等于 TOML_MAX_INPUT_BYTES 必须成功 */
+    size_t exact = (size_t)TOML_MAX_INPUT_BYTES;
+    char *buf = malloc(exact + 1);
+    assert(buf != NULL);
+    const char *hdr = "[general]\nenabled = false\n#";
+    size_t hlen = strlen(hdr);
+    memcpy(buf, hdr, hlen);
+    memset(buf + hlen, 'x', exact - hlen);
+    buf[exact] = '\0';
+
+    char *path = write_temp(buf);
+    free(buf);
+    struct wsd_config cfg;
+    wsd_config_init(&cfg);
+    char err[256] = {0};
+    assert(wsd_config_load_file(&cfg, path, err, sizeof(err)) == WSD_LOAD_OK);
+    assert(!cfg.enabled);
+    wsd_config_clear(&cfg);
+
+    /* 2. 超出 1 字节必须返回 WSD_LOAD_ERROR 且说明超过上限 */
+    FILE *f = fopen(path, "ab");
+    assert(f != NULL);
+    assert(fputc('\n', f) == '\n');
+    fclose(f);
+
+    wsd_config_init(&cfg);
+    err[0] = '\0';
+    assert(wsd_config_load_file(&cfg, path, err, sizeof(err)) == WSD_LOAD_ERROR);
+    assert(strstr(err, "maximum size") != NULL);
+    wsd_config_clear(&cfg);
+    unlink(path);
+    free(path);
+}
+
 int main(void)
 {
     test_action_names();
@@ -422,6 +459,7 @@ int main(void)
     test_defaults_use_path();
     test_sample_roundtrip();
     test_default_path();
+    test_oversized_file();
     printf("shortcutd_config unit passed\n");
     return 0;
 }

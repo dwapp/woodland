@@ -471,6 +471,11 @@ struct woodland_config *woodland_config_parse_string(const char *content, size_t
     if (!content || len == 0 || !*content) {
         return cfg;
     }
+    if (len > TOML_MAX_INPUT_BYTES) {
+        wlr_log(WLR_ERROR, "config: %s exceeds maximum size (%d bytes) (using defaults)",
+                source_name ? source_name : "<memory>", TOML_MAX_INPUT_BYTES);
+        return cfg;
+    }
 
     char *bounded = strndup(content, len);
     if (!bounded) {
@@ -879,7 +884,11 @@ struct woodland_config *woodland_config_load(const char *path_override)
         return cfg;
     }
     long size = ftell(f);
-    if (size < 0) {
+    if (size < 0 || (unsigned long)size > TOML_MAX_INPUT_BYTES) {
+        if (size >= 0) {
+            wlr_log(WLR_ERROR, "config: %s exceeds maximum size (%d bytes) (using defaults)",
+                    path, TOML_MAX_INPUT_BYTES);
+        }
         fclose(f);
         free(path);
         cfg = woodland_config_create_default();
