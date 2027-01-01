@@ -79,9 +79,10 @@ Once the compositor has created `WAYLAND_DISPLAY` and `DISPLAY`, the launcher
 imports the session environment into the systemd user manager (via
 `dbus-update-activation-environment --systemd`, or `systemctl --user
 import-environment` as a fallback), including the input-method variables, and
-starts `woodland-session.target` in the background. That target binds to
-`graphical-session.target` and wants `xdg-desktop-autostart.target`, so
-systemd's XDG autostart generator starts entries such as
+starts `woodland-session.target` synchronously before launching the shell. That
+target binds to `graphical-session.target` and wants
+`xdg-desktop-autostart.target`, so systemd's XDG autostart generator starts
+entries such as
 `/etc/xdg/autostart/org.fcitx.Fcitx5.desktop`. This also makes DMS recognize
 that systemd owns autostart (`dms autostart status --json` reports
 `"controller":"systemd"`) instead of DMS launching entries itself.

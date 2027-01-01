@@ -195,6 +195,10 @@ desktop=$sessiondir/woodland-quickshell.desktop
 desktop_tmp=$(mktemp "$sessiondir/.woodland-quickshell.desktop.XXXXXX")
 EXEC=$launcher TRYEXEC=$woodland_path awk '
 function exec_arg(s,   i, c, out, bs, dq, bq, dl) {
+	# The stock Plasmalogin wayland-session helper passes Exec through
+	# exec $@; keep ordinary paths unquoted for that compatibility path.
+	if (s ~ /^[A-Za-z0-9_\.\/+-]+$/)
+		return s
 	bs = sprintf("%c", 92)
 	dq = sprintf("%c", 34)
 	bq = sprintf("%c", 96)
