@@ -65,6 +65,23 @@
 /* 协议是 experimental：上游升版要显式跟（v2 加了 show_list，见 XML） */
 #define FTL_VERSION 2
 
+/* state 编码在零依赖叶子层（toplevel_diff_lib）；这里钉住它与生成协议头一致。 */
+_Static_assert((int)WOODLAND_TOPLEVEL_STATE_MAXIMIZED ==
+                   (int)TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_MAXIMIZED,
+               "toplevel_diff state encoding drifted from protocol XML");
+_Static_assert((int)WOODLAND_TOPLEVEL_STATE_MINIMIZED ==
+                   (int)TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_MINIMIZED,
+               "toplevel_diff state encoding drifted from protocol XML");
+_Static_assert((int)WOODLAND_TOPLEVEL_STATE_ACTIVATED ==
+                   (int)TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_ACTIVATED,
+               "toplevel_diff state encoding drifted from protocol XML");
+_Static_assert((int)WOODLAND_TOPLEVEL_STATE_FULLSCREEN ==
+                   (int)TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_FULLSCREEN,
+               "toplevel_diff state encoding drifted from protocol XML");
+_Static_assert((int)WOODLAND_TOPLEVEL_STATE_ATTENTION ==
+                   (int)TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_ATTENTION,
+               "toplevel_diff state encoding drifted from protocol XML");
+
 /* show / show_list 一次最多预览的窗口数（对齐 dock_preview.c 的 DP_MAX_ROWS） */
 #define DP_PREVIEW_MAX_VIEWS 16
 

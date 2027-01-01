@@ -169,6 +169,7 @@ static void test_diff_first_snapshot(void)
     };
     assert(woodland_toplevel_diff_apply(&sent, &same) == 0);
     assert(sent.title == old_title);
+    woodland_toplevel_sent_finish(&sent);
 }
 
 static void test_diff_title_and_app_id(void)

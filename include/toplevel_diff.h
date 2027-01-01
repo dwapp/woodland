@@ -17,8 +17,19 @@
 #define WOODLAND_TOPLEVEL_STATE_MAX 5
 
 /*
- * 一个窗口的状态位。值即协议 state 数组里的枚举值（maximized=0 …
- * attention=4），与 treeland-foreign-toplevel-manager-unstable-v3.xml 一致。
+ * state 数组里的枚举值（与 treeland-foreign-toplevel-manager-unstable-v3.xml
+ * 的 state 枚举一致）。协议层用编译期断言钉住生成头，防止 XML 改号后静默漂移。
+ */
+enum woodland_toplevel_state_value {
+    WOODLAND_TOPLEVEL_STATE_MAXIMIZED = 0,
+    WOODLAND_TOPLEVEL_STATE_MINIMIZED = 1,
+    WOODLAND_TOPLEVEL_STATE_ACTIVATED = 2,
+    WOODLAND_TOPLEVEL_STATE_FULLSCREEN = 3,
+    WOODLAND_TOPLEVEL_STATE_ATTENTION = 4,
+};
+
+/*
+ * 一个窗口的状态位。编码后按上面的枚举值升序输出。
  */
 struct woodland_toplevel_state {
     bool maximized;
