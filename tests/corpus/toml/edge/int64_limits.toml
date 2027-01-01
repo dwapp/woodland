@@ -1,0 +1,4 @@
+max = 9223372036854775807
+min = -9223372036854775808
+hex_max = 0x7fffffffffffffff
+neg_zero = -0

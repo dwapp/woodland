@@ -1,0 +1,5 @@
+zero = 0.0
+neg_zero = -0.0
+tiny = 1e-308
+huge = 1.7976931348623157e+308
+underflow_to_zero = 1e-400

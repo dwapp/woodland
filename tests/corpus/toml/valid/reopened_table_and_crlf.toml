@@ -1,0 +1,17 @@
+# Root keys, reopened tables, and table arrays
+root_key = "top"
+
+[section]
+first = 1
+
+[other]
+enabled = true
+
+[section]
+second = 2
+
+[[items]]
+name = "one"
+
+[[items]]
+name = "two"
