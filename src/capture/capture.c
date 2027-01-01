@@ -151,13 +151,11 @@ static void handle_capture_lock_changed(struct wl_listener *listener, void *data
         return;
     }
 
-    /* 锁屏生效时立即撤销所有普通窗口的隔离捕获场景与源，阻止既有会话继续
-     * 获取窗口画面（session lock 表面不在 capture_scene 内）。 */
+    /* 锁屏生效时无条件撤销所有 toplevel 的隔离捕获场景与源，阻止既有会话
+     * 继续获取窗口画面（不采信客户端可控的 overlay tag）。 */
     struct woodland_view *view, *tmp;
     wl_list_for_each_safe(view, tmp, &server->capture_views, capture_link) {
-        if (view->tag_kind != WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY) {
-            woodland_capture_view_finish(view);
-        }
+        woodland_capture_view_finish(view);
     }
 }
 
@@ -532,8 +530,7 @@ static void handle_toplevel_capture_request(struct wl_listener *listener, void *
         return;
     }
 
-    if (capture_is_locked(server) &&
-        view->tag_kind != WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY) {
+    if (capture_is_locked(server)) {
         wlr_log(WLR_DEBUG, "rejecting toplevel capture request while session is locked");
         wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request_accept(
             request, NULL);
