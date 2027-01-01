@@ -17,6 +17,7 @@
  * 合成器因此起不来。
  */
 #include <errno.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -284,6 +285,22 @@ static bool ap_parse_number(struct ap_json *j, double *out)
  * ap_parse_config 里对每个键都按类型解析后交给 ap_apply_field（未知键直接
  * 忽略），所以这个函数暂时用不到；将来若改成流式解析再补。 */
 
+/* 会写进 RESOURCE_MANAGER 的字体渲染值：拒绝空串、控制字符/换行以及结尾
+ * 反斜杠（续行符），否则会在 X 资源里伪造出额外条目。 */
+static bool ap_resource_value_valid(const char *str)
+{
+    if (!str || !str[0]) {
+        return false;
+    }
+    for (const unsigned char *p = (const unsigned char *)str; *p; p++) {
+        if (*p < 0x20 || *p == 0x7f) {
+            return false;
+        }
+    }
+    size_t len = strlen(str);
+    return str[len - 1] != '\\';
+}
+
 /*
  * 把解析出的 JSON 值覆写到 config。
  *
@@ -415,14 +432,14 @@ static void ap_apply_field(struct woodland_config *cfg, const char *key,
             cfg->appearance.antialias = bool_val;
         }
     } else if (strcmp(key, "hinting") == 0) {
-        if (!is_null && !is_bool && !has_str) {
-            long v = (long)num;
-            cfg->appearance.hinting = (v != 0) ? 1 : 0;
+        if (!is_null && !is_bool && !has_str && isfinite(num)) {
+            /* 在浮点域归一化，避免超大值转整型触发 UB */
+            cfg->appearance.hinting = (num != 0.0) ? 1 : 0;
         }
     } else if (strcmp(key, "hintstyle") == 0) {
         /* hintstyle/rgba/lcdfilter 与 icon_theme 等字段不同：空串/null 不显式
          * 清空而保留当前值，因为它们必须始终非空（RESOURCE_MANAGER 直接用）。 */
-        if (has_str && str[0]) {
+        if (has_str && ap_resource_value_valid(str)) {
             char *copy = strdup(str);
             if (copy) {
                 free(cfg->appearance.hintstyle);
@@ -430,7 +447,7 @@ static void ap_apply_field(struct woodland_config *cfg, const char *key,
             }
         }
     } else if (strcmp(key, "rgba") == 0) {
-        if (has_str && str[0]) {
+        if (has_str && ap_resource_value_valid(str)) {
             char *copy = strdup(str);
             if (copy) {
                 free(cfg->appearance.rgba);
@@ -438,7 +455,7 @@ static void ap_apply_field(struct woodland_config *cfg, const char *key,
             }
         }
     } else if (strcmp(key, "lcdfilter") == 0) {
-        if (has_str && str[0]) {
+        if (has_str && ap_resource_value_valid(str)) {
             char *copy = strdup(str);
             if (copy) {
                 free(cfg->appearance.lcdfilter);

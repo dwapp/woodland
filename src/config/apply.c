@@ -187,7 +187,15 @@ void woodland_config_apply(struct woodland_server *server, struct woodland_confi
     bool xwl_changed = !old_config ||
                        (new_config->xwayland.scale_filter != old_config->xwayland.scale_filter) ||
                        (new_config->xwayland.native_resolution != old_config->xwayland.native_resolution) ||
-                       (new_config->xwayland.xsettings != old_config->xwayland.xsettings);
+                       (new_config->xwayland.xsettings != old_config->xwayland.xsettings) ||
+                       (new_config->appearance.antialias != old_config->appearance.antialias) ||
+                       (new_config->appearance.hinting != old_config->appearance.hinting) ||
+                       str_diff(new_config->appearance.hintstyle,
+                                old_config->appearance.hintstyle) ||
+                       str_diff(new_config->appearance.rgba, old_config->appearance.rgba) ||
+                       str_diff(new_config->appearance.lcdfilter,
+                                old_config->appearance.lcdfilter) ||
+                       (new_config->cursor.theme_core != old_config->cursor.theme_core);
     /* 6b. a11y（放大镜）：只改 step/animate，不打断进行中的动画 */
     bool a11y_changed = !old_config ||
                         (new_config->a11y.magnifier_step != old_config->a11y.magnifier_step) ||
