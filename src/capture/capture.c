@@ -9,6 +9,7 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_screencopy_v1.h>
 #include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/util/addon.h>
 #include <wlr/util/log.h>
 
 #if WOODLAND_HAVE_XWAYLAND
@@ -119,6 +120,120 @@ static void handle_capture_source_destroy(struct wl_listener *listener, void *da
     (void)data;
 }
 
+struct capture_popup_mirror {
+    struct wlr_addon addon; /* 挂在 popup->base->surface->addons，owner = view->capture_scene */
+    struct wlr_scene_tree *tree;
+    struct wl_listener tree_destroy;
+};
+
+static void handle_capture_popup_tree_destroy(struct wl_listener *listener, void *data) {
+    struct capture_popup_mirror *mirror =
+        wl_container_of(listener, mirror, tree_destroy);
+    wl_list_remove(&mirror->tree_destroy.link);
+    wlr_addon_finish(&mirror->addon);
+    free(mirror);
+    (void)data;
+}
+
+static void handle_capture_popup_addon_destroy(struct wlr_addon *addon) {
+    struct capture_popup_mirror *mirror =
+        wl_container_of(addon, mirror, addon);
+    struct wlr_scene_tree *tree = mirror->tree;
+    wl_list_remove(&mirror->tree_destroy.link);
+    wlr_addon_finish(&mirror->addon);
+    free(mirror);
+    if (tree) {
+        wlr_scene_node_destroy(&tree->node);
+    }
+}
+
+static const struct wlr_addon_interface capture_popup_addon_impl = {
+    .name = "woodland_capture_popup",
+    .destroy = handle_capture_popup_addon_destroy,
+};
+
+void woodland_capture_popup_attach(struct woodland_view *view,
+                                   struct wlr_xdg_popup *popup) {
+    if (!view || view->destroying || !view->capture_scene ||
+        view->type != WOODLAND_VIEW_XDG || !view->xdg_toplevel ||
+        !view->xdg_toplevel->base || !popup || !popup->base ||
+        !popup->base->surface || !popup->parent) {
+        return;
+    }
+
+    if (wlr_addon_find(&popup->base->surface->addons, view->capture_scene,
+                       &capture_popup_addon_impl) != NULL) {
+        return;
+    }
+
+    struct wlr_xdg_surface *parent_xdg =
+        wlr_xdg_surface_try_from_wlr_surface(popup->parent);
+    if (!parent_xdg) {
+        return;
+    }
+
+    struct wlr_scene_tree *parent_tree = NULL;
+    if (parent_xdg->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL) {
+        if (parent_xdg != view->xdg_toplevel->base) {
+            return;
+        }
+        /* 一级 popup 挂为 capture_tree 的兄弟节点，天然在窗口之上且不受
+         * toplevel 的 geometry clip 影响。 */
+        parent_tree = &view->capture_scene->tree;
+    } else if (parent_xdg->role == WLR_XDG_SURFACE_ROLE_POPUP) {
+        struct wlr_addon *parent_addon =
+            wlr_addon_find(&parent_xdg->surface->addons, view->capture_scene,
+                           &capture_popup_addon_impl);
+        if (!parent_addon && parent_xdg->popup) {
+            woodland_capture_popup_attach(view, parent_xdg->popup);
+            parent_addon =
+                wlr_addon_find(&parent_xdg->surface->addons, view->capture_scene,
+                               &capture_popup_addon_impl);
+        }
+        if (!parent_addon) {
+            return;
+        }
+        struct capture_popup_mirror *parent_mirror =
+            wl_container_of(parent_addon, parent_mirror, addon);
+        parent_tree = parent_mirror->tree;
+    } else {
+        return;
+    }
+
+    struct capture_popup_mirror *mirror = calloc(1, sizeof(*mirror));
+    if (!mirror) {
+        wlr_log(WLR_ERROR, "failed to allocate capture popup mirror");
+        return;
+    }
+
+    mirror->tree = wlr_scene_xdg_surface_create(parent_tree, popup->base);
+    if (!mirror->tree) {
+        free(mirror);
+        return;
+    }
+
+    wlr_addon_init(&mirror->addon, &popup->base->surface->addons,
+                   view->capture_scene, &capture_popup_addon_impl);
+    woodland_listener_connect(&mirror->tree_destroy,
+                              &mirror->tree->node.events.destroy,
+                              handle_capture_popup_tree_destroy,
+                              "capture.popup_tree_destroy");
+}
+
+static void capture_attach_existing_popups(struct woodland_view *view,
+                                           struct wlr_xdg_surface *xdg_surface) {
+    if (!view || !xdg_surface || !xdg_surface->popups.next) {
+        return;
+    }
+    struct wlr_xdg_popup *popup;
+    wl_list_for_each(popup, &xdg_surface->popups, link) {
+        woodland_capture_popup_attach(view, popup);
+        if (popup->base) {
+            capture_attach_existing_popups(view, popup->base);
+        }
+    }
+}
+
 void woodland_capture_view_sync_clip(struct woodland_view *view) {
     if (!view || !view->capture_tree || view->type != WOODLAND_VIEW_XDG ||
         !view->xdg_toplevel || !view->xdg_toplevel->base) {
@@ -161,6 +276,9 @@ static bool capture_attach_view_tree(struct woodland_view *view) {
                               handle_capture_tree_destroy,
                               "capture.tree_destroy");
     woodland_capture_view_sync_clip(view);
+    if (view->type == WOODLAND_VIEW_XDG) {
+        capture_attach_existing_popups(view, view->xdg_toplevel->base);
+    }
     return true;
 }
 

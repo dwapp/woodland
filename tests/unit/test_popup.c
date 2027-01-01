@@ -28,6 +28,7 @@
 #endif
 #include "scene.h"
 
+#include "capture.h"
 #include "cursor.h"
 #include "effect.h"
 #include "layer.h"
@@ -495,6 +496,39 @@ int main(void) {
     assert(!nested_blur->node.enabled);
     pixman_region32_fini(&blur_reg);
 #endif
+
+    /* 独立捕获场景中的 popup 镜像：一级 popup 挂为 capture_scene->tree 子节点，
+     * 嵌套子 popup 挂在父 popup 镜像树下并继承偏移，重复 attach 幂等。 */
+    view->capture_scene = wlr_scene_create();
+    assert(view->capture_scene != NULL);
+    view->capture_scene->restack_xwayland_surfaces = false;
+    struct wlr_scene_tree *cap_top =
+        wlr_scene_xdg_surface_create(&view->capture_scene->tree, view->xdg_toplevel->base);
+    assert(cap_top != NULL);
+
+    woodland_capture_popup_attach(view, srv_pop);
+    woodland_capture_popup_attach(view, srv_nested);
+    assert(wl_list_length(&view->capture_scene->tree.children) == 2);
+
+    /* 重复 attach 必须幂等 */
+    woodland_capture_popup_attach(view, srv_pop);
+    assert(wl_list_length(&view->capture_scene->tree.children) == 2);
+
+    struct wlr_scene_node *pop_mirror_node =
+        wl_container_of(view->capture_scene->tree.children.prev, pop_mirror_node, link);
+    assert(pop_mirror_node->type == WLR_SCENE_NODE_TREE);
+    struct wlr_scene_tree *pop_mirror_tree = wlr_scene_tree_from_node(pop_mirror_node);
+    /* pop_mirror_tree 里除 wlroots 的 surface_tree 外应有一个子 popup 镜像树 */
+    assert(wl_list_length(&pop_mirror_tree->children) == 2);
+    struct wlr_scene_node *nested_mirror_node =
+        wl_container_of(pop_mirror_tree->children.prev, nested_mirror_node, link);
+    int nx = 0, ny = 0;
+    assert(wlr_scene_node_coords(nested_mirror_node, &nx, &ny));
+    assert(nx == srv_pop->current.geometry.x + srv_nested->current.geometry.x);
+    assert(ny == srv_pop->current.geometry.y + srv_nested->current.geometry.y);
+
+    woodland_capture_view_finish(view);
+    assert(view->capture_scene == NULL);
 
     /* 清理客户端资源 */
     xdg_positioner_destroy(repo_pos);

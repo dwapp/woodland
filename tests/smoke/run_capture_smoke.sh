@@ -66,8 +66,14 @@ WORK="$(mktemp -d)"
 
 client_pid=""
 cover_pid=""
+popup_pid=""
+live_popup_pid=""
 
 smoke_cleanup() {
+    smoke_stop_pid "$live_popup_pid" 10
+    live_popup_pid=""
+    smoke_stop_pid "$popup_pid" 10
+    popup_pid=""
     smoke_stop_pid "$cover_pid" 10
     cover_pid=""
     smoke_stop_pid "$client_pid" 10
@@ -114,17 +120,22 @@ for it in items:
     return 1
 }
 
-assert_ppm_center_rgb() {
+assert_ppm_pixel_rgb() {
     ppm="$1"
     want_w="$2"
     want_h="$3"
-    want_hex="$4"
-    label="$5"
-    python3 - "$ppm" "$want_w" "$want_h" "$want_hex" "$label" <<'PY'
+    px="$4"
+    py="$5"
+    want_hex="$6"
+    label="$7"
+    python3 - "$ppm" "$want_w" "$want_h" "$px" "$py" "$want_hex" "$label" <<'PY'
 import sys
 
-path, want_w, want_h, want_hex, label = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]), sys.argv[4], sys.argv[5]
-want_hex = want_hex.lstrip("#")
+path = sys.argv[1]
+want_w, want_h = int(sys.argv[2]), int(sys.argv[3])
+px, py = int(sys.argv[4]), int(sys.argv[5])
+want_hex = sys.argv[6].lstrip("#")
+label = sys.argv[7]
 wr, wg, wb = int(want_hex[0:2], 16), int(want_hex[2:4], 16), int(want_hex[4:6], 16)
 
 with open(path, "rb") as f:
@@ -157,13 +168,16 @@ pixels = data[pos:]
 if len(pixels) < w * h * 3:
     sys.exit(f"{label}: truncated PPM payload ({len(pixels)} < {w * h * 3})")
 
-cx, cy = w // 2, h // 2
-off = (cy * w + cx) * 3
+off = (py * w + px) * 3
 r, g, b = pixels[off], pixels[off + 1], pixels[off + 2]
 tol = 4
 if abs(r - wr) > tol or abs(g - wg) > tol or abs(b - wb) > tol:
-    sys.exit(f"{label}: center pixel #{r:02x}{g:02x}{b:02x} != expected #{want_hex} (tol={tol})")
+    sys.exit(f"{label}: pixel ({px},{py}) #{r:02x}{g:02x}{b:02x} != expected #{want_hex} (tol={tol})")
 PY
+}
+
+assert_ppm_center_rgb() {
+    assert_ppm_pixel_rgb "$1" "$2" "$3" "$(( $2 / 2 ))" "$(( $3 / 2 ))" "$4" "$5"
 }
 
 # 1) 整屏截图（grim 默认走输出捕获）
@@ -295,4 +309,68 @@ timeout 10 grim -T "$identifier_a" -t ppm "$WORK/inactive_ws.ppm" \
     || smoke_fail "inactive-workspace toplevel PPM capture failed"
 assert_ppm_center_rgb "$WORK/inactive_ws.ppm" 250 250 10e020 "inactive-workspace toplevel capture"
 
-echo "capture smoke OK: screencopy 1280x720 + region 200x150 + isolated toplevel (plain/occluded/minimized/inactive-ws 250x250 #10e020)"
+# 切回工作区 1 做 popup 镜像测试
+w workspace 1 | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "switch back to workspace 1 failed"
+"$WCTL" -s "$SOCK" -t 5000 wait workspace name=1 >/dev/null \
+    || smoke_fail "workspace 1 did not activate"
+
+# e. 惰性挂接：捕获开始前已打开的一级与二级嵌套 popup
+"$SIMPLE_SSD" --title cap-popup --app-id org.woodland.cap-popup \
+    --color 10e020 --popup-color 2060f0 --nested-popup-color f0d010 \
+    >"$WORK/popup.log" 2>&1 &
+popup_pid=$!
+
+"$WCTL" -s "$SOCK" -t 5000 wait view_mapped app_id=org.woodland.cap-popup >/dev/null \
+    || smoke_fail "popup view did not map"
+view_c="$(w get_tree | jq -r '.views[] | select(.app_id == "org.woodland.cap-popup") | .id' | head -1)"
+[ -n "$view_c" ] || smoke_fail "popup view id missing"
+identifier_c="$(wait_identifier org.woodland.cap-popup)" \
+    || smoke_fail "wltop did not list org.woodland.cap-popup"
+
+w move "$view_c" 400 100 | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "move popup view failed"
+cx="$(w get_tree | jq -r --argjson id "$view_c" '.views[] | select(.id == $id) | .content[0]')"
+cy="$(w get_tree | jq -r --argjson id "$view_c" '.views[] | select(.id == $id) | .content[1]')"
+"$WCTL" -s "$SOCK" -t 5000 wait pixel x="$((cx + 70))" y="$((cy + 70))" hex=#f0d010 >/dev/null \
+    || smoke_fail "nested popup did not appear on desktop"
+
+timeout 10 grim -T "$identifier_c" -t ppm "$WORK/popup_lazy.ppm" \
+    || smoke_fail "lazy popup toplevel PPM capture failed"
+assert_ppm_pixel_rgb "$WORK/popup_lazy.ppm" 250 250 200 200 10e020 "lazy popup toplevel bg"
+assert_ppm_pixel_rgb "$WORK/popup_lazy.ppm" 250 250 30 30 2060f0 "lazy popup level-1"
+assert_ppm_pixel_rgb "$WORK/popup_lazy.ppm" 250 250 70 70 f0d010 "lazy popup level-2 nested"
+
+# f. 动态挂接：capture_scene 建立后再打开一级与二级嵌套 popup
+"$SIMPLE_SSD" --title cap-live-popup --app-id org.woodland.cap-live-popup \
+    --color 10e020 --popup-color 2060f0 --nested-popup-color f0d010 --popup-on-usr1 \
+    >"$WORK/live_popup.log" 2>&1 &
+live_popup_pid=$!
+
+"$WCTL" -s "$SOCK" -t 5000 wait view_mapped app_id=org.woodland.cap-live-popup >/dev/null \
+    || smoke_fail "live-popup view did not map"
+view_d="$(w get_tree | jq -r '.views[] | select(.app_id == "org.woodland.cap-live-popup") | .id' | head -1)"
+[ -n "$view_d" ] || smoke_fail "live-popup view id missing"
+identifier_d="$(wait_identifier org.woodland.cap-live-popup)" \
+    || smoke_fail "wltop did not list org.woodland.cap-live-popup"
+
+w move "$view_d" 700 100 | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "move live-popup view failed"
+dx="$(w get_tree | jq -r --argjson id "$view_d" '.views[] | select(.id == $id) | .content[0]')"
+dy="$(w get_tree | jq -r --argjson id "$view_d" '.views[] | select(.id == $id) | .content[1]')"
+
+timeout 10 grim -T "$identifier_d" -t ppm "$WORK/popup_before.ppm" \
+    || smoke_fail "pre-popup toplevel PPM capture failed"
+assert_ppm_pixel_rgb "$WORK/popup_before.ppm" 250 250 70 70 10e020 "pre-popup toplevel bg"
+
+kill -USR1 "$live_popup_pid"
+"$WCTL" -s "$SOCK" -t 5000 wait pixel x="$((dx + 70))" y="$((dy + 70))" hex=#f0d010 >/dev/null \
+    || smoke_fail "live nested popup did not appear on desktop"
+
+timeout 10 grim -T "$identifier_d" -t ppm "$WORK/popup_live.ppm" \
+    || smoke_fail "live popup toplevel PPM capture failed"
+assert_ppm_pixel_rgb "$WORK/popup_live.ppm" 250 250 200 200 10e020 "live popup toplevel bg"
+assert_ppm_pixel_rgb "$WORK/popup_live.ppm" 250 250 30 30 2060f0 "live popup level-1"
+assert_ppm_pixel_rgb "$WORK/popup_live.ppm" 250 250 70 70 f0d010 "live popup level-2 nested"
+
+echo "capture smoke OK: screencopy 1280x720 + region 200x150 + isolated toplevel (plain/occluded/minimized/inactive-ws/popup-lazy/popup-live 250x250)"
