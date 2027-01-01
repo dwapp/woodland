@@ -137,7 +137,7 @@ int main(void) {
     wl_signal_emit_mutable(&s_unmap.events.destroy, NULL);
     assert(unmapped_view.active_capture_count == 0);
 
-    /* 4) 锁屏生效：撤销 capture_views 中普通窗口的隔离场景与源，保留计数清零 */
+    /* 4) 锁屏生效：无条件撤销 capture_views 中所有 toplevel（含自报 overlay tag）的隔离场景与源 */
     struct woodland_view locked_view = {
         .server = &server,
         .capture_scene = wlr_scene_create(),
@@ -148,11 +148,25 @@ int main(void) {
     wl_list_init(&locked_view.capture_source_destroy.link);
     wl_list_insert(&server.capture_views, &locked_view.capture_link);
 
+    struct woodland_view tagged_locked_view = {
+        .server = &server,
+        .tag_kind = WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY,
+        .capture_scene = wlr_scene_create(),
+        .capture_source = &fake_source,
+        .active_capture_count = 1,
+    };
+    assert(tagged_locked_view.capture_scene != NULL);
+    wl_list_init(&tagged_locked_view.capture_source_destroy.link);
+    wl_list_insert(&server.capture_views, &tagged_locked_view.capture_link);
+
     fake_lock.locked = true;
     wl_signal_emit_mutable(&fake_lock.lock_changed, NULL);
     assert(locked_view.capture_scene == NULL);
     assert(locked_view.capture_source == NULL);
     assert(locked_view.active_capture_count == 0);
+    assert(tagged_locked_view.capture_scene == NULL);
+    assert(tagged_locked_view.capture_source == NULL);
+    assert(tagged_locked_view.active_capture_count == 0);
     fake_lock.locked = false;
 
     woodland_capture_view_finish(&unmapped_view);
