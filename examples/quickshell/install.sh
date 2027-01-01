@@ -16,8 +16,9 @@ Usage: $prog [options]
 Install the Woodland + Quickshell session launcher, desktop entry, and
 systemd user session target from this directory. Files are installed
 system-wide under /usr/local by default, so login managers can see them. Use
---user to install under \$HOME/.local and \$HOME/.config/systemd/user instead
-(many display managers do not scan ~/.local/share/wayland-sessions).
+--user to install under \$HOME/.local and
+\${XDG_CONFIG_HOME:-\$HOME/.config}/systemd/user instead (many display
+managers do not scan ~/.local/share/wayland-sessions).
 
 Options:
   --system           install system-wide under /usr/local (default; requires root)
@@ -40,6 +41,30 @@ die() {
 
 have() {
 	command -v "$1" >/dev/null 2>&1
+}
+
+resolve_exec() {
+	_resolved=$(command -v "$1") || return 1
+	case $_resolved in
+		/*) printf '%s' "$_resolved" ;;
+		*) return 1 ;;
+	esac
+}
+
+# Quote one shell word. Paths without special characters stay readable.
+shell_word() {
+	case $1 in
+		''|*[!A-Za-z0-9_./+-]*)
+			QUOTE_VALUE=$1 awk 'BEGIN {
+				s = ENVIRON["QUOTE_VALUE"]
+				gsub(/\047/, "\047\\\047\047", s)
+				printf "\047%s\047", s
+			}'
+			;;
+		*)
+			printf '%s' "$1"
+			;;
+	esac
 }
 
 mode=system
@@ -70,7 +95,7 @@ while [ $# -gt 0 ]; do
 done
 [ $# -eq 0 ] || die "unexpected argument: $1"
 
-for tool in awk chmod dirname id install; do
+for tool in awk chmod dirname id install mktemp mv rm; do
 	have "$tool" || die "required tool not found: $tool"
 done
 
@@ -83,22 +108,18 @@ for file in \
 	[ -f "$src_dir/$file" ] || die "missing template: $src_dir/$file"
 done
 
-woodland_path=$(command -v woodland) ||
+woodland_path=$(resolve_exec woodland) ||
 	die "woodland not found in PATH; install Woodland or add it to PATH"
-case $woodland_path in
-	/*) ;;
-	*) die "cannot resolve an absolute path for woodland (got: $woodland_path)" ;;
-esac
 
 if [ -z "$shell_cmd" ]; then
-	if have dms; then
-		shell_cmd="dms run"
-	elif have noctalia; then
-		shell_cmd="noctalia --daemon"
-	elif have qs; then
-		shell_cmd="qs"
-	elif have quickshell; then
-		shell_cmd="quickshell"
+	if shell_path=$(resolve_exec dms); then
+		shell_cmd="$(shell_word "$shell_path") run"
+	elif shell_path=$(resolve_exec noctalia); then
+		shell_cmd="$(shell_word "$shell_path") --daemon"
+	elif shell_path=$(resolve_exec qs); then
+		shell_cmd="$(shell_word "$shell_path")"
+	elif shell_path=$(resolve_exec quickshell); then
+		shell_cmd="$(shell_word "$shell_path")"
 	else
 		die "no Quickshell-based shell found (tried dms, noctalia, qs, quickshell); pass --shell-cmd CMD or set WOODLAND_SHELL_CMD"
 	fi
@@ -109,13 +130,12 @@ nl='
 case $shell_cmd in
 	*"$nl"*) die "--shell-cmd must be a single line" ;;
 esac
-set -f
-set -- $shell_cmd
-set +f
-[ $# -gt 0 ] || die "--shell-cmd must not be empty"
-shell_exe=$1
-have "$shell_exe" ||
-	die "shell executable not found in PATH: $shell_exe (check --shell-cmd / WOODLAND_SHELL_CMD)"
+case $shell_cmd in
+	*[![:space:]]*) ;;
+	*) die "--shell-cmd must not be empty" ;;
+esac
+sh -n -c "$shell_cmd" 2>/dev/null ||
+	die "--shell-cmd is not valid POSIX sh syntax"
 
 if [ "$mode" = system ]; then
 	[ "$(id -u)" -eq 0 ] ||
@@ -127,37 +147,98 @@ else
 	[ -n "${HOME:-}" ] || die "HOME is not set; cannot determine user install paths"
 	bindir=$HOME/.local/bin
 	sessiondir=$HOME/.local/share/wayland-sessions
-	unitdir=$HOME/.config/systemd/user
+	unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
 fi
 
 install -d "$bindir" "$sessiondir" "$unitdir"
 
+launcher_tmp=
+desktop_tmp=
+target_tmp=
+cleanup() {
+	status=$?
+	trap - EXIT HUP INT TERM
+	for tmp in "$launcher_tmp" "$desktop_tmp" "$target_tmp"; do
+		[ -z "$tmp" ] || rm -f -- "$tmp"
+	done
+	exit "$status"
+}
+trap cleanup EXIT
+trap 'exit 129' HUP
+trap 'exit 130' INT
+trap 'exit 143' TERM
+
 launcher=$bindir/woodland-quickshell-session
-CMD=$shell_cmd awk '
-BEGIN {
-	s = ENVIRON["CMD"]
+launcher_tmp=$(mktemp "$bindir/.woodland-quickshell-session.XXXXXX")
+CMD=$shell_cmd WOODLAND_BIN=$woodland_path awk '
+function sq(s) {
 	gsub(/\047/, "\047\\\047\047", s)
-	quoted = "\047" s "\047"
+	return "\047" s "\047"
 }
 /^[[:space:]]*shell_cmd="noctalia --daemon"[[:space:]]*$/ {
 	match($0, /^[[:space:]]*/)
-	print substr($0, RSTART, RLENGTH) "shell_cmd=" quoted
+	print substr($0, RSTART, RLENGTH) "shell_cmd=" sq(ENVIRON["CMD"])
+	next
+}
+/^[[:space:]]*woodland_bin=woodland[[:space:]]*$/ {
+	match($0, /^[[:space:]]*/)
+	print substr($0, RSTART, RLENGTH) "woodland_bin=" sq(ENVIRON["WOODLAND_BIN"])
 	next
 }
 { print }
-' "$src_dir/woodland-quickshell-session" >"$launcher"
-chmod 0755 "$launcher"
+' "$src_dir/woodland-quickshell-session" >"$launcher_tmp"
+chmod 0755 "$launcher_tmp"
+mv -f -- "$launcher_tmp" "$launcher"
+launcher_tmp=
 
 desktop=$sessiondir/woodland-quickshell.desktop
+desktop_tmp=$(mktemp "$sessiondir/.woodland-quickshell.desktop.XXXXXX")
 EXEC=$launcher TRYEXEC=$woodland_path awk '
-/^Exec=/ { print "Exec=" ENVIRON["EXEC"]; next }
-/^TryExec=/ { print "TryExec=" ENVIRON["TRYEXEC"]; next }
+function exec_arg(s,   i, c, out, bs, dq, bq, dl) {
+	bs = sprintf("%c", 92)
+	dq = sprintf("%c", 34)
+	bq = sprintf("%c", 96)
+	dl = sprintf("%c", 36)
+	out = dq
+	for (i = 1; i <= length(s); i++) {
+		c = substr(s, i, 1)
+		if (c == "%")
+			out = out "%%"
+		else if (c == bs)
+			out = out bs bs bs bs
+		else if (c == dq || c == bq || c == dl)
+			out = out bs bs c
+		else
+			out = out c
+	}
+	return out dq
+}
+function keyfile_escape(s,   i, c, out, bs) {
+	bs = sprintf("%c", 92)
+	out = ""
+	for (i = 1; i <= length(s); i++) {
+		c = substr(s, i, 1)
+		if (c == bs)
+			out = out bs bs
+		else
+			out = out c
+	}
+	return out
+}
+/^Exec=/ { print "Exec=" exec_arg(ENVIRON["EXEC"]); next }
+/^TryExec=/ { print "TryExec=" keyfile_escape(ENVIRON["TRYEXEC"]); next }
 { print }
-' "$src_dir/woodland-quickshell.desktop" >"$desktop"
-chmod 0644 "$desktop"
+' "$src_dir/woodland-quickshell.desktop" >"$desktop_tmp"
+chmod 0644 "$desktop_tmp"
+mv -f -- "$desktop_tmp" "$desktop"
+desktop_tmp=
 
 target=$unitdir/woodland-session.target
-install -m 0644 "$src_dir/woodland-session.target" "$target"
+target_tmp=$(mktemp "$unitdir/.woodland-session.target.XXXXXX")
+awk '{ print }' "$src_dir/woodland-session.target" >"$target_tmp"
+chmod 0644 "$target_tmp"
+mv -f -- "$target_tmp" "$target"
+target_tmp=
 
 printf 'Installed:\n  %s\n  %s\n  %s\n' "$launcher" "$desktop" "$target"
 printf 'Default shell command: %s\n' "$shell_cmd"

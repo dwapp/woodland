@@ -7,12 +7,12 @@
 
 set -eu
 
-# Session identity. These variables must not name DDE: Woodland only
+# Session identity. All three variables must not name DDE: Woodland only
 # auto-starts woodland-shortcutd (Alt+Tab and friends) in non-DDE sessions.
 export XDG_CURRENT_DESKTOP=woodland
 export XDG_SESSION_TYPE=wayland
-export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-woodland}"
-export DESKTOP_SESSION="${DESKTOP_SESSION:-woodland}"
+export XDG_SESSION_DESKTOP=woodland
+export DESKTOP_SESSION=woodland
 
 # Input method (fcitx5): Wayland clients use text-input, X11/XWayland clients
 # fall back to fcitx's XIM socket.
@@ -20,6 +20,10 @@ export QT_IM_MODULES="wayland;fcitx"
 export QT_IM_MODULE=fcitx
 export SDL_IM_MODULE=fcitx
 export XMODIFIERS=@im=fcitx
+
+# Path to the compositor. The installer replaces this with the absolute path
+# it resolved; manual copies fall back to looking `woodland` up in PATH.
+woodland_bin=woodland
 
 # Command that starts your Quickshell-based shell. Woodland runs it through
 # `sh -c` after the Wayland/X11 sockets are ready, so it sees WAYLAND_DISPLAY
@@ -35,34 +39,90 @@ else
 	shell_cmd="noctalia --daemon"
 fi
 
-# Integrate with the systemd user manager when possible. The launcher runs
-# its command only after Woodland has created WAYLAND_DISPLAY and DISPLAY, so
-# import the session environment first and then start the Woodland session
-# target, which pulls in graphical-session.target and
-# xdg-desktop-autostart.target. That lets systemd start XDG autostart entries
-# such as fcitx5, and makes DMS report that systemd manages them.
+# Pass the user command through the environment rather than splicing it into
+# the `-s` command string. This keeps shell syntax and leading environment
+# assignments intact.
+WOODLAND_LAUNCH_CMD=$shell_cmd
+export WOODLAND_LAUNCH_CMD
+
+# Integrate with the systemd user manager when possible. The startup command
+# runs only after Woodland has created WAYLAND_DISPLAY and DISPLAY, so it
+# imports the session environment first and then starts woodland-session.target,
+# which pulls in graphical-session.target and xdg-desktop-autostart.target.
+# That lets systemd start XDG autostart entries such as fcitx5, and makes DMS
+# report that systemd manages them.
 use_systemd=0
-if [ -d /run/systemd/system ] && command -v systemctl >/dev/null 2>&1; then
-	unit_state=$(systemctl --user show -p LoadState --value woodland-session.target 2>/dev/null || true)
-	if [ "$unit_state" = loaded ]; then
-		use_systemd=1
+start_ime=1
+systemd_requested=1
+case ${WOODLAND_DISABLE_SYSTEMD:-0} in
+	0|false|no|off|'') ;;
+	*) systemd_requested=0 ;;
+esac
+
+if [ "$systemd_requested" -eq 1 ] && [ -d /run/systemd/system ] &&
+	command -v systemctl >/dev/null 2>&1; then
+	if systemctl --user is-active --quiet graphical-session.target 2>/dev/null ||
+		systemctl --user is-active --quiet xdg-desktop-autostart.target 2>/dev/null; then
+		printf '%s\n' "woodland-quickshell-session: another graphical session is active; skipping systemd session integration and input-method startup" >&2
+		start_ime=0
+	else
+		unit_state=$(systemctl --user show -p LoadState --value woodland-session.target 2>/dev/null || true)
+		if [ "$unit_state" = loaded ]; then
+			use_systemd=1
+		fi
 	fi
 fi
 
+ime_fallback='if command -v fcitx5 >/dev/null 2>&1; then fcitx5 -d --replace >/dev/null 2>&1 & fi'
 if [ "$use_systemd" -eq 1 ]; then
 	env_vars='WAYLAND_DISPLAY DISPLAY XDG_CURRENT_DESKTOP XDG_SESSION_DESKTOP XDG_SESSION_TYPE DESKTOP_SESSION XDG_RUNTIME_DIR DBUS_SESSION_BUS_ADDRESS QT_IM_MODULES QT_IM_MODULE SDL_IM_MODULE XMODIFIERS'
 	if command -v dbus-update-activation-environment >/dev/null 2>&1; then
-		import_env="dbus-update-activation-environment --systemd $env_vars >/dev/null 2>&1 || systemctl --user import-environment $env_vars >/dev/null 2>&1 || true"
+		import_env="dbus-update-activation-environment --systemd $env_vars >/dev/null 2>&1 || systemctl --user import-environment $env_vars >/dev/null 2>&1"
 	else
-		import_env="systemctl --user import-environment $env_vars >/dev/null 2>&1 || true"
+		import_env="systemctl --user import-environment $env_vars >/dev/null 2>&1"
 	fi
-	shell_cmd="$import_env; systemctl --user start --no-block woodland-session.target >/dev/null 2>&1 || true; exec $shell_cmd"
-else
+	startup_cmd="if $import_env && systemctl --user start --no-block woodland-session.target >/dev/null 2>&1; then :; else $ime_fallback; fi"
+elif [ "$start_ime" -eq 1 ]; then
 	# Without the systemd session target, fall back to starting fcitx5
 	# alongside the shell when it is available.
-	if command -v fcitx5 >/dev/null 2>&1; then
-		shell_cmd="fcitx5 -d --replace >/dev/null 2>&1 & exec $shell_cmd"
-	fi
+	startup_cmd=$ime_fallback
+else
+	startup_cmd=':'
 fi
+startup_cmd="$startup_cmd; exec sh -c \"\$WOODLAND_LAUNCH_CMD\""
 
-exec woodland -s "$shell_cmd"
+# Stop the session target when the compositor exits so autostart services do
+# not survive in a persistent systemd user manager and taint the next login.
+woodland_pid=
+forward_signal() {
+	if [ -n "${woodland_pid:-}" ]; then
+		kill "-$1" "$woodland_pid" 2>/dev/null || true
+	fi
+}
+cleanup() {
+	status=$?
+	trap - EXIT HUP INT TERM
+	if [ "$use_systemd" -eq 1 ]; then
+		systemctl --user stop woodland-session.target >/dev/null 2>&1 || true
+	fi
+	exit "$status"
+}
+trap cleanup EXIT
+trap 'forward_signal HUP' HUP
+trap 'forward_signal INT' INT
+trap 'forward_signal TERM' TERM
+
+"$woodland_bin" -s "$startup_cmd" &
+woodland_pid=$!
+
+set +e
+while :; do
+	wait "$woodland_pid"
+	status=$?
+	if ! kill -0 "$woodland_pid" 2>/dev/null; then
+		break
+	fi
+done
+set -e
+woodland_pid=
+exit "$status"
