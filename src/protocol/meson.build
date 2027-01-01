@@ -90,4 +90,4 @@ protocol_lib = static_library('woodland-protocol',
   # '.'：生成的头文件落在 build/src/protocol/，就近取
   include_directories: [woodland_inc, include_directories('.')],
   dependencies: [scene_deps, wayland_server, wayland_protos, pangocairo, cairo],
-  link_with: [trace_lib, effect_lib])
+  link_with: [toplevel_diff_lib, trace_lib, effect_lib])

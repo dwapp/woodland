@@ -53,6 +53,7 @@
 #include "protocol.h"
 #include "protocol_internal.h"
 #include "session_lock.h"
+#include "toplevel_diff.h"
 #include "trace.h"
 #include "util/json.h"
 #include "util/listener.h"
@@ -63,9 +64,6 @@
 
 /* 协议是 experimental：上游升版要显式跟（v2 加了 show_list，见 XML） */
 #define FTL_VERSION 2
-
-/* state 数组最多 5 个（maximized / minimized / activated / fullscreen / attention） */
-#define FTL_STATE_MAX 5
 
 /* show / show_list 一次最多预览的窗口数（对齐 dock_preview.c 的 DP_MAX_ROWS） */
 #define DP_PREVIEW_MAX_VIEWS 16
@@ -131,14 +129,7 @@ struct toplevel_handle {
     struct wl_list link; // entry->handles
 
     /* 已下发的快照，用来做差量（协议按 done 成批交付，重复发是噪音） */
-    bool sent_identifier;
-    bool sent_pid;
-    char *title;
-    char *app_id;
-    bool state_sent;
-    uint32_t state[FTL_STATE_MAX];
-    size_t state_len;
-    struct wl_resource *sent_parent;
+    struct woodland_toplevel_sent sent;
     struct wl_list outputs; // struct sent_output.link
 };
 
@@ -204,37 +195,6 @@ struct woodland_proto_toplevel {
     struct wl_listener lock_changed;
 };
 
-/* ==================== 状态编码（纯函数，单测直接调） ==================== */
-
-size_t woodland_protocol_toplevel_state_encode(const struct woodland_toplevel_state *state,
-                                               uint32_t *out, size_t cap)
-{
-    if (!state || !out) {
-        return 0;
-    }
-    size_t n = 0;
-    /*
-     * 顺序与 XML 里 state 枚举的取值一致（0..4），升序发送：客户端按数组
-     * 里的值置位，顺序本身不影响语义，但固定下来才能被断言。
-     */
-    if (state->maximized && n < cap) {
-        out[n++] = TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_MAXIMIZED;
-    }
-    if (state->minimized && n < cap) {
-        out[n++] = TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_MINIMIZED;
-    }
-    if (state->activated && n < cap) {
-        out[n++] = TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_ACTIVATED;
-    }
-    if (state->fullscreen && n < cap) {
-        out[n++] = TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_FULLSCREEN;
-    }
-    if (state->attention && n < cap) {
-        out[n++] = TREELAND_FOREIGN_TOPLEVEL_HANDLE_V3_STATE_ATTENTION;
-    }
-    return n;
-}
-
 /* ==================== 小工具 ==================== */
 
 static struct woodland_view *handle_view(struct toplevel_handle *h)
@@ -259,14 +219,6 @@ static struct toplevel_entry *entry_for_view(struct woodland_proto_toplevel *ftl
         }
     }
     return NULL;
-}
-
-static bool streq(const char *a, const char *b)
-{
-    if (!a || !b) {
-        return a == b;
-    }
-    return strcmp(a, b) == 0;
 }
 
 /* 最近一次请求的处置：wctl 与 trace 共用（字符串是脚本会 grep 的稳定值） */
@@ -444,82 +396,68 @@ static void handle_refresh(struct toplevel_handle *h)
     }
     struct toplevel_entry *e = h->entry;
     struct woodland_view *view = e->view;
-    bool changed = false;
 
-    if (!h->sent_identifier) {
-        treeland_foreign_toplevel_handle_v3_send_identifier(h->resource, e->identifier);
-        h->sent_identifier = true;
-        changed = true;
-    }
-    if (!h->sent_pid) {
-        uint32_t pid = entry_pid(e);
-        /* 拿不到就先不发：协议允许稍后补，pid 0 是假信息 */
-        if (pid != 0) {
-            treeland_foreign_toplevel_handle_v3_send_pid(h->resource, pid);
-            h->sent_pid = true;
-            changed = true;
-        }
-    }
-    if (!streq(h->title, view->title)) {
-        free(h->title);
-        h->title = view->title ? strdup(view->title) : NULL;
-        treeland_foreign_toplevel_handle_v3_send_title(h->resource, view->title ? view->title : "");
-        changed = true;
-    }
-    if (!streq(h->app_id, view->app_id)) {
-        free(h->app_id);
-        h->app_id = view->app_id ? strdup(view->app_id) : NULL;
-        treeland_foreign_toplevel_handle_v3_send_app_id(h->resource,
-                                                        view->app_id ? view->app_id : "");
-        changed = true;
-    }
-
-    struct woodland_toplevel_state st;
-    entry_collect_state(e, &st);
-    uint32_t state[FTL_STATE_MAX];
-    size_t n = woodland_protocol_toplevel_state_encode(&st, state, FTL_STATE_MAX);
-    if (!h->state_sent || n != h->state_len ||
-        (n > 0 && memcmp(state, h->state, n * sizeof(state[0])) != 0)) {
-        struct wl_array array;
-        wl_array_init(&array);
-        uint32_t *slot = wl_array_add(&array, n * sizeof(uint32_t));
-        if (slot && n > 0) {
-            memcpy(slot, state, n * sizeof(uint32_t));
-        }
-        treeland_foreign_toplevel_handle_v3_send_state(h->resource, &array);
-        wl_array_release(&array);
-        memcpy(h->state, state, n * sizeof(state[0]));
-        h->state_len = n;
-        h->state_sent = true;
-        changed = true;
-    }
-
+    struct woodland_toplevel_attrs attrs = {
+        .identifier = e->identifier,
+        .pid = entry_pid(e),
+        .title = view->title,
+        .app_id = view->app_id,
+    };
+    entry_collect_state(e, &attrs.state);
     /*
-     * 父窗口：只在**能给出同一个客户端的 handle** 时才发。
+     * 父窗口：只在**能给出同一个客户端的 handle** 时才更新。
      *
      * parent 视图存在但客户端没有对应 handle（比如父窗口在 bind 之前就
      * 关掉了）时不能贸然发 null——协议里 null 的意思是"这是根窗口"，发了
      * 客户端会把子窗口当独立窗口处理。留着上一次的值更接近事实（同 treeland）。
      */
     if (!view->parent) {
-        if (h->sent_parent) {
-            treeland_foreign_toplevel_handle_v3_send_parent(h->resource, NULL);
-            h->sent_parent = NULL;
-            changed = true;
-        }
+        attrs.parent_known = true;
+        attrs.parent = NULL;
     } else {
         struct wl_resource *parent = handle_parent_resource(h, view->parent);
-        if (parent && parent != h->sent_parent) {
-            treeland_foreign_toplevel_handle_v3_send_parent(h->resource, parent);
-            h->sent_parent = parent;
-            changed = true;
+        if (parent) {
+            attrs.parent_known = true;
+            attrs.parent = parent;
         }
     }
 
-    if (handle_refresh_outputs(h)) {
-        changed = true;
+    uint32_t changed = woodland_toplevel_diff_apply(&h->sent, &attrs);
+    if (changed & WOODLAND_TOPLEVEL_CHANGED_IDENTIFIER) {
+        treeland_foreign_toplevel_handle_v3_send_identifier(h->resource,
+                                                            h->sent.identifier);
     }
-    if (changed) {
+    if (changed & WOODLAND_TOPLEVEL_CHANGED_PID) {
+        treeland_foreign_toplevel_handle_v3_send_pid(h->resource, h->sent.pid);
+    }
+    if (changed & WOODLAND_TOPLEVEL_CHANGED_TITLE) {
+        treeland_foreign_toplevel_handle_v3_send_title(h->resource,
+                                                       view->title ? view->title : "");
+    }
+    if (changed & WOODLAND_TOPLEVEL_CHANGED_APP_ID) {
+        treeland_foreign_toplevel_handle_v3_send_app_id(h->resource,
+                                                        view->app_id ? view->app_id : "");
+    }
+    if (changed & WOODLAND_TOPLEVEL_CHANGED_STATE) {
+        struct wl_array array;
+        wl_array_init(&array);
+        uint32_t *slot = wl_array_add(&array, h->sent.state_len * sizeof(uint32_t));
+        if (slot && h->sent.state_len > 0) {
+            memcpy(slot, h->sent.state, h->sent.state_len * sizeof(uint32_t));
+        }
+        treeland_foreign_toplevel_handle_v3_send_state(h->resource, &array);
+        wl_array_release(&array);
+    }
+    if (changed & WOODLAND_TOPLEVEL_CHANGED_PARENT) {
+        treeland_foreign_toplevel_handle_v3_send_parent(
+            h->resource, (struct wl_resource *)h->sent.parent);
+    }
+
+    bool any = changed != 0;
+    if (handle_refresh_outputs(h)) {
+        any = true;
+    }
+    if (any) {
         handle_send_done(h);
     }
 }
@@ -677,8 +615,7 @@ static void handle_resource_destroy(struct wl_resource *resource)
         wl_list_remove(&so->link);
         free(so);
     }
-    free(h->title);
-    free(h->app_id);
+    woodland_toplevel_sent_finish(&h->sent);
     free(h);
 }
 

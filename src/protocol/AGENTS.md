@@ -9,7 +9,7 @@
   - `compositor_action.c`：工作区与合成器动作。
   - `shortcut.c`：全局快捷键独占注册与捕获；动作执行只映射到 `include/action.h`，不再直接 include 窗口/浮层 UI 头。
   - `wallpaper.c`、`wallpaper_config.c`：壁纸协议与持久化。
-  - `foreign_toplevel.c`：任务栏窗口列表与状态同步。
+  - `foreign_toplevel.c`：任务栏窗口列表与状态同步；state 编码与属性差量等纯逻辑在 `toplevel_diff_lib`（`include/toplevel_diff.h`，零依赖叶子层）。
   - `xwindow_control.c`：Xwayland 托盘图标摆位。
   - `remote_subsurface.c`：跨进程/同进程基于 token 的子表面关联与 Z 序控制。
 - 通用扩展协议实现：

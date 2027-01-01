@@ -27,7 +27,7 @@ make_tree() {
              "$dir/src/trace" "$dir/src/anim" "$dir/src/output" "$dir/src/cursor" "$dir/src/dnd" \
              "$dir/src/capture" "$dir/src/ssd" "$dir/src/effect" "$dir/src/workspace" \
              "$dir/src/ime" "$dir/src/session_lock" "$dir/src/output_config" "$dir/src/geometry" \
-             "$dir/src/layout_calc" \
+             "$dir/src/layout_calc" "$dir/src/toplevel_diff" \
              "$dir/include/util" "$dir/src/shell" "$dir/src/protocol"
     printf '// clean\n#include "ui.h"\n' > "$dir/src/ui/ui.c"
     printf '// clean\n#include "util/surface.h"\n' > "$dir/src/layer/layer.c"
@@ -39,6 +39,8 @@ make_tree() {
     printf '// clean\n#include <stdbool.h>\n#include <wlr/util/box.h>\n' > "$dir/include/geometry.h"
     printf '// clean\n#include "layout_calc.h"\n' > "$dir/src/layout_calc/layout_calc.c"
     printf '// clean\n#include <stdbool.h>\n#include <wlr/util/box.h>\n' > "$dir/include/layout_calc.h"
+    printf '// clean\n#include "toplevel_diff.h"\n' > "$dir/src/toplevel_diff/toplevel_diff.c"
+    printf '// clean\n#include <stdbool.h>\n#include <stddef.h>\n' > "$dir/include/toplevel_diff.h"
     mkdir -p "$dir/src/ipc"
     printf '// clean\n#include "action.h"\n' > "$dir/src/ipc/ctl.c"
     printf '// clean\n' > "$dir/include/ssd.h"
@@ -185,6 +187,20 @@ expect "layout_calc.h include layout.h" 1 "include/layout_calc.h 包含白名单
 make_tree "$WORK/t"
 rm -f "$WORK/t/include/layout_calc.h"
 expect "layout_calc.h 缺失 -> 规则失效" 1 "规则已失效" "$WORK/t"
+
+# 9f. toplevel_diff 纯计算层白名单（覆盖源码、尖括号、公共头与缺失）
+make_tree "$WORK/t"
+printf '#include "view.h"\n' >> "$WORK/t/src/toplevel_diff/toplevel_diff.c"
+expect "toplevel_diff include view.h" 1 "src/toplevel_diff 包含白名单之外的头文件" "$WORK/t"
+make_tree "$WORK/t"
+printf '#include <protocol.h>\n' >> "$WORK/t/src/toplevel_diff/toplevel_diff.c"
+expect "toplevel_diff include <protocol.h>" 1 "src/toplevel_diff 包含白名单之外的头文件" "$WORK/t"
+make_tree "$WORK/t"
+printf '#include "protocol.h"\n' >> "$WORK/t/include/toplevel_diff.h"
+expect "toplevel_diff.h include protocol.h" 1 "include/toplevel_diff.h 包含白名单之外的头文件" "$WORK/t"
+make_tree "$WORK/t"
+rm -f "$WORK/t/include/toplevel_diff.h"
+expect "toplevel_diff.h 缺失 -> 规则失效" 1 "规则已失效" "$WORK/t"
 
 # 10. 规则目标消失后必须报"规则失效"，不能静默变绿
 make_tree "$WORK/t"

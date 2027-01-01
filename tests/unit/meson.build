@@ -229,15 +229,12 @@ test_appearance = executable('test_appearance', 'test_appearance.c',
               session_lock_lib, ime_lib, capture_lib])
 test('appearance', test_appearance, suite: ['unit', 'quick'])
 
-# treeland-foreign-toplevel-manager-v3：state 数组编码（纯函数）。
-# 链接列表跟 test_compositor_action 一样长——protocol_lib 里的族文件互相引用
-# shell 的窗口状态机。
+# treeland-foreign-toplevel-manager-v3 的纯逻辑：state 数组编码 + 属性差量。
+# 刻意只链 toplevel_diff_lib，不带 harness / scene / server，保证纯计算层
+# 保持零运行时依赖。
 test_foreign_toplevel = executable('test_foreign_toplevel', 'test_foreign_toplevel.c',
-  dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,
-  link_with: [protocol_lib, workspace_lib, trace_lib, util_lib, shell_lib,
-              output_lib, cursor_lib, layer_lib, ssd_lib, effect_lib, seat_lib,
-              session_lock_lib, ime_lib, capture_lib])
+  link_with: toplevel_diff_lib)
 test('foreign_toplevel', test_foreign_toplevel, suite: ['unit', 'quick'])
 
 # treeland-xwindow-control-v1：fixed 取整、目标坐标饱和、状态默认值。

@@ -7,6 +7,7 @@
 #include <stdint.h>
 #include "util/surface.h"
 #include "view.h"
+#include "toplevel_diff.h"
 
 struct woodland_server;
 struct woodland_workspace;
@@ -346,27 +347,10 @@ void woodland_protocol_refresh_appearance(struct woodland_server *server);
 /* ==================== treeland-foreign-toplevel-manager-v3 ==================== */
 
 /*
- * 一个窗口的状态位。协议用 uint32 数组表达，位在上面的顺序就是 XML 里
- * state 枚举的取值（maximized=0 … attention=4）。
- *
- * 抽成纯函数是因为它是唯一"算错了客户端就理解错"的地方：状态事件的数组
- * 少一位、顺序反了，都不会崩，只会让 Dock 的图标一直显示成最大化的样子。
+ * 窗口状态位（struct woodland_toplevel_state）、state 数组编码与 handle
+ * 属性差量是纯计算，住在 include/toplevel_diff.h（toplevel_diff_lib），
+ * 这里只负责协议对象与状态同步。
  */
-struct woodland_toplevel_state {
-    bool maximized;
-    bool minimized;
-    bool activated;
-    bool fullscreen;
-    bool attention;
-};
-
-/**
- * 编码成协议要的 uint32 数组（升序、只含置位的项），返回写入个数。
- *
- * cap 不足时截断并返回 cap：调用方的缓冲按 5 个开，正常永远够。
- */
-size_t woodland_protocol_toplevel_state_encode(const struct woodland_toplevel_state *state,
-                                               uint32_t *out, size_t cap);
 
 /** 本协议族的全局诊断（bind 数、跟踪的窗口数、最近一次请求怎么处置）。 */
 void woodland_protocol_toplevel_status(struct woodland_server *server,
