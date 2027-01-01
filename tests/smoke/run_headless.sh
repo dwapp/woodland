@@ -7,6 +7,20 @@ smoke_init headless
 BIN="${1:-./build/src/woodland}"
 [ -x "$BIN" ] || { echo "binary not found: $BIN" >&2; exit 125; }
 
+VER_LONG="$("$BIN" --version)" || smoke_fail "--version exited non-zero"
+VER_SHORT="$("$BIN" -v)" || smoke_fail "-v exited non-zero"
+[ "$VER_LONG" = "$VER_SHORT" ] || smoke_fail "--version and -v output differ"
+printf '%s\n' "$VER_LONG" | grep -q '^woodland .* (git .*)$' \
+    || smoke_fail "unexpected version header: $VER_LONG"
+printf '%s\n' "$VER_LONG" | grep -q '^features: [+-]effects [+-]xwayland [+-]systemd [+-]librsvg$' \
+    || smoke_fail "missing features line: $VER_LONG"
+printf '%s\n' "$VER_LONG" | grep -q '^deps: wlroots ' \
+    || smoke_fail "missing deps line: $VER_LONG"
+printf '%s\n' "$VER_LONG" | grep -q '^build: buildtype=.* optimization=.* c_std=.* sanitize=.* lto=' \
+    || smoke_fail "missing build line: $VER_LONG"
+printf '%s\n' "$VER_LONG" | grep -q '^compiler: .* (linker=.*, host=.*/.*)$' \
+    || smoke_fail "missing compiler line: $VER_LONG"
+
 # 日志落到文件而不是终端：退出码之外的东西（启动告警、崩溃栈）才是证据
 SMOKE_LOG="$(mktemp)"
 WLR_BACKENDS=headless WLR_RENDERER=pixman WLR_HEADLESS_OUTPUTS=1 "$BIN" \

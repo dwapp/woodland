@@ -1,0 +1,7 @@
+// SPDX-License-Identifier: GPL-2.0-only
+#ifndef WOODLAND_VERSION_H
+#define WOODLAND_VERSION_H
+
+#define WOODLAND_GIT_REV "@VCS_TAG@"
+
+#endif

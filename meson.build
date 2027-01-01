@@ -38,11 +38,19 @@ endif
 # libs. Mixing them (wlroots subproject + system scenefx) reverses the link
 # order and the shared wlr_scene_* symbols bind to wlroots' smaller struct,
 # so scenefx's set_blur_data writes OOB and crashes on first output.
+scenefx_version = ''
+scenefx_source = ''
 if get_option('effects').enabled() and wlroots.type_name() == 'internal'
   scenefx_sub = subproject('scenefx', default_options: ['examples=false'])
   scenefx = scenefx_sub.get_variable('scenefx')
+  scenefx_version = scenefx_sub.get_variable('version')
+  scenefx_source = 'subproject'
 else
   scenefx = dependency('scenefx-0.5', required: get_option('effects'))
+  if scenefx.found()
+    scenefx_version = scenefx.version()
+    scenefx_source = scenefx.type_name() == 'internal' ? 'subproject' : 'system'
+  endif
 endif
 
 wayland_server = dependency('wayland-server')
@@ -70,14 +78,33 @@ rsvg_dep = dependency('librsvg-2.0', version: '>=2.52', required: false)
 # 代码始终参与编译（view 访问器里要引用 wlroots 的 xwayland API），
 # -Dxwayland=disabled 只表示运行时不创建 Xwayland、不接 X 客户端。
 xwayland_dep = dependency('xwayland', required: false)
+cc = meson.get_compiler('c')
+have_effects = get_option('effects').enabled() and scenefx.found()
 conf_data = configuration_data()
+conf_data.set_quoted('WOODLAND_VERSION', meson.project_version())
 conf_data.set10('WOODLAND_HAVE_XWAYLAND',
                 get_option('xwayland').allowed())
 
-conf_data.set10('WOODLAND_HAVE_EFFECTS',
-                get_option('effects').enabled() and scenefx.found())
+conf_data.set10('WOODLAND_HAVE_EFFECTS', have_effects)
 conf_data.set10('WOODLAND_HAVE_LIBRSVG', rsvg_dep.found())
 conf_data.set10('WOODLAND_HAVE_SYSTEMD', libsystemd_dep.found())
+conf_data.set_quoted('WOODLAND_WLROOTS_SOURCE',
+                     wlroots.type_name() == 'internal' ? 'subproject' : 'system')
+conf_data.set_quoted('WOODLAND_SCENEFX_VERSION',
+                     have_effects ? scenefx_version : '')
+conf_data.set_quoted('WOODLAND_SCENEFX_SOURCE',
+                     have_effects ? scenefx_source : '')
+conf_data.set_quoted('WOODLAND_BUILD_TYPE', get_option('buildtype'))
+conf_data.set_quoted('WOODLAND_BUILD_OPT', get_option('optimization'))
+conf_data.set_quoted('WOODLAND_BUILD_C_STD', get_option('c_std'))
+conf_data.set_quoted('WOODLAND_BUILD_SANITIZE', get_option('b_sanitize'))
+conf_data.set10('WOODLAND_BUILD_LTO', get_option('b_lto'))
+conf_data.set_quoted('WOODLAND_BUILD_C_ARGS', ' '.join(get_option('c_args')))
+conf_data.set_quoted('WOODLAND_COMPILER_ID', cc.get_id())
+conf_data.set_quoted('WOODLAND_COMPILER_VERSION', cc.version())
+conf_data.set_quoted('WOODLAND_LINKER_ID', cc.get_linker_id())
+conf_data.set_quoted('WOODLAND_HOST_SYSTEM', host_machine.system())
+conf_data.set_quoted('WOODLAND_HOST_CPU', host_machine.cpu_family())
 # 合成器启动快捷键客户端时按这个路径找可执行文件（见 server.c）
 conf_data.set_quoted('WOODLAND_BINDIR', get_option('prefix') / get_option('bindir'))
 configure_file(output: 'config.h', configuration: conf_data)
@@ -86,7 +113,7 @@ configure_file(output: 'config.h', configuration: conf_data)
 # 两边的符号同名，链接顺序决定谁生效——scenefx 必须排在 wlroots 之前。
 # 需要 scene 的模块统一依赖 scene_deps，不要在各自的 meson.build 里写死 wlroots。
 scene_deps = [wlroots]
-if get_option('effects').enabled() and scenefx.found()
+if have_effects
   scene_deps = [scenefx, wlroots]
 endif
 

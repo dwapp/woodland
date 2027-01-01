@@ -1,20 +1,56 @@
 // SPDX-License-Identifier: GPL-2.0-only
+#include "config.h"
+
 #include <getopt.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
 
+#include <wlr/version.h>
+
 #include "placement.h"
 #include "server.h"
 #include "trace.h"
 #include "util/log.h"
+#include "version.h"
 #include "woodland.h"
+
+static void print_version(void)
+{
+    printf("woodland %s (git %s)\n", WOODLAND_VERSION, WOODLAND_GIT_REV);
+    printf("features: %seffects %sxwayland %ssystemd %slibrsvg\n",
+           WOODLAND_HAVE_EFFECTS ? "+" : "-",
+           WOODLAND_HAVE_XWAYLAND ? "+" : "-",
+           WOODLAND_HAVE_SYSTEMD ? "+" : "-",
+           WOODLAND_HAVE_LIBRSVG ? "+" : "-");
+#if WOODLAND_HAVE_EFFECTS
+    printf("deps: wlroots %d.%d.%d (%s), scenefx %s (%s)\n",
+           wlr_version_get_major(), wlr_version_get_minor(),
+           wlr_version_get_micro(), WOODLAND_WLROOTS_SOURCE,
+           WOODLAND_SCENEFX_VERSION, WOODLAND_SCENEFX_SOURCE);
+#else
+    printf("deps: wlroots %d.%d.%d (%s)\n",
+           wlr_version_get_major(), wlr_version_get_minor(),
+           wlr_version_get_micro(), WOODLAND_WLROOTS_SOURCE);
+#endif
+    printf("build: buildtype=%s optimization=%s c_std=%s sanitize=%s lto=%s",
+           WOODLAND_BUILD_TYPE, WOODLAND_BUILD_OPT, WOODLAND_BUILD_C_STD,
+           WOODLAND_BUILD_SANITIZE, WOODLAND_BUILD_LTO ? "true" : "false");
+    const char *c_args = WOODLAND_BUILD_C_ARGS;
+    if (c_args[0] != '\0') {
+        printf(" c_args=\"%s\"", c_args);
+    }
+    putchar('\n');
+    printf("compiler: %s %s (linker=%s, host=%s/%s)\n",
+           WOODLAND_COMPILER_ID, WOODLAND_COMPILER_VERSION,
+           WOODLAND_LINKER_ID, WOODLAND_HOST_SYSTEM, WOODLAND_HOST_CPU);
+}
 
 static void usage(const char *name)
 {
     printf("Usage: %s [-s startup command] [-c config file] [-p placement policy]\n"
            "           [-S socket name] [--self-check] [--trace]\n"
-           "           [--no-shortcut-client] [--debug-ctl]\n"
+           "           [--no-shortcut-client] [--debug-ctl] [-v|--version] [-h|--help]\n"
            "\n"
            "  -s  command run after the compositor is up\n"
            "  -c  path to configuration file (default: $XDG_CONFIG_HOME/woodland/config.toml)\n"
@@ -28,9 +64,11 @@ static void usage(const char *name)
            "  --no-shortcut-client  do not autostart woodland-shortcutd\n"
            "                (in non-DDE sessions it normally registers the default\n"
            "                 global shortcuts; DDE sessions never start it)\n"
-            "  --debug-ctl   enable write commands on the debug socket (focus, move,\n"
-            "                resize, close, workspace, pointer/key injection).\n"
-            "                Off by default: the socket is read-only. See `wctl help`.\n"
+           "  --debug-ctl   enable write commands on the debug socket (focus, move,\n"
+           "                resize, close, workspace, pointer/key injection).\n"
+           "                Off by default: the socket is read-only. See `wctl help`.\n"
+           "  -v, --version show version, build options, and compiler info\n"
+           "  -h, --help    show this help message\n"
            "\n"
            "The debug socket path is exported as WOODLAND_IPC; query it with\n"
            "`wctl get_tree | jq` or `nc -U $WOODLAND_IPC`.\n",
@@ -66,12 +104,13 @@ int main(int argc, char *argv[])
         {"debug-ctl", no_argument, NULL, OPT_DEBUG_CTL},
         {"config", required_argument, NULL, 'c'},
         {"socket", required_argument, NULL, 'S'},
+        {"version", no_argument, NULL, 'v'},
         {"help", no_argument, NULL, 'h'},
         {NULL, 0, NULL, 0},
     };
 
     int c;
-    while ((c = getopt_long(argc, argv, "s:p:c:S:h", long_options, NULL)) != -1) {
+    while ((c = getopt_long(argc, argv, "s:p:c:S:vh", long_options, NULL)) != -1) {
         switch (c) {
         case 's':
             startup_cmd = optarg;
@@ -102,6 +141,9 @@ int main(int argc, char *argv[])
         case OPT_DEBUG_CTL:
             debug_ctl = true;
             break;
+        case 'v':
+            print_version();
+            return 0;
         default:
             usage(argv[0]);
             return 0;
