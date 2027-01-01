@@ -8,6 +8,12 @@ struct woodland_server;
 struct woodland_json;
 
 /*
+ * wctl JSON 协议版本号（由 get_tree / help 顶层 schema_version 字段导出）。
+ * 仅在删除/重命名字段、改变字段类型或破坏既有语义时递增；纯新增字段保持不变。
+ */
+#define WOODLAND_IPC_SCHEMA_VERSION 1
+
+/*
  * 调试接口：unix socket 上的行分隔 JSON。
  *
  * 为什么不是自定义二进制协议、也不引 IPC 框架：

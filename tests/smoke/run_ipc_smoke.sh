@@ -49,6 +49,8 @@ echo "== ping =="
 echo "== get_tree =="
 TREE="$("$WCTL" -s "$SOCK" get_tree)" || smoke_fail "get_tree exited non-zero"
 echo "$TREE" | jq -e '.ok == true' >/dev/null || smoke_fail "get_tree ok=false"
+echo "$TREE" | jq -e '.schema_version == 1' >/dev/null \
+    || smoke_fail "get_tree missing or unexpected schema_version"
 echo "$TREE" | jq -e '.count == 1' >/dev/null || smoke_fail "expected exactly 1 view"
 echo "$TREE" | jq -e '.views[0] | .mapped and .focused and .activated' >/dev/null \
     || smoke_fail "the only view should be mapped, focused and activated"
@@ -167,6 +169,8 @@ echo "== help =="
 HELP="$("$WCTL" -s "$SOCK" help)" || smoke_fail "help exited non-zero"
 echo "$HELP" | jq -e '.ok and (.commands | length >= 7)' >/dev/null \
     || smoke_fail "help should list every command"
+echo "$HELP" | jq -e '.schema_version == 1' >/dev/null \
+    || smoke_fail "help missing or unexpected schema_version"
 echo "$HELP" | jq -e '[.commands[] | has("desc") and (.fields|length > 0)] | all' >/dev/null \
     || smoke_fail "every help entry needs a desc and at least one field"
 echo "$HELP" | jq -e '[.commands[].fields[] | has("type")] | all' >/dev/null \
