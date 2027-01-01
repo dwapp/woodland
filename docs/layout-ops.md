@@ -144,6 +144,42 @@ maximized，layer-shell 的 exclusive zone 仍然生效。
 成员数组动态分配，没有 64 窗口硬上限。分配失败时保留旧几何并记录错误，
 不发布半初始化成员。
 
+### 5.5 退出平铺与浮动恢复
+
+`scrolling` 允许非焦点列部分或完全落在视口外；直接清空成员表会留下屏幕外
+窗口、丢失原浮动几何，且 SSD 重建后标题栏会被顶出可用区上沿。参考 umbriel
+的 `FloatingGeometry`，退出平铺回到浮动状态统一按如下机制处理：
+
+- **独立浮动快照（`view->layout_float_restore`）**：不复用
+  `presentation.restore_geometry`（避免干扰最大化/全屏不变量），独立保存
+  `pos_frac_x/y`（外框左上角相对工作区可用区的归一化比例，跨分辨率/换输出
+  仍有效）与 `content_width/height`（内容尺寸）。
+  - 从 `stacking` 切入平铺布局、浮动窗口迁入平铺工作区、或规则把浮动窗口
+    改为平铺前，调用 `woodland_layout_remember_float()` 记下快照；
+  - 平铺布局之间互切（`master ↔ scrolling ↔ monocle`）**不覆盖**已有快照；
+  - 平铺工作区首次 map 窗口时，调用 `woodland_layout_remember_natural_size()`
+    仅记录客户端自然内容尺寸（`has_pos = false`）。
+- **严格顺序与输出归属**：退回 `stacking` 时固定为「快照成员及其 `target`
+  外框 → 清空成员表并撤销 `tiled`/`constrained` → `layout_sync_decorations()`
+  重建 SSD（确保 `margins` 已是浮动态）→ 按**工作区绑定输出**的可用区
+  `woodland_layout_work_area()` 恢复几何」。绝不使用 `woodland_output_for_view()`，
+  防止多屏下 `scrolling` 溢出到邻屏的窗口被拉去错误显示器。
+- **两趟分级还原（`set_mode(STACKING)`）**：
+  - **Pass 1a（有浮动历史 `has_pos`）**：按 `pos_frac` 与记忆尺寸还原外框并
+    `woodland_box_constrain()` 夹入可用区；
+  - **Pass 1b（无历史且双轴各 ≥ 50% 在可用区内）**：优先处理焦点窗（使
+    `monocle` 下焦点窗独占居中位），其余无历史重叠窗顺延至 Pass 2；尺寸按自然
+    尺寸还原，若无则从满屏轴（≥ 90%）收敛至 80%，再夹入可用区并避开已有原点
+    冲突；
+  - **Pass 2（视口外或发生原点碰撞的窗口）**：按当前 `placement_policy`
+    （`autoplace` 或 `cascade` 避让已有原点）错开收回可用区，避免屏幕外多窗
+    叠死在左右边缘。最后若焦点窗口可见则 `woodland_view_raise()` 保持其在最顶层。
+- **三条退出入口统一收口**：`woodland_layout_set_mode(..., STACKING)` 走批量
+  两趟恢复；`woodland_workspace_move_view()`（迁入 `stacking` 工作区）与
+  `woodland_view_rules_reeval()`（规则改为 `floating = true`）走单窗入口
+  `woodland_layout_restore_floating_view()`。最大化、全屏、最小化、贴边、
+  transient、override-redirect 与 `policy.floating = TRUE` 窗口均不受影响。
+
 ## 6. 平铺装饰与协议协商
 
 平铺窗口采用"协议 SSD，实际无装饰"的策略：

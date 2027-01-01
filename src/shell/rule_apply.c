@@ -153,6 +153,11 @@ void woodland_view_rules_reeval(struct woodland_view *view)
         prev_output = woodland_output_for_view(view);
     }
 
+    struct woodland_layout_member *prev_member =
+        view->workspace ? woodland_layout_member_of(&view->workspace->layout, view) : NULL;
+    bool was_tiled = (prev_member != NULL);
+    struct wlr_box prev_target = was_tiled ? prev_member->target : (struct wlr_box){0};
+
     woodland_rule_evaluate_view(view);
 
     /*
@@ -160,15 +165,24 @@ void woodland_view_rules_reeval(struct woodland_view *view)
      *   - 变得不可聚焦且持有焦点 → 回落，否则键盘输入全部丢失；
      *     判据用 server->focused_view，woodland_focus_current() 对不可聚焦窗口
      *     恒返回 NULL，恰好看不到要处理的对象；
-     *   - 从平铺变浮动（或反之）→ 成员表与几何变了，要重排。
+     *   - 从平铺变浮动（或反之）→ 成员表与几何变了，要重排，并在进出平铺时
+     *     保存/恢复浮动几何。
      */
     if (view->server->focused_view == view && !woodland_view_focusable(view)) {
         woodland_focus_fallback(view->server);
+    }
+    if (!was_tiled && view->workspace &&
+        woodland_layout_view_wants_tiling(view, view->workspace)) {
+        woodland_layout_remember_float(view, &view->workspace->layout);
     }
     if (view->workspace && view->workspace->layout.ops) {
         woodland_workspace_layout_arrange(view->workspace);
     } else {
         woodland_view_sync_layout_decoration(view);
+    }
+    if (was_tiled && view->workspace && !woodland_layout_view_is_tiled(view)) {
+        woodland_layout_restore_floating_view(view, &view->workspace->layout,
+                                              &prev_target);
     }
 
     /*
