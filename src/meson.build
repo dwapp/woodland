@@ -42,8 +42,15 @@ subdir('wctl')
 # 客户端侧：非 DDE 会话下由合成器自动启动（见 src/server/server.c）
 subdir('shortcutd')
 
+version_h = vcs_tag(
+  input: 'version.h.in',
+  output: 'version.h',
+  command: ['git', 'describe', '--tags', '--always', '--dirty', '--long'],
+  fallback: 'unknown',
+)
+
 woodland_bin = executable('woodland',
-  'main.c',
+  ['main.c', version_h],
   include_directories: woodland_inc,
   dependencies: [scene_deps, wayland_server],
   install: true,
