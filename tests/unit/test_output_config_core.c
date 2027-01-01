@@ -16,7 +16,9 @@ static void test_parse_basic(void)
                        "\"scale\":1.5,\"transform\":1,\"adaptive_sync\":true},"
                        "{\"name\":\"HDMI-A-1\",\"enabled\":false}]";
     struct woodland_saved_outputs list;
-    assert(woodland_saved_outputs_parse(json, &list));
+    bool ok = woodland_saved_outputs_parse(json, &list);
+    assert(ok);
+    (void)ok;
     assert(list.count == 2);
     assert(strcmp(list.items[0].name, "DP-1") == 0);
     assert(list.items[0].output_id && strcmp(list.items[0].output_id, "M:S1") == 0);
@@ -34,21 +36,31 @@ static void test_parse_bad_input(void)
 {
     struct woodland_saved_outputs list;
     /* 顶层不是数组 */
-    assert(!woodland_saved_outputs_parse("{\"name\":\"x\"}", &list));
+    bool ok = woodland_saved_outputs_parse("{\"name\":\"x\"}", &list);
+    assert(!ok);
     assert(list.count == 0);
-    assert(!woodland_saved_outputs_parse("", &list));
-    assert(!woodland_saved_outputs_parse(NULL, &list));
-    assert(!woodland_saved_outputs_parse("[]", NULL));
+    ok = woodland_saved_outputs_parse("", &list);
+    assert(!ok);
+    ok = woodland_saved_outputs_parse(NULL, &list);
+    assert(!ok);
+    ok = woodland_saved_outputs_parse("[]", NULL);
+    assert(!ok);
     /* 空数组合法 */
-    assert(woodland_saved_outputs_parse("[]", &list));
+    ok = woodland_saved_outputs_parse("[]", &list);
+    assert(ok);
     assert(list.count == 0);
     woodland_saved_outputs_finish(&list);
     /* 坏条目只跳过自己，后面的合法条目保留 */
-    assert(woodland_saved_outputs_parse("[{\"name\":\"A\"},{\"width\":},{\"name\":\"C\"}]", &list));
-    assert(list.count >= 1 && strcmp(list.items[0].name, "A") == 0);
+    ok = woodland_saved_outputs_parse("[{\"name\":\"A\"},{\"width\":},{\"name\":\"C\"}]", &list);
+    assert(ok);
+    assert(list.count == 2);
+    assert(strcmp(list.items[0].name, "A") == 0);
+    assert(strcmp(list.items[1].name, "C") == 0);
     woodland_saved_outputs_finish(&list);
     /* 截断的文本不崩 */
-    assert(woodland_saved_outputs_parse("[{\"name\":\"A\"", &list) || list.count == 0);
+    ok = woodland_saved_outputs_parse("[{\"name\":\"A\"", &list);
+    assert(ok || list.count == 0);
+    (void)ok;
     woodland_saved_outputs_finish(&list);
     woodland_saved_outputs_finish(NULL);
 }
@@ -88,6 +100,7 @@ static void test_find_and_upsert(void)
     assert(hit && hit->x == 500 && hit->y == 600);
     /* 深拷贝：改 entry 不影响列表 */
     assert(hit->name != a2.name);
+    (void)hit;
     woodland_saved_outputs_finish(&list);
 }
 
@@ -115,16 +128,21 @@ static void test_uuid(void)
                        "{\"id\":\"old\",\"uuid\":\"x\",\"fmt\":7},"
                        "{\"id\":5},"
                        "{\"id\":\"legacy\",\"uuid\":\"y\"}]";
-    assert(woodland_uuid_list_parse(json, &list));
+    bool ok = woodland_uuid_list_parse(json, &list);
+    assert(ok);
     assert(list.count == 3);
     assert(list.items[0].fmt == 2 && strcmp(list.items[0].id, "s:M:S") == 0);
     /* 非 2 的 fmt 一律归一成旧编码 0 */
     assert(list.items[1].fmt == 0 && list.items[2].fmt == 0);
+    assert(list.items[2].id && strcmp(list.items[2].id, "legacy") == 0);
     woodland_uuid_list_finish(&list);
     assert(list.count == 0);
 
-    assert(!woodland_uuid_list_parse("{}", &list));
-    assert(woodland_uuid_list_parse("[]", &list) && list.count == 0);
+    ok = woodland_uuid_list_parse("{}", &list);
+    assert(!ok);
+    ok = woodland_uuid_list_parse("[]", &list);
+    assert(ok && list.count == 0);
+    (void)ok;
     woodland_uuid_list_finish(&list);
 }
 
