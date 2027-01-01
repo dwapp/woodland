@@ -173,7 +173,12 @@ maximized，layer-shell 的 exclusive zone 仍然生效。
     冲突；
   - **Pass 2（视口外或发生原点碰撞的窗口）**：按当前 `placement_policy`
     （`autoplace` 或 `cascade` 避让已有原点）错开收回可用区，避免屏幕外多窗
-    叠死在左右边缘。最后若焦点窗口可见则 `woodland_view_raise()` 保持其在最顶层。
+    叠死在左右边缘。级联避让采用零堆分配的实时原点检测，超过 8 步后沿平移
+    对角线网格展开，确保大量同尺寸窗口仍能落到互不重叠的坐标。最后若焦点窗口
+    可见则 `woodland_view_raise()` 保持其在最顶层。
+- **断屏延迟恢复**：若切换回 `stacking` 时工作区尚无可用输出，`pending_restore`
+  与平铺目标外框会保留在视图与布局上（无堆分配），待输出重绑触发
+  `woodland_layout_arrange()` 后自动补齐恢复。
 - **三条退出入口统一收口**：`woodland_layout_set_mode(..., STACKING)` 走批量
   两趟恢复；`woodland_workspace_move_view()`（迁入 `stacking` 工作区）与
   `woodland_view_rules_reeval()`（规则改为 `floating = true`）走单窗入口

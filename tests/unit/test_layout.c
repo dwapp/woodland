@@ -1320,6 +1320,94 @@ static void test_monocle_to_stacking_fans_out_unsaved(struct woodland_server *se
 }
 
 /*
+ * 10 个同尺寸 monocle 无快照窗口（超过 WOODLAND_CASCADE_WRAP = 8）切回
+ * stacking 时，级联多对角线网格仍应给出互不重叠的原点。
+ */
+static void test_monocle_many_windows_cascade_distinct(struct woodland_server *server,
+                                                       struct woodland_workspace *ws)
+{
+    enum { COUNT = 10 };
+    enum woodland_placement_policy saved_policy = server->placement_policy;
+    server->placement_policy = WOODLAND_PLACE_CASCADE;
+
+    struct wlr_box area = area_of(ws);
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_MONOCLE);
+
+    struct woodland_view views[COUNT];
+    struct fake_xdg fxs[COUNT];
+    for (size_t i = 0; i < COUNT; i++) {
+        make_view(&views[i], server, ws);
+        attach_fake_xdg(&views[i], &fxs[i], area.width, area.height);
+    }
+    server->focused_view = &views[0];
+    woodland_layout_arrange(&ws->layout);
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_STACKING);
+
+    struct wlr_box outers[COUNT];
+    for (size_t i = 0; i < COUNT; i++) {
+        outers[i] = restored_outer_of(&views[i]);
+        assert_outer_inside(&outers[i], &area);
+    }
+    assert_origins_distinct(outers, COUNT);
+
+    server->focused_view = NULL;
+    server->placement_policy = saved_policy;
+    for (size_t i = 0; i < COUNT; i++) {
+        views[i].xdg_toplevel = NULL;
+        drop_view(server, ws, &views[i]);
+    }
+}
+
+/*
+ * 输出断开期间从 scrolling 切回 stacking 时保留 pending_restore；
+ * 输出重绑触发 arrange 后自动收回视口外窗口。
+ */
+static void test_detached_output_switch_to_stacking_recovers_on_rebind(
+    struct woodland_server *server, struct woodland_workspace *ws)
+{
+    struct wlr_box area = area_of(ws);
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_SCROLLING);
+    ws->layout.column_width = 0.5;
+
+    struct woodland_view views[3];
+    struct fake_xdg fxs[3];
+    for (size_t i = 0; i < 3; i++) {
+        make_view(&views[i], server, ws);
+        attach_fake_xdg(&views[i], &fxs[i], area.width / 2, area.height);
+    }
+    server->focused_view = &views[0];
+    woodland_layout_arrange(&ws->layout);
+    assert(target_of(ws, &views[2]).x >= area.x + area.width);
+
+    struct woodland_workspace_group *group = ws->group;
+    struct woodland_output *saved_output = group->output;
+    group->output = NULL;
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_STACKING);
+    assert(ws->layout.has_pending_float_restore);
+    assert(views[2].layout_float_restore.pending_restore);
+
+    group->output = saved_output;
+    woodland_workspace_layout_arrange(ws);
+    assert(!ws->layout.has_pending_float_restore);
+
+    struct wlr_box outers[3];
+    for (size_t i = 0; i < 3; i++) {
+        assert(!views[i].layout_float_restore.pending_restore);
+        outers[i] = restored_outer_of(&views[i]);
+        assert_outer_inside(&outers[i], &area);
+    }
+    assert_origins_distinct(outers, 3);
+
+    server->focused_view = NULL;
+    for (size_t i = 0; i < 3; i++) {
+        views[i].xdg_toplevel = NULL;
+        drop_view(server, ws, &views[i]);
+    }
+}
+
+/*
  * 覆盖三条退出路径的其余两条 + 非平铺成员保护：
  *   1. woodland_workspace_move_view：scrolling 屏幕外窗口迁入 stacking 工作区，
  *      以及 stacking → scrolling → stacking 跨工作区往返还原原几何；
@@ -1488,6 +1576,8 @@ int main(void)
     test_scrolling_to_stacking_offscreen_recovery(&server, ws, wo1);
     test_stacking_roundtrip_preserves_float_geometry(&server, ws, wo1);
     test_monocle_to_stacking_fans_out_unsaved(&server, ws);
+    test_monocle_many_windows_cascade_distinct(&server, ws);
+    test_detached_output_switch_to_stacking_recovers_on_rebind(&server, ws);
     test_single_view_exit_to_floating(&server, group);
     test_scrolling_to_stacking_multi_output_stays_on_workspace_output(&server, ws, wo1);
 

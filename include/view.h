@@ -231,8 +231,10 @@ struct woodland_view {
         double pos_frac_y;
         int content_width;
         int content_height;
+        struct wlr_box pending_tiled_box;
         bool has_pos;
         bool has_size;
+        bool pending_restore;
     } layout_float_restore;
     /* 所属输出位掩码（labwc 同款差量闸门，只有跨屏才触发 view_changed 与 enter/leave） */
     uint64_t outputs;
