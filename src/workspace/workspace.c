@@ -727,6 +727,10 @@ void woodland_workspace_move_view(struct woodland_view *view,
         woodland_layout_remove(&from->layout, view);
     }
     view->workspace = target;
+    if (view->layout_float_restore.pending_restore &&
+        woodland_layout_mode(&target->layout) == WOODLAND_LAYOUT_STACKING) {
+        target->layout.has_pending_float_restore = true;
+    }
     if (view->scene_tree && target->tree) {
         wlr_scene_node_reparent(woodland_view_root_node(view), target->tree);
     }

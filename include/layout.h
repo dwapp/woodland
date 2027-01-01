@@ -86,6 +86,9 @@ struct woodland_layout {
     double scroll_offset;                // 视口左缘相对第一列左缘的偏移（布局坐标）
     bool scroll_to_focus;                // arrange 时是否把焦点列滚进视口
 
+    /* 输出不可用时切回 stacking 留下的待恢复标记，输出重绑/可用后在 arrange 补齐。 */
+    bool has_pending_float_restore;
+
     /*
      * 布局版本号：任何结构变化（增删成员、改比例、切模式）都自增。
      * 调用方据此判断"要不要重新 arrange"，避免无谓地给客户端发 configure。
