@@ -37,7 +37,7 @@
 #include <wlr/util/log.h>
 
 #include "dock_preview.h"
-#include "focus.h"
+#include "action.h"
 #include "icon.h"
 #include "output.h"
 #include "scene.h"
@@ -957,7 +957,12 @@ bool woodland_dock_preview_handle_button(struct woodland_dock_preview *dp, uint3
     }
     int idx = dp_hit_row(dp, lx, ly);
     if (idx == press_row && idx >= 0 && idx < dp->row_count && dp->rows[idx].view) {
-        woodland_focus_view(dp->rows[idx].view, true);
+        struct woodland_action_request req = {
+            .action = WOODLAND_ACTION_FOCUS,
+            .source = WOODLAND_ACTION_SOURCE_FOREIGN_TOPLEVEL,
+            .view = dp->rows[idx].view,
+        };
+        (void)woodland_action_run(dp->server, &req);
     }
     return true;
 }
