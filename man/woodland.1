@@ -1,0 +1,125 @@
+.\" SPDX-License-Identifier: GPL-2.0-only
+.TH WOODLAND 1 "2027-01-01" "woodland" "用户命令"
+.SH 名称
+.B woodland
+\- 纯 C + wlroots 的轻量 Wayland 合成器
+.SH 描述
+.B woodland
+是一个单体结构的通用轻量 Wayland 合成器：支持 xdg-shell 窗口管理（浮动/平铺布局、
+贴边吸附、工作区）、layer-shell 桌面壳体组件、服务端装饰（SSD 标题栏）与基于
+scenefx 的朴素特效（模糊/圆角/阴影，需构建时启用 effects）。
+面向常规单用户、运行在用户 session 内。
+.PP
+合成器在
+.B $XDG_RUNTIME_DIR/woodland-<socket>.sock
+上开一个调试 socket，路径导出在环境变量
+.B WOODLAND_IPC
+中。默认只读；启动加
+.B --debug-ctl
+后开放写命令。用
+.B wctl(1)
+查询与操控，详见
+.BR wctl (1)。
+.SH 选项
+.TP
+.BI \-s " 命令"
+合成器就绪后执行该启动命令（如拉起面板/壁纸）。
+.TP
+.BI \-c " 文件"
+指定配置文件，默认按搜索顺序取第一个存在的：
+.B $XDG_CONFIG_HOME/woodland/config.toml
+→
+.B ~/.config/woodland/config.toml
+→
+.B $XDG_CONFIG_DIRS/woodland/config.toml。
+.TP
+.BI \-p " 策略"
+新窗口摆位策略：\fBcascade\fR（默认，层叠偏移）、\fBcenter\fR（居中）、
+\fBcursor\fR（跟随光标）、\fBautoplace\fR（自动寻找空位）。
+.TP
+.BI \-S " socket 名"
+固定 Wayland socket 名（位于 $XDG_RUNTIME_DIR 下）；经 systemd socket
+activation 启动时忽略。
+.TP
+.B \-\-self\-check
+每次状态变化后运行不变量断言（失败记日志，不致命）。
+.TP
+.B \-\-trace
+保留最近 4096 条状态变更决策在环形缓冲中，用
+.B wctl get_trace
+导出。
+.TP
+.B \-\-no\-shortcut\-client
+不自动启动
+.BR woodland-shortcutd (1)。
+非 DDE session 通常由它注册默认全局快捷键；DDE session 从不启动它。
+.TP
+.B \-\-debug\-ctl
+在调试 socket 上开放写命令（focus/move/resize/close/workspace/指针与按键注入等）。
+默认关闭：socket 只读。
+.TP
+.BR \-v ", " \-\-version
+显示版本、构建选项与编译器信息。
+.TP
+.BR \-h ", " \-\-help
+显示帮助。
+.SH 配置文件
+.TP
+.B ~/.config/woodland/config.toml
+主配置（可用 \fB\-c\fR 换路径）。含动画、特效、摆位等；可用
+.B wctl get_config
+查看运行时值，
+.B wctl reload_config
+热重载。
+.TP
+.B ~/.config/woodland/appearance.json
+外观持久化（主题色/字体/光标等），会话级只读权威。
+.TP
+.B ~/.config/woodland/outputs.json \fR与\fB ~/.config/woodland/output-uuids.json
+多输出布局持久化（位置/缩放/模式）；uuid 单独存于 output-uuids.json。
+.TP
+.B ~/.config/woodland/shortcuts.toml
+\fBwoodland-shortcutd(1)\fR 的键位配置，用
+.B woodland-shortcutd --print-default-config
+导出内置默认值。
+.SH 快捷键
+合成器本体
+.B 没有任何内置键位表
+：全部全局快捷键由
+.BR woodland-shortcutd (1)
+经 treeland-shortcut-manager 协议注册。
+.SH 会话集成
+核心仓库只产出合成器二进制，不安装任何 session 入口：
+.TP
+DDE
+需另装 woodland-dde-session（登录管理器入口与 systemd user unit）与
+woodland-dde-lock（锁屏集成）。
+.TP
+Quickshell / 其他壳体
+不提供 session，由用户自行编写入口；
+仓库示例见安装后的
+.B share/doc/woodland/examples/
+或源码树
+.BR examples/ 。
+.SH 环境变量
+.TP
+.B WOODLAND_IPC
+调试 socket 路径，由合成器启动后导出；\fBwctl(1)\fR 据此连接。
+.TP
+.B WOODLAND_SHORTCUTD
+合成器据此定位 shortcut 客户端可执行文件；设为 \fBoff\fR 或空则不启动。
+.TP
+.B WAYLAND_DISPLAY
+Wayland 显示；shortcutd 等客户端据此连接合成器。
+.SH 诊断
+.B wctl get_tree | jq
+查看完整合成器状态；\fBdump_scene\fR 看场景图（排查遮挡/不可见）；
+\fBself_check\fR 看不变量；\fB--trace\fR + \fBget_trace\fR 排查决策因果。
+.SH 另见
+.BR wctl (1),
+.BR woodland-shortcutd (1)
+.PP
+完整文档与开发者指南见源码仓库
+.B README.md
+与
+.BR docs/ 。

@@ -1,0 +1,46 @@
+.\" SPDX-License-Identifier: GPL-2.0-only
+.TH WOODLAND-SHORTCUTD 1 "2027-01-01" "woodland" "用户命令"
+.SH 名称
+.B woodland-shortcutd
+\- woodland 全局快捷键客户端守护进程
+.SH 描述
+.B woodland-shortcutd
+作为独立的 Wayland 客户端运行，经 treeland-shortcut-manager 协议向
+.BR woodland (1)
+注册全局快捷键并在命中时执行动作。合成器本体没有内置键位表——全部默认键位
+（如 Alt+Tab 窗口切换、Super 组合等）都由本守护进程注册；非 DDE session 下
+合成器默认自动启动它（可用
+.B woodland --no-shortcut-client
+禁用），DDE session 从不启动。
+.SH 选项
+.TP
+.BI \-c ", " \-\-config " 路径"
+键位配置文件，默认
+.BR $XDG_CONFIG_HOME/woodland/shortcuts.toml 。
+.TP
+.BR \-n ", " \-\-dry\-run
+只解析配置并打印，不连接合成器。
+.TP
+.B \-\-print\-default\-config
+打印内置默认键位（可直接保存为 shortcuts.toml 使用）。
+.TP
+.BR \-v ", " \-\-verbose
+把每条注册、每次命中、每次重载打到 stderr。
+.TP
+.BR \-h ", " \-\-help
+显示帮助。
+.SH 环境变量
+.TP
+.B WOODLAND_SHORTCUTD
+合成器据此寻找本程序的可执行路径；设为 \fBoff\fR 或 \fB0\fR 则合成器不启动它。
+注意它是指向二进制的路径，不是开关（设成 \fBon\fR/1 会被当成路径覆盖）。
+.TP
+.B WAYLAND_DISPLAY
+要连接的合成器。
+.SH 文件
+.TP
+.B ~/.config/woodland/shortcuts.toml
+默认键位配置；修改后守护进程会自动重载。
+.SH 另见
+.BR woodland (1),
+.BR wctl (1)
