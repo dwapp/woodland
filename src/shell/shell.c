@@ -128,6 +128,7 @@ void woodland_view_request_size(struct woodland_view *view, int width, int heigh
         if (!xsurface) {
             return;
         }
+        view->xwl_scale_pending = false;
         /* X11 没有"尺寸由客户端决定"的语义，必须给出具体值。
          * 位置用布局坐标直接当 root 坐标发出去：单输出（布局原点 0,0）下等价，
          * 多输出时 X11 客户端看到的是同一坐标系，暂不做输出内部偏移换算。 */
