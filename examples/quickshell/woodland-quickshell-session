@@ -81,7 +81,9 @@ if [ "$use_systemd" -eq 1 ]; then
 	else
 		import_env="systemctl --user import-environment $env_vars >/dev/null 2>&1"
 	fi
-	startup_cmd="if $import_env && systemctl --user start --no-block woodland-session.target >/dev/null 2>&1; then :; else $ime_fallback; fi"
+	# Do not use --no-block: systemctl waits for the target and its
+	# xdg-desktop-autostart dependency before the shell is launched.
+	startup_cmd="if $import_env && systemctl --user start woodland-session.target >/dev/null 2>&1; then :; else $ime_fallback; fi"
 elif [ "$start_ime" -eq 1 ]; then
 	# Without the systemd session target, fall back to starting fcitx5
 	# alongside the shell when it is available.
