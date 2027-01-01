@@ -29,6 +29,8 @@ static bool opt_log_keys = false;
 static uint32_t opt_color = 0xFF333333;
 static bool opt_has_popup = false;
 static uint32_t opt_popup_color = 0xFF2060F0;
+static int opt_popup_x = 20;
+static int opt_popup_y = 20;
 static bool opt_has_nested_popup = false;
 static uint32_t opt_nested_popup_color = 0xFFF0D010;
 static bool opt_popup_on_usr1 = false;
@@ -383,6 +385,9 @@ int main(int argc, char *argv[])
         } else if (strcmp(argv[i], "--popup-color") == 0 && i + 1 < argc) {
             opt_has_popup = true;
             opt_popup_color = 0xFF000000u | ((uint32_t)strtoul(argv[++i], NULL, 16) & 0xFFFFFFu);
+        } else if (strcmp(argv[i], "--popup-pos") == 0 && i + 2 < argc) {
+            opt_popup_x = atoi(argv[++i]);
+            opt_popup_y = atoi(argv[++i]);
         } else if (strcmp(argv[i], "--nested-popup-color") == 0 && i + 1 < argc) {
             opt_has_nested_popup = true;
             opt_nested_popup_color =
@@ -453,7 +458,7 @@ int main(int argc, char *argv[])
     struct popup_state pop2 = {0};
     bool popups_created = false;
     if (opt_has_popup && !opt_popup_on_usr1) {
-        if (!create_popup(&pop1, xdg_surface, 20, 20, 80, 80, opt_popup_color)) {
+        if (!create_popup(&pop1, xdg_surface, opt_popup_x, opt_popup_y, 80, 80, opt_popup_color)) {
             return 1;
         }
         if (opt_has_nested_popup &&
@@ -471,7 +476,8 @@ int main(int argc, char *argv[])
             continue;
         }
         if (opt_has_popup && usr1_received && !popups_created) {
-            if (!create_popup(&pop1, xdg_surface, 20, 20, 80, 80, opt_popup_color)) {
+            if (!create_popup(&pop1, xdg_surface, opt_popup_x, opt_popup_y, 80, 80,
+                              opt_popup_color)) {
                 return 1;
             }
             if (opt_has_nested_popup &&
@@ -511,6 +517,9 @@ int main(int argc, char *argv[])
                 wl_display_dispatch_pending(display) < 0) {
                 break;
             }
+        } else if (fds[0].revents & (POLLHUP | POLLERR | POLLNVAL)) {
+            wl_display_cancel_read(display);
+            break;
         } else {
             wl_display_cancel_read(display);
         }

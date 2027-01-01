@@ -669,6 +669,7 @@ static void xwl_commit(struct wl_listener *listener, void *data) {
     struct woodland_view *view = wl_container_of(listener, view, commit);
     /* 注册在 wlr_scene_surface 的 commit 监听之后：它刚把显示尺寸重置成像素尺寸 */
     xwl_rescale_view(view);
+    woodland_capture_view_sync_xwayland(view);
     woodland_view_sync_visuals(view);
     (void)data;
 }
@@ -1712,6 +1713,7 @@ void woodland_xwayland_view_update_scale_filter(struct woodland_view *view) {
     if (xwl_rescale_view(view) && view->mapped) {
         woodland_view_sync_visuals(view);
     }
+    woodland_capture_view_sync_xwayland(view);
     /* 拖动结束或 wctl move 挪动窗口后，把最终布局坐标同步给 X11 侧，
      * 防止应用内右键菜单 / 下拉列表仍按旧位置弹出。 */
     if (view->mapped && view->server && !view->server->grabbed_view &&

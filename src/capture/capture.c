@@ -17,6 +17,7 @@
 #endif
 
 #include "capture.h"
+#include "session_lock.h"
 #include "view.h"
 #include "woodland.h"
 
@@ -26,6 +27,36 @@ struct capture_session_watch {
     struct woodland_view *view;
     struct wl_listener destroy;
 };
+
+static bool capture_is_locked(const struct woodland_server *server) {
+    return server && server->session_lock && server->session_lock->locked;
+}
+
+/* 经 output->events.damage 失效场景上的私有捕获输出：同时填充 damage_ring
+ * 与 pending_commit_damage，确保源重新执行 source_render() 并重算 extents
+ * （popup 扩出原输出边界时，popup 自身 damage 落不到旧输出范围内）。 */
+static void capture_damage_scene_outputs(struct wlr_scene *scene) {
+    if (!scene || !scene->outputs.next) {
+        return;
+    }
+    struct wlr_scene_output *scene_output;
+    wl_list_for_each(scene_output, &scene->outputs, link) {
+        struct wlr_output *wlr_output = scene_output->output;
+        if (!wlr_output) {
+            continue;
+        }
+        int dw = wlr_output->width > 0 ? wlr_output->width : 1;
+        int dh = wlr_output->height > 0 ? wlr_output->height : 1;
+        pixman_region32_t damage;
+        pixman_region32_init_rect(&damage, 0, 0, dw, dh);
+        struct wlr_output_event_damage event = {
+            .output = wlr_output,
+            .damage = &damage,
+        };
+        wl_signal_emit_mutable(&wlr_output->events.damage, &event);
+        pixman_region32_fini(&damage);
+    }
+}
 
 static void capture_notify_suspended(struct woodland_view *view) {
     if (!view || view->destroying || !view->server) {
@@ -57,13 +88,23 @@ static void handle_capture_session_destroy(struct wl_listener *listener, void *d
 static struct woodland_view *capture_find_view_by_source(
     struct woodland_server *server,
     struct wlr_ext_image_capture_source_v1 *source) {
-    if (!server || !source || !server->views.next) {
+    if (!server || !source) {
         return NULL;
     }
     struct woodland_view *view;
-    wl_list_for_each(view, &server->views, link) {
-        if (view->capture_source == source) {
-            return view;
+    /* 优先查独立于 mapped 状态的 capture_views，避免 XDG unmap 后漏记会话 */
+    if (server->capture_views.next) {
+        wl_list_for_each(view, &server->capture_views, capture_link) {
+            if (view->capture_source == source) {
+                return view;
+            }
+        }
+    }
+    if (server->views.next) {
+        wl_list_for_each(view, &server->views, link) {
+            if (view->capture_source == source) {
+                return view;
+            }
         }
     }
     return NULL;
@@ -102,11 +143,46 @@ static void handle_image_copy_new_session(struct wl_listener *listener, void *da
     }
 }
 
+static void handle_capture_lock_changed(struct wl_listener *listener, void *data) {
+    struct woodland_server *server =
+        wl_container_of(listener, server, capture_lock_changed);
+    (void)data;
+    if (!capture_is_locked(server) || !server->capture_views.next) {
+        return;
+    }
+
+    /* 锁屏生效时立即撤销所有普通窗口的隔离捕获场景与源，阻止既有会话继续
+     * 获取窗口画面（session lock 表面不在 capture_scene 内）。 */
+    struct woodland_view *view, *tmp;
+    wl_list_for_each_safe(view, tmp, &server->capture_views, capture_link) {
+        if (view->tag_kind != WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY) {
+            woodland_capture_view_finish(view);
+        }
+    }
+}
+
 static void handle_capture_tree_destroy(struct wl_listener *listener, void *data) {
     struct woodland_view *view =
         wl_container_of(listener, view, capture_tree_destroy);
     wl_list_remove(&view->capture_tree_destroy.link);
     view->capture_tree = NULL;
+    (void)data;
+}
+
+static void handle_capture_surface_destroy(struct wl_listener *listener, void *data) {
+    struct woodland_view *view =
+        wl_container_of(listener, view, capture_surface_destroy);
+    wl_list_remove(&view->capture_surface_destroy.link);
+    wl_list_remove(&view->capture_surface_commit.link);
+    view->capture_surface = NULL;
+    (void)data;
+}
+
+static void handle_capture_surface_commit(struct wl_listener *listener, void *data) {
+    struct woodland_view *view =
+        wl_container_of(listener, view, capture_surface_commit);
+    /* 注册在 wlr_scene_surface 的 commit 监听之后，覆盖它重置回原始像素尺寸的 dst_size */
+    woodland_capture_view_sync_xwayland(view);
     (void)data;
 }
 
@@ -122,29 +198,80 @@ static void handle_capture_source_destroy(struct wl_listener *listener, void *da
 
 struct capture_popup_mirror {
     struct wlr_addon addon; /* 挂在 popup->base->surface->addons，owner = view->capture_scene */
+    struct woodland_view *view;
+    struct wlr_scene *scene;
+    struct wlr_xdg_popup *popup;
     struct wlr_scene_tree *tree;
+    struct wlr_box last_geometry;
     struct wl_listener tree_destroy;
+    struct wl_listener surface_map;
+    struct wl_listener surface_unmap;
+    struct wl_listener surface_commit;
 };
+
+static void capture_popup_mirror_destroy_common(struct capture_popup_mirror *mirror,
+                                                bool destroy_tree) {
+    struct woodland_view *view = mirror->view;
+    struct wlr_scene *scene = mirror->scene;
+    struct wlr_scene_tree *tree = destroy_tree ? mirror->tree : NULL;
+
+    wl_list_remove(&mirror->tree_destroy.link);
+    wl_list_remove(&mirror->surface_map.link);
+    wl_list_remove(&mirror->surface_unmap.link);
+    wl_list_remove(&mirror->surface_commit.link);
+    wlr_addon_finish(&mirror->addon);
+    free(mirror);
+
+    if (tree) {
+        wlr_scene_node_destroy(&tree->node);
+    }
+    if (view && view->capture_scene == scene) {
+        capture_damage_scene_outputs(scene);
+    }
+}
 
 static void handle_capture_popup_tree_destroy(struct wl_listener *listener, void *data) {
     struct capture_popup_mirror *mirror =
         wl_container_of(listener, mirror, tree_destroy);
-    wl_list_remove(&mirror->tree_destroy.link);
-    wlr_addon_finish(&mirror->addon);
-    free(mirror);
+    capture_popup_mirror_destroy_common(mirror, false);
     (void)data;
 }
 
 static void handle_capture_popup_addon_destroy(struct wlr_addon *addon) {
     struct capture_popup_mirror *mirror =
         wl_container_of(addon, mirror, addon);
-    struct wlr_scene_tree *tree = mirror->tree;
-    wl_list_remove(&mirror->tree_destroy.link);
-    wlr_addon_finish(&mirror->addon);
-    free(mirror);
-    if (tree) {
-        wlr_scene_node_destroy(&tree->node);
+    capture_popup_mirror_destroy_common(mirror, true);
+}
+
+static void handle_capture_popup_map(struct wl_listener *listener, void *data) {
+    struct capture_popup_mirror *mirror =
+        wl_container_of(listener, mirror, surface_map);
+    if (mirror->popup) {
+        mirror->last_geometry = mirror->popup->current.geometry;
     }
+    capture_damage_scene_outputs(mirror->scene);
+    (void)data;
+}
+
+static void handle_capture_popup_unmap(struct wl_listener *listener, void *data) {
+    struct capture_popup_mirror *mirror =
+        wl_container_of(listener, mirror, surface_unmap);
+    capture_damage_scene_outputs(mirror->scene);
+    (void)data;
+}
+
+static void handle_capture_popup_commit(struct wl_listener *listener, void *data) {
+    struct capture_popup_mirror *mirror =
+        wl_container_of(listener, mirror, surface_commit);
+    if (!mirror->popup) {
+        return;
+    }
+    struct wlr_box geom = mirror->popup->current.geometry;
+    if (!wlr_box_equal(&mirror->last_geometry, &geom)) {
+        mirror->last_geometry = geom;
+        capture_damage_scene_outputs(mirror->scene);
+    }
+    (void)data;
 }
 
 static const struct wlr_addon_interface capture_popup_addon_impl = {
@@ -206,6 +333,10 @@ void woodland_capture_popup_attach(struct woodland_view *view,
         return;
     }
 
+    mirror->view = view;
+    mirror->scene = view->capture_scene;
+    mirror->popup = popup;
+    mirror->last_geometry = popup->current.geometry;
     mirror->tree = wlr_scene_xdg_surface_create(parent_tree, popup->base);
     if (!mirror->tree) {
         free(mirror);
@@ -218,6 +349,23 @@ void woodland_capture_popup_attach(struct woodland_view *view,
                               &mirror->tree->node.events.destroy,
                               handle_capture_popup_tree_destroy,
                               "capture.popup_tree_destroy");
+    /* 注册在 wlr_scene_xdg_surface_create 之后，确保 wlroots 先更新节点启用与位置 */
+    woodland_listener_connect(&mirror->surface_map,
+                              &popup->base->surface->events.map,
+                              handle_capture_popup_map,
+                              "capture.popup_map");
+    woodland_listener_connect(&mirror->surface_unmap,
+                              &popup->base->surface->events.unmap,
+                              handle_capture_popup_unmap,
+                              "capture.popup_unmap");
+    woodland_listener_connect(&mirror->surface_commit,
+                              &popup->base->surface->events.commit,
+                              handle_capture_popup_commit,
+                              "capture.popup_commit");
+
+    if (popup->base->surface->mapped) {
+        capture_damage_scene_outputs(view->capture_scene);
+    }
 }
 
 static void capture_attach_existing_popups(struct woodland_view *view,
@@ -225,8 +373,10 @@ static void capture_attach_existing_popups(struct woodland_view *view,
     if (!view || !xdg_surface || !xdg_surface->popups.next) {
         return;
     }
+    /* wlroots 向 parent->popups 头部插入新 popup（新→旧）；反向遍历才能让
+     * 先打开的镜像在下、后打开的重叠兄弟镜像在上，与桌面 z 序一致。 */
     struct wlr_xdg_popup *popup;
-    wl_list_for_each(popup, &xdg_surface->popups, link) {
+    wl_list_for_each_reverse(popup, &xdg_surface->popups, link) {
         woodland_capture_popup_attach(view, popup);
         if (popup->base) {
             capture_attach_existing_popups(view, popup->base);
@@ -243,6 +393,26 @@ void woodland_capture_view_sync_clip(struct woodland_view *view) {
     wlr_scene_subsurface_tree_set_clip(&view->capture_tree->node, &clip);
 }
 
+void woodland_capture_view_sync_xwayland(struct woodland_view *view) {
+#if WOODLAND_HAVE_XWAYLAND
+    if (!view || view->type != WOODLAND_VIEW_XWAYLAND ||
+        !view->capture_surface || !view->capture_surface->buffer ||
+        !view->scene_surface || !view->scene_surface->buffer) {
+        return;
+    }
+    struct wlr_scene_buffer *src = view->scene_surface->buffer;
+    struct wlr_scene_buffer *dst = view->capture_surface->buffer;
+    if (dst->dst_width != src->dst_width || dst->dst_height != src->dst_height) {
+        wlr_scene_buffer_set_dest_size(dst, src->dst_width, src->dst_height);
+    }
+    if (dst->filter_mode != src->filter_mode) {
+        wlr_scene_buffer_set_filter_mode(dst, src->filter_mode);
+    }
+#else
+    (void)view;
+#endif
+}
+
 static bool capture_attach_view_tree(struct woodland_view *view) {
     if (!view || !view->capture_scene) {
         return false;
@@ -255,31 +425,40 @@ static bool capture_attach_view_tree(struct woodland_view *view) {
         }
         view->capture_tree = wlr_scene_xdg_surface_create(
             &view->capture_scene->tree, view->xdg_toplevel->base);
+        if (!view->capture_tree) {
+            return false;
+        }
+        woodland_listener_connect(&view->capture_tree_destroy,
+                                  &view->capture_tree->node.events.destroy,
+                                  handle_capture_tree_destroy,
+                                  "capture.tree_destroy");
+        woodland_capture_view_sync_clip(view);
+        capture_attach_existing_popups(view, view->xdg_toplevel->base);
+        return true;
 #if WOODLAND_HAVE_XWAYLAND
     } else if (view->type == WOODLAND_VIEW_XWAYLAND) {
         if (!view->xwayland_surface || !view->xwayland_surface->surface) {
             return false;
         }
-        view->capture_tree = wlr_scene_subsurface_tree_create(
+        view->capture_surface = wlr_scene_surface_create(
             &view->capture_scene->tree, view->xwayland_surface->surface);
+        if (!view->capture_surface || !view->capture_surface->buffer) {
+            return false;
+        }
+        woodland_listener_connect(&view->capture_surface_destroy,
+                                  &view->capture_surface->buffer->node.events.destroy,
+                                  handle_capture_surface_destroy,
+                                  "capture.surface_destroy");
+        woodland_listener_connect(&view->capture_surface_commit,
+                                  &view->xwayland_surface->surface->events.commit,
+                                  handle_capture_surface_commit,
+                                  "capture.surface_commit");
+        woodland_capture_view_sync_xwayland(view);
+        return true;
 #endif
-    } else {
-        return false;
     }
 
-    if (!view->capture_tree) {
-        return false;
-    }
-
-    woodland_listener_connect(&view->capture_tree_destroy,
-                              &view->capture_tree->node.events.destroy,
-                              handle_capture_tree_destroy,
-                              "capture.tree_destroy");
-    woodland_capture_view_sync_clip(view);
-    if (view->type == WOODLAND_VIEW_XDG) {
-        capture_attach_existing_popups(view, view->xdg_toplevel->base);
-    }
-    return true;
+    return false;
 }
 
 static bool capture_ensure_scene(struct woodland_view *view) {
@@ -287,7 +466,7 @@ static bool capture_ensure_scene(struct woodland_view *view) {
         return false;
     }
     if (view->capture_scene) {
-        if (view->capture_tree) {
+        if (view->capture_tree || view->capture_surface) {
             return true;
         }
         return capture_attach_view_tree(view);
@@ -304,6 +483,10 @@ static bool capture_ensure_scene(struct woodland_view *view) {
         wlr_scene_node_destroy(&view->capture_scene->tree.node);
         view->capture_scene = NULL;
         return false;
+    }
+    if (view->server && view->server->capture_views.next &&
+        !view->capture_link.prev) {
+        wl_list_insert(&view->server->capture_views, &view->capture_link);
     }
     return true;
 }
@@ -349,6 +532,14 @@ static void handle_toplevel_capture_request(struct wl_listener *listener, void *
         return;
     }
 
+    if (capture_is_locked(server) &&
+        view->tag_kind != WOODLAND_VIEW_TAG_PRIVILEGED_OVERLAY) {
+        wlr_log(WLR_DEBUG, "rejecting toplevel capture request while session is locked");
+        wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request_accept(
+            request, NULL);
+        return;
+    }
+
     bool created_scene = (view->capture_scene == NULL);
     if (!capture_ensure_scene(view)) {
         wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request_accept(
@@ -384,6 +575,8 @@ static void handle_toplevel_capture_request(struct wl_listener *listener, void *
 
 bool woodland_capture_init(struct woodland_server *server) {
     wl_list_init(&server->capture_sessions);
+    wl_list_init(&server->capture_views);
+    wl_list_init(&server->capture_lock_changed.link);
 
     /* wlr_screencopy_v1 不提供事件：客户端 attach 缓冲后锁住输出的
      * attach_render 并请求一帧，我们的帧回调正常渲染提交，wlroots 在
@@ -428,6 +621,12 @@ bool woodland_capture_init(struct woodland_server *server) {
                               &server->image_copy_capture_manager->events.new_session,
                               handle_image_copy_new_session, "capture.new_session");
 
+    if (server->session_lock) {
+        woodland_listener_connect(&server->capture_lock_changed,
+                                  &server->session_lock->lock_changed,
+                                  handle_capture_lock_changed, "capture.lock_changed");
+    }
+
     return true;
 }
 
@@ -447,6 +646,11 @@ void woodland_capture_finish(struct woodland_server *server) {
         server->image_copy_new_session.link.prev = NULL;
         server->image_copy_new_session.link.next = NULL;
     }
+    if (server->capture_lock_changed.link.prev && server->capture_lock_changed.link.next) {
+        wl_list_remove(&server->capture_lock_changed.link);
+        server->capture_lock_changed.link.prev = NULL;
+        server->capture_lock_changed.link.next = NULL;
+    }
     if (server->capture_sessions.next) {
         struct capture_session_watch *watch, *tmp;
         wl_list_for_each_safe(watch, tmp, &server->capture_sessions, link) {
@@ -458,17 +662,25 @@ void woodland_capture_finish(struct woodland_server *server) {
             free(watch);
         }
     }
+    if (server->capture_views.next) {
+        struct woodland_view *view, *tmp;
+        wl_list_for_each_safe(view, tmp, &server->capture_views, capture_link) {
+            wl_list_remove(&view->capture_link);
+            view->capture_link.prev = NULL;
+            view->capture_link.next = NULL;
+        }
+    }
 }
 
 bool woodland_capture_reinit_render(struct woodland_server *server,
                                     struct wlr_allocator *allocator,
                                     struct wlr_renderer *renderer) {
-    if (!server || !allocator || !renderer || !server->views.next) {
+    if (!server || !allocator || !renderer || !server->capture_views.next) {
         return true;
     }
 
     struct woodland_view *view;
-    wl_list_for_each(view, &server->views, link) {
+    wl_list_for_each(view, &server->capture_views, capture_link) {
         if (!view->capture_scene || !view->capture_scene->outputs.next) {
             continue;
         }
@@ -483,19 +695,8 @@ bool woodland_capture_reinit_render(struct woodland_server *server,
                         wlr_output->name);
                 return false;
             }
-            /* 与 src/output/output.c 保持一致：通过 damage 事件同时填充
-             * damage_ring 与 pending_commit_damage，让静止窗口的活跃会话
-             * 在恢复后立即收到新 renderer 渲染的一帧。 */
-            pixman_region32_t damage;
-            pixman_region32_init_rect(&damage, 0, 0,
-                                      wlr_output->width, wlr_output->height);
-            struct wlr_output_event_damage event = {
-                .output = wlr_output,
-                .damage = &damage,
-            };
-            wl_signal_emit_mutable(&wlr_output->events.damage, &event);
-            pixman_region32_fini(&damage);
         }
+        capture_damage_scene_outputs(view->capture_scene);
     }
     return true;
 }
@@ -504,9 +705,19 @@ void woodland_capture_view_finish(struct woodland_view *view) {
     if (!view) {
         return;
     }
+    if (view->capture_link.prev) {
+        wl_list_remove(&view->capture_link);
+        view->capture_link.prev = NULL;
+        view->capture_link.next = NULL;
+    }
     if (view->capture_tree) {
         wl_list_remove(&view->capture_tree_destroy.link);
         view->capture_tree = NULL;
+    }
+    if (view->capture_surface) {
+        wl_list_remove(&view->capture_surface_destroy.link);
+        wl_list_remove(&view->capture_surface_commit.link);
+        view->capture_surface = NULL;
     }
     if (view->capture_source) {
         wl_list_remove(&view->capture_source_destroy.link);
@@ -515,7 +726,8 @@ void woodland_capture_view_finish(struct woodland_view *view) {
     if (view->capture_scene) {
         struct wlr_scene *scene = view->capture_scene;
         view->capture_scene = NULL;
-        /* 销毁根节点会级联销毁挂在其上的 capture_source 与 capture_tree */
+        /* 销毁根节点会级联销毁挂在其上的 capture_source、capture_tree、
+         * capture_surface 以及 popup 镜像。 */
         wlr_scene_node_destroy(&scene->tree.node);
     }
     if (view->server && view->server->capture_sessions.next) {
