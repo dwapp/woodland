@@ -156,6 +156,15 @@ check_allowed_includes src/geometry \
     "geometry 是纯计算叶子层，只吃 wlr_box；运行时状态留在 shell/placement.c" \
     '"geometry\.h"|<(stdbool|stddef|stdint|limits|stdlib|string|math)\.h>|<wlr/util/(box|edges)\.h>'
 
+# layout_calc 是零依赖纯算术叶子层（同 rules_lib / geometry_lib）：源码与公共头
+# 只允许白名单内的头文件，运行时状态留在 src/layout/。
+check_allowed_includes include/layout_calc.h \
+    "layout_calc 是纯算术叶子层，只吃 wlr_box 与标量；成员表与 apply 留在 src/layout/" \
+    '<(stdbool|stddef|stdint)\.h>|<wlr/util/(box|edges)\.h>'
+check_allowed_includes src/layout_calc \
+    "layout_calc 是纯算术叶子层，只吃 wlr_box 与标量；成员表与 apply 留在 src/layout/" \
+    '"layout_calc\.h"|<(stdbool|stddef|stdint|stdlib|limits|math)\.h>|<wlr/util/(box|edges)\.h>'
+
 # meson_block <file> <libvar>：按括号深度截出 "<libvar> = static_library(...)" 整块。
 #
 # 不能用 `sed -n '/A/,/^)/p'`：本仓的 link_with 行以 `])` 收在同一行，没有任何

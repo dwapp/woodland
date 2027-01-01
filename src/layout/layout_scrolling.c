@@ -26,28 +26,11 @@
 
 #include <wlr/util/edges.h>
 
+#include "layout_calc.h"
 #include "layout_internal.h"
 #include "view.h"
 #include "woodland.h"
 #include "workspace.h"
-
-/* 列与列之间的间隙（px）。 */
-#define SCROLL_GAP 8
-
-/* 列宽占比的安全范围。 */
-#define SCROLL_WIDTH_MIN 0.1
-#define SCROLL_WIDTH_MAX 1.0
-
-static double clamp_column_width(double f)
-{
-    if (f < SCROLL_WIDTH_MIN) {
-        return SCROLL_WIDTH_MIN;
-    }
-    if (f > SCROLL_WIDTH_MAX) {
-        return SCROLL_WIDTH_MAX;
-    }
-    return f;
-}
 
 /* 成员表里第 column 列的成员，按成员表顺序收集；返回收集到的个数。 */
 static size_t collect_column(struct woodland_layout *layout, int column,
@@ -103,68 +86,30 @@ static void arrange_column(struct woodland_layout *layout, int column, int colum
         return;
     }
     struct woodland_layout_member **rows = calloc(n, sizeof(*rows));
-    double *effective = calloc(n, sizeof(*effective));
-    if (!rows || !effective) {
+    double *weights = calloc(n, sizeof(*weights));
+    struct wlr_box *boxes = calloc(n, sizeof(*boxes));
+    if (!rows || !weights || !boxes) {
         free(rows);
-        free(effective);
+        free(weights);
+        free(boxes);
         return;
     }
     collect_column(layout, column, rows, n);
-    double total = 0.0;
-    size_t counted = 0;
     for (size_t i = 0; i < n; i++) {
-        if (rows[i]->weight > 0.0) {
-            total += rows[i]->weight;
-            counted++;
-        }
+        weights[i] = rows[i]->weight;
     }
-    if (total <= 0.0) {
-        for (size_t i = 0; i < n; i++) {
-            effective[i] = 1.0;
-        }
-        total = (double)n;
-    } else {
-        double average = total / (double)counted;
-        for (size_t i = 0; i < n; i++) {
-            if (rows[i]->weight > 0.0) {
-                effective[i] = rows[i]->weight;
-            } else {
-                effective[i] = average;
-                total += average;
-            }
-        }
+    if (!woodland_layout_calc_split_rows(col_box, weights, n, gap, boxes)) {
+        free(rows);
+        free(weights);
+        free(boxes);
+        return;
     }
 
-    int avail = col_box->height - gap * (int)(n - 1);
-    if (avail < (int)n) {
-        avail = (int)n;
-    }
-
-    int y = col_box->y;
-    int used = 0;
     for (size_t i = 0; i < n; i++) {
-        int h = (int)((double)avail * effective[i] / total);
-        if (i + 1 == n) {
-            h = avail - used;
-        }
-        if (h < 1) {
-            h = 1;
-        }
-        struct wlr_box box = {
-            .x = col_box->x,
-            .y = y,
-            .width = col_box->width,
-            .height = h,
-        };
+        struct wlr_box box = boxes[i];
         woodland_layout_clamp(rows[i]->view, &box.width, &box.height);
 
-        uint32_t edges = 0;
-        if (i > 0) {
-            edges |= WLR_EDGE_TOP;
-        }
-        if (i + 1 < n) {
-            edges |= WLR_EDGE_BOTTOM;
-        }
+        uint32_t edges = woodland_layout_calc_row_edges(i, n);
         /*
          * 左右两侧是否"被贴住"取决于这一列外面还有没有邻列：滚动布局里
          * 只有一列时它居中、两侧是空的；多列时左右都有邻居。
@@ -174,12 +119,10 @@ static void arrange_column(struct woodland_layout *layout, int column, int colum
         }
         rows[i]->target = box;
         woodland_layout_apply(rows[i]->view, &box, edges);
-
-        y += h + gap;
-        used += h;
     }
     free(rows);
-    free(effective);
+    free(weights);
+    free(boxes);
 }
 
 /* 焦点所在列；找不到焦点窗口时返回第一列。 */
@@ -217,50 +160,36 @@ static void scrolling_arrange(struct woodland_layout *layout, const struct wlr_b
         return;
     }
 
-    int gap = columns == 1 ? 0 : SCROLL_GAP;
-    int col_w = (int)((double)area->width * clamp_column_width(layout->column_width));
-    if (col_w < 1) {
-        col_w = 1;
-    }
-    /* 单列时按占比缩放后居中，而不是贴左（mango 的 single-client 分支）。 */
-    int focus = focus_column(layout);
-    if (focus >= columns) {
-        focus = columns - 1;
-    }
-
-    /*
-     * 焦点列的 x：scroll_to_focus 时居中，否则按 scroll_offset 从可用区左缘
-     * 推算。左右列再相对焦点列推导，所以列间距恒定。
-     */
-    int focus_x;
-    if (layout->scroll_to_focus) {
-        focus_x = area->x + (area->width - col_w) / 2;
-    } else {
-        focus_x = area->x - (int)layout->scroll_offset;
-    }
-
-    struct wlr_box col_box = {
-        .x = focus_x,
-        .y = area->y,
-        .width = col_w,
-        .height = area->height,
+    struct woodland_layout_scroll_params params = {
+        .column_width = layout->column_width,
+        .scroll_offset = layout->scroll_offset,
+        .scroll_to_focus = layout->scroll_to_focus,
+        .columns = columns,
+        .focus_column = focus_column(layout),
+        .gap = WOODLAND_LAYOUT_SCROLL_GAP,
     };
-    arrange_column(layout, focus, columns, &col_box, gap);
+    struct woodland_layout_scroll_plan plan = {0};
+    if (!woodland_layout_calc_scroll_plan(area, &params, &plan)) {
+        return;
+    }
+
+    struct wlr_box col_box = woodland_layout_calc_scroll_column_box(area, &plan,
+                                                                      plan.focus_column);
+    arrange_column(layout, plan.focus_column, columns, &col_box, plan.gap);
 
     /* 左侧列：从焦点列往左逐列减。 */
-    for (int i = focus - 1; i >= 0; i--) {
-        col_box.x -= gap + col_w;
-        arrange_column(layout, i, columns, &col_box, gap);
+    for (int i = plan.focus_column - 1; i >= 0; i--) {
+        col_box = woodland_layout_calc_scroll_column_box(area, &plan, i);
+        arrange_column(layout, i, columns, &col_box, plan.gap);
     }
     /* 右侧列：从焦点列往右逐列加。 */
-    col_box.x = focus_x;
-    for (int i = focus + 1; i < columns; i++) {
-        col_box.x += gap + col_w;
-        arrange_column(layout, i, columns, &col_box, gap);
+    for (int i = plan.focus_column + 1; i < columns; i++) {
+        col_box = woodland_layout_calc_scroll_column_box(area, &plan, i);
+        arrange_column(layout, i, columns, &col_box, plan.gap);
     }
 
     /* 记下视口偏移，供 get_tree / 后续 arrange 复用。 */
-    layout->scroll_offset = (double)(area->x - focus_x);
+    layout->scroll_offset = plan.scroll_offset;
 }
 
 static struct woodland_view *scrolling_neighbor(struct woodland_layout *layout,
@@ -325,7 +254,7 @@ static struct woodland_view *scrolling_neighbor(struct woodland_layout *layout,
 
 static bool scrolling_resize_primary(struct woodland_layout *layout, double delta)
 {
-    double w = clamp_column_width(layout->column_width + delta);
+    double w = woodland_layout_calc_clamp_column_width(layout->column_width + delta);
     if (w == layout->column_width) {
         return false;
     }

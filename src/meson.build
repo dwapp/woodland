@@ -6,6 +6,8 @@ subdir('rules')
 subdir('output_config')
 # geometry 同样是零依赖纯计算层（摆位/约束/贴边），shell 消费它
 subdir('geometry')
+# layout_calc 是布局纯算术叶子层（行切分/master 两区/scrolling 列定位），shell 消费它
+subdir('layout_calc')
 # ui 只依赖 cairo/wlroots，给 menu / switcher / multitask 等自绘浮层共用
 subdir('ui')
 # trace 只依赖 util，要排在所有会写轨迹的模块之前
