@@ -66,6 +66,30 @@ check_scope_headers() {
     done
 }
 
+# check_allowed_includes <path> <reason> <allowed_ere>
+#
+# 白名单式 include 检查：适用于零依赖纯计算/纯数据叶子模块（同时覆盖源码与公共头）。
+# 捕获所有 #include（包括 "..." 与 <...>），不在白名单内的全部报错。
+check_allowed_includes() {
+    scope="$1"
+    reason="$2"
+    allowed="$3"
+    rules=$((rules + 1))
+    if [ ! -e "$scope" ]; then
+        report_hit "$scope：检查目标不存在，这条规则已失效" ""
+        fail=1
+        return
+    fi
+    hits=$(grep -REn --include='*.c' --include='*.h' \
+        '^[[:space:]]*#[[:space:]]*include([[:space:]]|["<])' "$scope" 2>/dev/null \
+        | grep -Ev "^([^:]+:){1,2}[[:space:]]*#[[:space:]]*include[[:space:]]*($allowed)[[:space:]]*(//.*|/\*.*\*/)?[[:space:]]*$" \
+        || true)
+    if [ -n "$hits" ]; then
+        report_hit "$scope 包含白名单之外的头文件：$reason" "$hits"
+        fail=1
+    fi
+}
+
 # 公共头是真正的传播路径：include/ssd.h 一旦 include protocol.h，所有 include
 # 它的模块就静默继承了整条协议依赖，而 src/ 里的 grep 永远看不到。所以同一批
 # 模块的公开头按同样规则再扫一遍。每个模块算一条规则（include/<dir>.h 与
@@ -115,10 +139,13 @@ check_scope_headers src/ipc/ctl.c \
     "IPC ctl 写命令走 woodland_action_run()" \
     magnifier.h show_desktop.h window_menu.h multitask_view.h window_switcher.h placement.h
 
-# output_config_core 是零依赖纯数据层：不碰 server/output/文件系统相关头。
-check_scope_headers src/output_config \
+# output_config_core 是零依赖纯数据层：源码与公共头都只允许白名单内的头文件。
+check_allowed_includes include/output_config_core.h \
     "output_config_core 是纯数据叶子层；IO 与 wlr_output 访问留在 src/output/output_config.c" \
-    output.h woodland.h output_config.h scene.h util/json.h
+    '<(stdbool|stddef|stdint)\.h>|<wayland-server-protocol\.h>'
+check_allowed_includes src/output_config \
+    "output_config_core 是纯数据叶子层；IO 与 wlr_output 访问留在 src/output/output_config.c" \
+    '"output_config_core\.h"|<(stdbool|stddef|stdint|stdio|stdlib|string|limits)\.h>|<wayland-server-protocol\.h>'
 
 # meson_block <file> <libvar>：按括号深度截出 "<libvar> = static_library(...)" 整块。
 #

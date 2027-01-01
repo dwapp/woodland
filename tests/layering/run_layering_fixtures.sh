@@ -33,6 +33,7 @@ make_tree() {
     printf '// clean\n#include "util/env.h"\n' > "$dir/src/util/env.c"
     printf '// clean\n#include "action.h"\n' > "$dir/src/protocol/shortcut.c"
     printf '// clean\n#include "output_config_core.h"\n' > "$dir/src/output_config/output_config_core.c"
+    printf '// clean\n#include <stdbool.h>\n#include <wayland-server-protocol.h>\n' > "$dir/include/output_config_core.h"
     mkdir -p "$dir/src/ipc"
     printf '// clean\n#include "action.h"\n' > "$dir/src/ipc/ctl.c"
     printf '// clean\n' > "$dir/include/ssd.h"
@@ -138,10 +139,16 @@ make_tree "$WORK/t"
 printf '#include "magnifier.h"\n' >> "$WORK/t/src/ipc/ctl.c"
 expect "ctl include magnifier.h" 1 "src/ipc/ctl.c 不得直接 include" "$WORK/t"
 
-# 9d. output_config_core 纯数据层不得 include output.h
+# 9d. output_config_core 纯数据层白名单（覆盖源码、尖括号与公共头）
 make_tree "$WORK/t"
 printf '#include "output.h"\n' >> "$WORK/t/src/output_config/output_config_core.c"
-expect "output_config_core include output.h" 1 "src/output_config 不得直接 include" "$WORK/t"
+expect "output_config_core include output.h" 1 "src/output_config 包含白名单之外的头文件" "$WORK/t"
+make_tree "$WORK/t"
+printf '#include <output.h>\n' >> "$WORK/t/src/output_config/output_config_core.c"
+expect "output_config_core include <output.h>" 1 "src/output_config 包含白名单之外的头文件" "$WORK/t"
+make_tree "$WORK/t"
+printf '#include "output_config.h"\n' >> "$WORK/t/include/output_config_core.h"
+expect "output_config_core.h include output_config.h" 1 "include/output_config_core.h 包含白名单之外的头文件" "$WORK/t"
 
 # 10. 规则目标消失后必须报"规则失效"，不能静默变绿
 make_tree "$WORK/t"
