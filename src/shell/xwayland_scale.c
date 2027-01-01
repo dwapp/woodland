@@ -391,3 +391,61 @@ size_t woodland_xsettings_encode(uint32_t serial,
     }
     return b.overflow ? 0 : b.len;
 }
+
+static bool xrm_line_is_xft_dpi(const char *line, size_t len)
+{
+    size_t i = 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    if (len - i < 7 || strncmp(line + i, "Xft.dpi", 7) != 0) {
+        return false;
+    }
+    i += 7;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    return i < len && line[i] == ':';
+}
+
+size_t woodland_xrm_merge_dpi(const char *existing, size_t existing_len,
+                              int dpi, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0) {
+        return 0;
+    }
+    size_t pos = 0;
+    if (existing && existing_len > 0) {
+        /* 去掉 X 属性末尾可能携带的 NUL */
+        while (existing_len > 0 && existing[existing_len - 1] == '\0') {
+            existing_len--;
+        }
+        size_t start = 0;
+        while (start < existing_len) {
+            const char *nl = memchr(existing + start, '\n', existing_len - start);
+            size_t end = nl ? (size_t)(nl - existing) : existing_len;
+            size_t line_len = end - start;
+            if (!xrm_line_is_xft_dpi(existing + start, line_len)) {
+                if (pos + line_len + 1 >= out_cap) {
+                    return 0;
+                }
+                if (line_len > 0) {
+                    memcpy(out + pos, existing + start, line_len);
+                    pos += line_len;
+                }
+                out[pos++] = '\n';
+            }
+            start = nl ? end + 1 : existing_len;
+        }
+    }
+
+    char tail[64];
+    int n = snprintf(tail, sizeof(tail), "Xft.dpi:\t%d\n", dpi);
+    if (n <= 0 || (size_t)n >= sizeof(tail) || pos + (size_t)n >= out_cap) {
+        return 0;
+    }
+    memcpy(out + pos, tail, (size_t)n);
+    pos += (size_t)n;
+    out[pos] = '\0';
+    return pos;
+}

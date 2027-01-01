@@ -1239,6 +1239,89 @@ int main(void)
     wl_display_destroy(server.display);
     server.display = NULL;
 
+    /* 5. woodland_xrm_merge_dpi()：保留非 Xft.dpi 条目并处理边界 */
+    {
+        char out[256];
+        size_t n = woodland_xrm_merge_dpi(NULL, 0, 120, out, sizeof(out));
+        assert(n > 0 && strcmp(out, "Xft.dpi:\t120\n") == 0);
+
+        const char *existing =
+            "XTerm*faceName: Monospace\n"
+            "  Xft.dpi: 96\n"
+            "URxvt.font: xft:Mono";
+        n = woodland_xrm_merge_dpi(existing, strlen(existing), 144, out, sizeof(out));
+        assert(n > 0);
+        assert(strcmp(out,
+                      "XTerm*faceName: Monospace\n"
+                      "URxvt.font: xft:Mono\n"
+                      "Xft.dpi:\t144\n") == 0);
+
+        char tiny[8];
+        assert(woodland_xrm_merge_dpi(NULL, 0, 120, tiny, sizeof(tiny)) == 0);
+    }
+
+#if WOODLAND_HAVE_XWAYLAND
+    /* 6. woodland_xwayland_move_by_wid()：区分 scaled out-of-range 与 no-window */
+    {
+        struct wl_display *mdisp = wl_display_create();
+        assert(mdisp != NULL);
+        struct wl_event_loop *mloop = wl_display_get_event_loop(mdisp);
+        struct wlr_backend *mbackend = wlr_headless_backend_create(mloop);
+        assert(mbackend != NULL);
+        struct wlr_output_layout *mlayout = wlr_output_layout_create(mdisp);
+        assert(mlayout != NULL);
+        struct wlr_output *mo = add_scaled_headless(mbackend, mlayout, 3840, 2160, 2.0f, 0, 0);
+
+        struct woodland_server msrv = {0};
+        msrv.display = mdisp;
+        msrv.event_loop = mloop;
+        msrv.backend = mbackend;
+        msrv.output_layout = mlayout;
+        msrv.scene = wlr_scene_create();
+        assert(msrv.scene != NULL);
+        wl_list_init(&msrv.outputs);
+        wl_list_init(&msrv.views);
+        wl_list_init(&msrv.xwayland_unmanaged);
+
+        struct woodland_output mwo = {.server = &msrv, .id_bit = 1, .wlr_output = mo};
+        wl_list_insert(&msrv.outputs, &mwo.link);
+        msrv.xwl_map.enabled = true;
+        assert(woodland_xwl_map_update(&msrv.xwl_map, mlayout));
+
+        struct wlr_xwayland_surface mxs = {
+            .window_id = 0x1234,
+            .width = 200,
+            .height = 100,
+        };
+        struct woodland_view mv = {
+            .server = &msrv,
+            .id = 99,
+            .type = WOODLAND_VIEW_XWAYLAND,
+            .xwayland_surface = &mxs,
+            .scene_tree = wlr_scene_tree_create(&msrv.scene->tree),
+            .mapped = true,
+        };
+        wl_list_insert(&msrv.views, &mv.link);
+
+        uint32_t vid = 0;
+        bool is_unm = false;
+        assert(woodland_xwayland_move_by_wid(&msrv, 0x9999, 100, 100, &vid, &is_unm) ==
+               WOODLAND_XWL_MOVE_NO_WINDOW);
+        /* 布局坐标 20000 在 int16 内，但 2x 放大为 40000 越界 */
+        assert(woodland_xwayland_move_by_wid(&msrv, 0x1234, 20000, 0, &vid, &is_unm) ==
+               WOODLAND_XWL_MOVE_OUT_OF_RANGE);
+        assert(woodland_xwayland_move_by_wid(&msrv, 0x1234, 40000, 0, &vid, &is_unm) ==
+               WOODLAND_XWL_MOVE_OUT_OF_RANGE);
+
+        wl_list_remove(&mv.link);
+        wlr_scene_node_destroy(&mv.scene_tree->node);
+        wlr_scene_node_destroy(&msrv.scene->tree.node);
+        wlr_output_layout_destroy(mlayout);
+        wlr_backend_destroy(mbackend);
+        wl_display_destroy(mdisp);
+    }
+#endif
+
     test_xwayland_native_resolution_and_xsettings();
     return 0;
 }

@@ -394,15 +394,23 @@ static void xwindow_handle_set_position_relative(struct wl_client *client,
                      woodland_xwindow_control_round_fixed(dx),
                      woodland_xwindow_control_round_fixed(dy), target_x, target_y);
         } else {
-            bool moved = server->hooks.xwayland->move_by_wid(server, wid, target_x, target_y,
-                                                   &view_id, &unmanaged);
-            if (moved) {
+            enum woodland_xwl_move_result mr =
+                server->hooks.xwayland->move_by_wid(server, wid, target_x, target_y,
+                                                    &view_id, &unmanaged);
+            if (mr == WOODLAND_XWL_MOVE_OK) {
                 outcome = WOODLAND_XWINDOW_MOVED;
                 snprintf(detail, sizeof(detail), "anchor=(%d,%d) + (%d,%d) -> (%d,%d) %s",
                          anchor_x, anchor_y,
                          woodland_xwindow_control_round_fixed(dx),
                          woodland_xwindow_control_round_fixed(dy), target_x, target_y,
                          unmanaged ? "unmanaged" : "managed");
+            } else if (mr == WOODLAND_XWL_MOVE_OUT_OF_RANGE) {
+                outcome = WOODLAND_XWINDOW_OUT_OF_RANGE;
+                snprintf(detail, sizeof(detail),
+                         "anchor=(%d,%d) + (%d,%d) -> (%d,%d) exceeds scaled X11 int16 range",
+                         anchor_x, anchor_y,
+                         woodland_xwindow_control_round_fixed(dx),
+                         woodland_xwindow_control_round_fixed(dy), target_x, target_y);
             } else {
                 outcome = WOODLAND_XWINDOW_NO_WINDOW;
                 snprintf(detail, sizeof(detail), "no mapped X11 window with this wid");

@@ -884,6 +884,10 @@ void woodland_view_set_activated(struct woodland_view *view, bool activated)
     if (view->type == WOODLAND_VIEW_XWAYLAND) {
         if (view->xwayland_surface && view->xwayland_surface->xwm) {
             wlr_xwayland_surface_activate(view->xwayland_surface, activated);
+            if (view->server && view->server->hooks.xwayland &&
+                view->server->hooks.xwayland->flush) {
+                view->server->hooks.xwayland->flush(view->server);
+            }
         }
         if (changed && view->server) {
             woodland_signal_emit(&view->server->view_changed, view);

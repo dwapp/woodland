@@ -22,10 +22,12 @@
 #include <wlr/types/wlr_single_pixel_buffer_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/util/log.h>
-#include <wlr/xwayland.h>
 
 #include "capture.h"
 #include "config.h"
+#if WOODLAND_HAVE_XWAYLAND
+#include <wlr/xwayland.h>
+#endif
 #if WOODLAND_HAVE_SYSTEMD
 #include <systemd/sd-daemon.h>
 #endif
@@ -765,7 +767,7 @@ static void start_shortcut_client(struct woodland_server *server)
 
 /* ==================== DDE 会话里的合成器辅助拉起 ==================== */
 
-#if WOODLAND_HAVE_SYSTEMD
+#if WOODLAND_HAVE_SYSTEMD && WOODLAND_HAVE_XWAYLAND
 /*
  * 跑一个一次性命令并回收（阻塞等它退出）。只用于 systemctl --user
  * set-environment 这类即时返回的短命令，不用于常驻进程。
@@ -811,7 +813,7 @@ static void export_user_environment(const char *name, const char *value)
     };
     run_one_shot(argv);
 }
-#endif /* WOODLAND_HAVE_SYSTEMD */
+#endif /* WOODLAND_HAVE_SYSTEMD && WOODLAND_HAVE_XWAYLAND */
 
 /*
  * 拉起 treeland-wallpaper-factory（外部壁纸渲染进程）。
@@ -946,6 +948,7 @@ bool woodland_server_start(struct woodland_server *server)
         wlr_log(WLR_ERROR, "debug IPC unavailable, continuing without it");
     }
 
+#if WOODLAND_HAVE_XWAYLAND
     /* X 客户端（以及 startup command 拉起的 X 程序）通过 DISPLAY 找 Xwayland */
     if (server->xwayland && server->xwayland->display_name) {
         setenv("DISPLAY", server->xwayland->display_name, true);
@@ -956,6 +959,7 @@ bool woodland_server_start(struct woodland_server *server)
 #endif
         wlr_log(WLR_INFO, "DISPLAY=%s", server->xwayland->display_name);
     }
+#endif
     if (server->startup_cmd) {
         pid_t pid = fork();
         if (pid < 0) {

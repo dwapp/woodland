@@ -132,8 +132,9 @@ struct woodland_xwayland_ops {
     void (*refresh_unmanaged_filters)(struct woodland_server *server);
     void (*restack_view)(struct woodland_view *view);
     void (*flush)(struct woodland_server *server);
-    bool (*move_by_wid)(struct woodland_server *server, uint32_t wid, int x, int y,
-                        uint32_t *view_id, bool *unmanaged);
+    enum woodland_xwl_move_result (*move_by_wid)(
+        struct woodland_server *server, uint32_t wid, int x, int y,
+        uint32_t *view_id, bool *unmanaged);
 };
 
 /** shell 提供给下层模块的查询/调度（cursor_lib、dnd_lib 不能反链 shell_lib）。 */
