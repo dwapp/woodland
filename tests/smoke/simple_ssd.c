@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #define _GNU_SOURCE
+#include <errno.h>
 #include <fcntl.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -24,6 +27,13 @@ static const char *opt_title = "simple-ssd";
 static const char *opt_app_id = "org.woodland.simple-ssd";
 static bool opt_log_keys = false;
 static uint32_t opt_color = 0xFF333333;
+static bool opt_has_popup = false;
+static uint32_t opt_popup_color = 0xFF2060F0;
+static bool opt_has_nested_popup = false;
+static uint32_t opt_nested_popup_color = 0xFFF0D010;
+static bool opt_popup_on_usr1 = false;
+static volatile sig_atomic_t usr1_received = 0;
+static int usr1_pipe[2] = {-1, -1};
 
 static struct wl_display *display;
 static struct wl_compositor *compositor;
@@ -230,10 +240,10 @@ static const struct wl_registry_listener registry_listener = {
     .global_remove = registry_global_remove,
 };
 
-static struct wl_buffer *create_buffer(void)
+static struct wl_buffer *create_solid_buffer(int w, int h, uint32_t color)
 {
-    int stride = WIDTH * 4;
-    int size = stride * HEIGHT;
+    int stride = w * 4;
+    int size = stride * h;
     int fd = memfd_create("simple-ssd", MFD_CLOEXEC);
     if (fd < 0) {
         return NULL;
@@ -247,17 +257,112 @@ static struct wl_buffer *create_buffer(void)
         close(fd);
         return NULL;
     }
-    for (int i = 0; i < WIDTH * HEIGHT; i++) {
-        data[i] = opt_color;
+    for (int i = 0; i < w * h; i++) {
+        data[i] = color;
     }
     munmap(data, (size_t)size);
 
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, size);
     struct wl_buffer *buffer =
-        wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, stride, WL_SHM_FORMAT_XRGB8888);
+        wl_shm_pool_create_buffer(pool, 0, w, h, stride, WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
     close(fd);
     return buffer;
+}
+
+static struct wl_buffer *create_buffer(void)
+{
+    return create_solid_buffer(WIDTH, HEIGHT, opt_color);
+}
+
+struct popup_state {
+    struct wl_surface *surface;
+    struct xdg_surface *xdg_surface;
+    struct xdg_popup *xdg_popup;
+    struct xdg_positioner *pos;
+    struct wl_buffer *buffer;
+    int w;
+    int h;
+    int configured;
+};
+
+static void on_usr1(int sig)
+{
+    (void)sig;
+    usr1_received = 1;
+    if (usr1_pipe[1] >= 0) {
+        char b = 1;
+        ssize_t ignored = write(usr1_pipe[1], &b, 1);
+        (void)ignored;
+    }
+}
+
+static void popup_xdg_surface_configure(void *data, struct xdg_surface *surf, uint32_t serial)
+{
+    struct popup_state *p = data;
+    xdg_surface_ack_configure(surf, serial);
+    p->configured = 1;
+}
+
+static const struct xdg_surface_listener popup_xdg_surface_listener = {
+    .configure = popup_xdg_surface_configure,
+};
+
+static void popup_configure(void *data, struct xdg_popup *pop,
+                            int32_t x, int32_t y, int32_t w, int32_t h)
+{
+    (void)data;
+    (void)pop;
+    (void)x;
+    (void)y;
+    (void)w;
+    (void)h;
+}
+
+static void popup_done(void *data, struct xdg_popup *pop)
+{
+    (void)data;
+    (void)pop;
+}
+
+static const struct xdg_popup_listener popup_listener = {
+    .configure = popup_configure,
+    .popup_done = popup_done,
+};
+
+static bool create_popup(struct popup_state *p, struct xdg_surface *parent,
+                         int x, int y, int w, int h, uint32_t color)
+{
+    memset(p, 0, sizeof(*p));
+    p->w = w;
+    p->h = h;
+    p->surface = wl_compositor_create_surface(compositor);
+    p->xdg_surface = xdg_wm_base_get_xdg_surface(wm_base, p->surface);
+    xdg_surface_add_listener(p->xdg_surface, &popup_xdg_surface_listener, p);
+    p->pos = xdg_wm_base_create_positioner(wm_base);
+    xdg_positioner_set_size(p->pos, w, h);
+    xdg_positioner_set_anchor_rect(p->pos, x, y, 1, 1);
+    xdg_positioner_set_anchor(p->pos, XDG_POSITIONER_ANCHOR_TOP_LEFT);
+    xdg_positioner_set_gravity(p->pos, XDG_POSITIONER_GRAVITY_BOTTOM_RIGHT);
+    p->xdg_popup = xdg_surface_get_popup(p->xdg_surface, parent, p->pos);
+    xdg_popup_add_listener(p->xdg_popup, &popup_listener, p);
+    wl_surface_commit(p->surface);
+
+    while (!p->configured) {
+        if (wl_display_dispatch(display) < 0) {
+            return false;
+        }
+    }
+
+    p->buffer = create_solid_buffer(w, h, color);
+    if (!p->buffer) {
+        return false;
+    }
+    wl_surface_attach(p->surface, p->buffer, 0, 0);
+    wl_surface_damage_buffer(p->surface, 0, 0, w, h);
+    wl_surface_commit(p->surface);
+    wl_display_flush(display);
+    return true;
 }
 
 int main(int argc, char *argv[])
@@ -267,13 +372,32 @@ int main(int argc, char *argv[])
             opt_log_keys = true;
         } else if (strcmp(argv[i], "--close-on-request") == 0) {
             opt_close_on_request = true;
+        } else if (strcmp(argv[i], "--popup-on-usr1") == 0) {
+            opt_popup_on_usr1 = true;
         } else if (strcmp(argv[i], "--title") == 0 && i + 1 < argc) {
             opt_title = argv[++i];
         } else if (strcmp(argv[i], "--app-id") == 0 && i + 1 < argc) {
             opt_app_id = argv[++i];
         } else if (strcmp(argv[i], "--color") == 0 && i + 1 < argc) {
             opt_color = 0xFF000000u | ((uint32_t)strtoul(argv[++i], NULL, 16) & 0xFFFFFFu);
+        } else if (strcmp(argv[i], "--popup-color") == 0 && i + 1 < argc) {
+            opt_has_popup = true;
+            opt_popup_color = 0xFF000000u | ((uint32_t)strtoul(argv[++i], NULL, 16) & 0xFFFFFFu);
+        } else if (strcmp(argv[i], "--nested-popup-color") == 0 && i + 1 < argc) {
+            opt_has_nested_popup = true;
+            opt_nested_popup_color =
+                0xFF000000u | ((uint32_t)strtoul(argv[++i], NULL, 16) & 0xFFFFFFu);
         }
+    }
+    if (opt_popup_on_usr1) {
+        if (pipe2(usr1_pipe, O_CLOEXEC | O_NONBLOCK) < 0) {
+            perror("pipe2");
+            return 1;
+        }
+        struct sigaction sa;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = on_usr1;
+        sigaction(SIGUSR1, &sa, NULL);
     }
     display = wl_display_connect(NULL);
     if (!display) {
@@ -325,7 +449,71 @@ int main(int argc, char *argv[])
     wl_surface_commit(surface);
     wl_display_flush(display);
 
-    while (wl_display_dispatch(display) >= 0) {
+    struct popup_state pop1 = {0};
+    struct popup_state pop2 = {0};
+    bool popups_created = false;
+    if (opt_has_popup && !opt_popup_on_usr1) {
+        if (!create_popup(&pop1, xdg_surface, 20, 20, 80, 80, opt_popup_color)) {
+            return 1;
+        }
+        if (opt_has_nested_popup &&
+            !create_popup(&pop2, pop1.xdg_surface, 30, 30, 40, 40, opt_nested_popup_color)) {
+            return 1;
+        }
+        popups_created = true;
+    }
+
+    for (;;) {
+        if (!opt_popup_on_usr1) {
+            if (wl_display_dispatch(display) < 0) {
+                break;
+            }
+            continue;
+        }
+        if (opt_has_popup && usr1_received && !popups_created) {
+            if (!create_popup(&pop1, xdg_surface, 20, 20, 80, 80, opt_popup_color)) {
+                return 1;
+            }
+            if (opt_has_nested_popup &&
+                !create_popup(&pop2, pop1.xdg_surface, 30, 30, 40, 40, opt_nested_popup_color)) {
+                return 1;
+            }
+            popups_created = true;
+        }
+        while (wl_display_prepare_read(display) != 0) {
+            if (wl_display_dispatch_pending(display) < 0) {
+                return 1;
+            }
+        }
+        if (wl_display_flush(display) < 0 && errno != EAGAIN) {
+            wl_display_cancel_read(display);
+            break;
+        }
+        struct pollfd fds[2] = {
+            {.fd = wl_display_get_fd(display), .events = POLLIN},
+            {.fd = usr1_pipe[0], .events = POLLIN},
+        };
+        int ret = poll(fds, 2, -1);
+        if (ret < 0) {
+            wl_display_cancel_read(display);
+            if (errno == EINTR) {
+                continue;
+            }
+            break;
+        }
+        if (fds[1].revents & POLLIN) {
+            char drain[16];
+            while (read(usr1_pipe[0], drain, sizeof(drain)) > 0) {
+            }
+        }
+        if (fds[0].revents & POLLIN) {
+            if (wl_display_read_events(display) < 0 ||
+                wl_display_dispatch_pending(display) < 0) {
+                break;
+            }
+        } else {
+            wl_display_cancel_read(display);
+        }
     }
 
     return 0;

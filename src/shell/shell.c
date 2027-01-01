@@ -1323,6 +1323,9 @@ static void server_new_xdg_popup(struct wl_listener *listener, void *data)
         }
     }
     xdg_popup->base->data = wlr_scene_xdg_surface_create(parent_tree, xdg_popup->base);
+    if (view && view->capture_scene) {
+        woodland_capture_popup_attach(view, xdg_popup);
+    }
 
     /* 直接子 popup 入视图链表，供视图移动/工作区变化时同步容器与重新约束 */
     if (parent->role == WLR_XDG_SURFACE_ROLE_TOPLEVEL && view) {
