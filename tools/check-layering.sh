@@ -115,6 +115,11 @@ check_scope_headers src/ipc/ctl.c \
     "IPC ctl 写命令走 woodland_action_run()" \
     magnifier.h show_desktop.h window_menu.h multitask_view.h window_switcher.h placement.h
 
+# output_config_core 是零依赖纯数据层：不碰 server/output/文件系统相关头。
+check_scope_headers src/output_config \
+    "output_config_core 是纯数据叶子层；IO 与 wlr_output 访问留在 src/output/output_config.c" \
+    output.h woodland.h output_config.h scene.h util/json.h
+
 # meson_block <file> <libvar>：按括号深度截出 "<libvar> = static_library(...)" 整块。
 #
 # 不能用 `sed -n '/A/,/^)/p'`：本仓的 link_with 行以 `])` 收在同一行，没有任何

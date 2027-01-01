@@ -26,12 +26,13 @@ make_tree() {
     mkdir -p "$dir/src/ui" "$dir/src/layer" "$dir/src/util" \
              "$dir/src/trace" "$dir/src/anim" "$dir/src/output" "$dir/src/cursor" "$dir/src/dnd" \
              "$dir/src/capture" "$dir/src/ssd" "$dir/src/effect" "$dir/src/workspace" \
-             "$dir/src/ime" "$dir/src/session_lock" \
+             "$dir/src/ime" "$dir/src/session_lock" "$dir/src/output_config" \
              "$dir/include/util" "$dir/src/shell" "$dir/src/protocol"
     printf '// clean\n#include "ui.h"\n' > "$dir/src/ui/ui.c"
     printf '// clean\n#include "util/surface.h"\n' > "$dir/src/layer/layer.c"
     printf '// clean\n#include "util/env.h"\n' > "$dir/src/util/env.c"
     printf '// clean\n#include "action.h"\n' > "$dir/src/protocol/shortcut.c"
+    printf '// clean\n#include "output_config_core.h"\n' > "$dir/src/output_config/output_config_core.c"
     mkdir -p "$dir/src/ipc"
     printf '// clean\n#include "action.h"\n' > "$dir/src/ipc/ctl.c"
     printf '// clean\n' > "$dir/include/ssd.h"
@@ -136,6 +137,11 @@ expect "ctl include show_desktop.h" 1 "src/ipc/ctl.c 不得直接 include" "$WOR
 make_tree "$WORK/t"
 printf '#include "magnifier.h"\n' >> "$WORK/t/src/ipc/ctl.c"
 expect "ctl include magnifier.h" 1 "src/ipc/ctl.c 不得直接 include" "$WORK/t"
+
+# 9d. output_config_core 纯数据层不得 include output.h
+make_tree "$WORK/t"
+printf '#include "output.h"\n' >> "$WORK/t/src/output_config/output_config_core.c"
+expect "output_config_core include output.h" 1 "src/output_config 不得直接 include" "$WORK/t"
 
 # 10. 规则目标消失后必须报"规则失效"，不能静默变绿
 make_tree "$WORK/t"
