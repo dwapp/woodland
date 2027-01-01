@@ -12,7 +12,6 @@
 #include <wlr/util/log.h>
 
 #include "action.h"
-#include "focus.h"
 #include "protocol.h"
 #include "protocol_internal.h"
 #include "session_lock.h"

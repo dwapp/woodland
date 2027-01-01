@@ -195,6 +195,12 @@ enum woodland_action_result woodland_action_run(struct woodland_server *server,
     case WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE:
         return woodland_show_desktop_toggle(server) ? WOODLAND_ACTION_OK
                                                     : WOODLAND_ACTION_NO_VIEW;
+    case WOODLAND_ACTION_SHOW_DESKTOP_SHOW:
+        return woodland_show_desktop_show(server) ? WOODLAND_ACTION_OK
+                                                  : WOODLAND_ACTION_NO_VIEW;
+    case WOODLAND_ACTION_SHOW_DESKTOP_HIDE:
+        return woodland_show_desktop_hide(server) ? WOODLAND_ACTION_OK
+                                                  : WOODLAND_ACTION_NO_VIEW;
     case WOODLAND_ACTION_FOCUS_NONE:
         woodland_focus_none(server);
         return WOODLAND_ACTION_OK;

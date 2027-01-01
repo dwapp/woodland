@@ -14,7 +14,6 @@
 #include <wlr/util/log.h>
 
 #include "action.h"
-#include "focus.h"
 #include "output.h"
 #include "protocol.h"
 #include "protocol_internal.h"

@@ -30,10 +30,8 @@
 #include "focus.h"
 #include "ipc.h"
 #include "layout.h"
-#include "magnifier.h"
 #include "seat.h"
 #include "session_lock.h"
-#include "show_desktop.h"
 #include "ssd.h"
 #include "trace.h"
 #include "util/json.h"
@@ -369,26 +367,26 @@ static bool ctl_show_desktop(struct woodland_server *server, const char *args,
         return false;
     }
 
-    bool changed = false;
+    struct woodland_action_request req = {.source = WOODLAND_ACTION_SOURCE_DEBUG};
     if (strcmp(mode, "on") == 0) {
-        changed = woodland_show_desktop_show(server);
+        req.action = WOODLAND_ACTION_SHOW_DESKTOP_SHOW;
     } else if (strcmp(mode, "off") == 0) {
-        changed = woodland_show_desktop_hide(server);
+        req.action = WOODLAND_ACTION_SHOW_DESKTOP_HIDE;
     } else if (strcmp(mode, "toggle") == 0) {
-        changed = woodland_show_desktop_toggle(server);
+        req.action = WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE;
     } else {
         respond(out, "show_desktop", false, "mode must be on|off|toggle");
         return false;
     }
 
-    if (!changed) {
+    if (woodland_action_run(server, &req) != WOODLAND_ACTION_OK) {
         /* 没东西可藏/可还原或条件不满足时如实报错，不返回一个"成功但什么都没发生" */
         const char *reason = "no window to hide on this workspace";
         if (woodland_session_lock_is_locked(server)) {
             reason = "session is locked";
-        } else if (strcmp(mode, "on") == 0 && woodland_show_desktop_is_active(server)) {
+        } else if (strcmp(mode, "on") == 0 && woodland_action_show_desktop_is_active(server)) {
             reason = "show-desktop is already active";
-        } else if (strcmp(mode, "off") == 0 && !woodland_show_desktop_is_active(server)) {
+        } else if (strcmp(mode, "off") == 0 && !woodland_action_show_desktop_is_active(server)) {
             reason = "show-desktop is not active";
         }
         respond(out, "show_desktop", false, reason);
@@ -410,16 +408,18 @@ static bool ctl_magnifier(struct woodland_server *server, const char *args,
         return false;
     }
 
+    struct woodland_action_request req = {.source = WOODLAND_ACTION_SOURCE_DEBUG};
     if (strcmp(mode, "in") == 0) {
-        woodland_magnifier_zoom(server, +1);
+        req.action = WOODLAND_ACTION_MAGNIFIER_ZOOM_IN;
     } else if (strcmp(mode, "out") == 0) {
-        woodland_magnifier_zoom(server, -1);
+        req.action = WOODLAND_ACTION_MAGNIFIER_ZOOM_OUT;
     } else if (strcmp(mode, "reset") == 0 || strcmp(mode, "off") == 0) {
-        woodland_magnifier_close(server);
+        req.action = WOODLAND_ACTION_MAGNIFIER_RESET;
     } else {
         respond(out, cmd, false, "mode must be in|out|reset|off");
         return false;
     }
+    (void)woodland_action_run(server, &req);
     woodland_trace_add("magnifier", 0, "debug-ctl %s %s", cmd, mode);
     respond(out, cmd, true, NULL);
     return true;

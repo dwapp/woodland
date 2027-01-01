@@ -49,7 +49,6 @@
 
 #include "action.h"
 #include "dock_preview.h"
-#include "focus.h"
 #include "output.h"
 #include "protocol.h"
 #include "protocol_internal.h"
