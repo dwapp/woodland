@@ -32,6 +32,8 @@ make_tree() {
     printf '// clean\n#include "util/surface.h"\n' > "$dir/src/layer/layer.c"
     printf '// clean\n#include "util/env.h"\n' > "$dir/src/util/env.c"
     printf '// clean\n#include "action.h"\n' > "$dir/src/protocol/shortcut.c"
+    mkdir -p "$dir/src/ipc"
+    printf '// clean\n#include "action.h"\n' > "$dir/src/ipc/ctl.c"
     printf '// clean\n' > "$dir/include/ssd.h"
     printf '// clean\n' > "$dir/include/util/surface.h"
     printf '%s\n' \
@@ -123,6 +125,17 @@ expect "锚点改名 -> 规则失效" 1 "规则已失效" "$WORK/t"
 make_tree "$WORK/t"
 printf '#include "window_menu.h"\n' >> "$WORK/t/src/protocol/shortcut.c"
 expect "protocol include 窗口菜单头" 1 "src/protocol 不得直接 include" "$WORK/t"
+
+# 9b. 协议层不得直接 include 焦点头；ctl 不得直接 include 放大镜/显示桌面头
+make_tree "$WORK/t"
+printf '#include "focus.h"\n' >> "$WORK/t/src/protocol/shortcut.c"
+expect "protocol include focus.h" 1 "src/protocol 不得直接 include \"focus.h\"" "$WORK/t"
+make_tree "$WORK/t"
+printf '#include "show_desktop.h"\n' >> "$WORK/t/src/ipc/ctl.c"
+expect "ctl include show_desktop.h" 1 "src/ipc/ctl.c 不得直接 include" "$WORK/t"
+make_tree "$WORK/t"
+printf '#include "magnifier.h"\n' >> "$WORK/t/src/ipc/ctl.c"
+expect "ctl include magnifier.h" 1 "src/ipc/ctl.c 不得直接 include" "$WORK/t"
 
 # 10. 规则目标消失后必须报"规则失效"，不能静默变绿
 make_tree "$WORK/t"

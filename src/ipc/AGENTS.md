@@ -19,7 +19,7 @@
    - 交互严格遵循“一行命令请求、一行完整 JSON 响应”（换行符结尾）。`wctl` 单条请求上限为 1022 字节（含换行 `request[1024]`），服务端单行读取上限见 `IPC_MAX_LINE`。
    - `include/ipc.h` 中的 `WOODLAND_IPC_SCHEMA_VERSION` 是协议版本号唯一事实源，由 `get_tree` 与 `help` 顶层 `schema_version` 字段导出；仅在破坏性变更（删除/重命名字段、改变字段类型或既有语义）时递增，纯新增字段保持不变。
 4. **统一走状态机入口**：
-   - 窗口状态/工作区命令走 `include/action.h` 的 `woodland_action_run()`（如 maximize/fullscreen/minimize/always_on_top/close/focus_view/workspace）；`move`/`resize` 这类绝对几何原语仍由 ctl 直接实现。写命令严禁直接修改视图内部字段，并在 `--trace` 中记录标签为 `action`、detail 以 `debug-ctl` 开头的决策轨迹。
+   - 窗口状态/工作区命令走 `include/action.h` 的 `woodland_action_run()`（如 maximize/fullscreen/minimize/always_on_top/close/focus_view/workspace/show_desktop/magnifier）；`move`/`resize` 这类绝对几何原语仍由 ctl 直接实现。写命令严禁直接修改视图内部字段，并在 `--trace` 中记录标签为 `action`、detail 以 `debug-ctl` 开头的决策轨迹。
 
 ## 3. 相关文档
 

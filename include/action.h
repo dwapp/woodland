@@ -21,7 +21,7 @@ struct wlr_output;
  *
  * 目前窗口菜单、shortcut、compositor-action、foreign-toplevel、wine
  * window management/state、xdg activation、dde-shell 的窗口/工作区/浮层动作，
- * 以及 IPC ctl 的窗口状态与工作区命令都已接入；shortcut 的 taskswitch
+ * 以及 IPC ctl 的窗口状态、工作区、显示桌面与放大镜命令都已接入；shortcut 的 taskswitch
  * （`Alt+Tab` 系，落到窗口切换器）也在这条链上。协议状态同步（attention、
  * tag、dde role、taskbar presence、z-order）和调试层的 move/resize 几何原语
  * 仍走各自原有路径。
@@ -86,6 +86,9 @@ enum woodland_action {
     WOODLAND_ACTION_MULTITASK_CLOSE,
     WOODLAND_ACTION_MULTITASK_TOGGLE,
     WOODLAND_ACTION_SHOW_DESKTOP_TOGGLE,
+    /* 显式显示/还原桌面（调试 ctl 的 show_desktop on|off）；无可藏/可还原窗口返回 NO_VIEW */
+    WOODLAND_ACTION_SHOW_DESKTOP_SHOW,
+    WOODLAND_ACTION_SHOW_DESKTOP_HIDE,
     WOODLAND_ACTION_FOCUS,
     WOODLAND_ACTION_FOCUS_NONE,
     /*

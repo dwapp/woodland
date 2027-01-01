@@ -6,8 +6,8 @@
 # AGENTS.md 里写了 shell_lib 不得反向链接 protocol_lib、shell 通过 server 钩子
 # 访问协议层。这些约束以前只靠评审，现在在 CI 里跑一遍：违反时直接点名文件和
 # 行号。协议层的动作执行已开始收敛到 shell 的 action 层，因此 shortcut 适配器
-# 也按文件级规则禁止再 include 窗口/浮层的 UI 头；compositor-action、IPC ctl、
-# foreign-toplevel 等仍走旧路径，等它们接入 action 后同样收紧。
+# 也按文件级规则禁止再 include 窗口/浮层的 UI 头；compositor-action、foreign-toplevel、
+# IPC ctl 也已接入 action，同样按文件/目录级规则收紧。
 #
 # 用法：check-layering.sh [仓库根目录]
 #
@@ -105,6 +105,15 @@ check_scope_headers src/protocol \
     "协议适配器只读状态；动作执行走 woodland_action_run()" \
     window_menu.h multitask_view.h show_desktop.h window_switcher.h \
     view_card.h placement.h
+
+# 协议适配器与 IPC ctl 的动作执行都已收敛到 action 层：协议层不得再直接碰焦点/\
+# 放大镜/显示桌面的实现头；ctl 写命令不得再直接调用显示桌面/放大镜。
+check_scope_headers src/protocol \
+    "焦点/放大镜/显示桌面的执行走 woodland_action_run()" \
+    focus.h magnifier.h show_desktop.h
+check_scope_headers src/ipc/ctl.c \
+    "IPC ctl 写命令走 woodland_action_run()" \
+    magnifier.h show_desktop.h window_menu.h multitask_view.h window_switcher.h placement.h
 
 # meson_block <file> <libvar>：按括号深度截出 "<libvar> = static_library(...)" 整块。
 #
