@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Desktop Entry]
+Name=Woodland (Quickshell)
+Comment=Woodland Wayland compositor with a Quickshell-based shell
+Exec=woodland-quickshell-session
+TryExec=woodland
+Type=Application
+DesktopNames=woodland

@@ -31,7 +31,9 @@ Install both packages, then select **Woodland** in your login manager.
 Quickshell-based shells (Noctalia and friends) do not provide a Woodland
 session, and Woodland does not ship one either. Write your own session entry —
 a `wayland-sessions/*.desktop` file or a systemd user service — that starts
-`woodland` and then launches the shell.
+`woodland` and then launches the shell. Copy-and-edit examples (session entry,
+launcher script, systemd user session target, and installer) are in
+[`examples/quickshell/`](examples/quickshell/README.md).
 
 ## Development Status
 
