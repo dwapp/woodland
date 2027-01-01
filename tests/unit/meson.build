@@ -21,6 +21,14 @@ test_output = executable('test_output', 'test_output.c',
   link_with: [output_lib, session_lock_lib, cursor_lib, shell_lib, layer_lib, ssd_lib, effect_lib, workspace_lib, capture_lib, util_lib])
 test('output', test_output, suite: ['unit', 'quick'])
 
+# outputs.json / output-uuids.json 的纯解析与合并。只链 output_config_core_lib：
+# 喂 JSON 文本即可断言，不碰文件系统/display。
+test_output_config_core = executable('test_output_config_core', 'test_output_config_core.c',
+  dependencies: [wayland_server],
+  include_directories: woodland_inc,
+  link_with: output_config_core_lib)
+test('output_config_core', test_output_config_core, suite: ['unit', 'quick'])
+
 test_output_config = executable('test_output_config', 'test_output_config.c',
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,

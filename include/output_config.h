@@ -7,43 +7,17 @@
 #include <wayland-server-core.h>
 #include <wlr/types/wlr_output.h>
 
+#include "output_config_core.h"
+
 struct woodland_server;
 struct woodland_output;
 
-struct woodland_saved_output {
-    char *name;
-    char *output_id; /* 物理设备标识 (model:serial)，无 EDID 时为 NULL */
-    bool enabled;
-    int32_t x;
-    int32_t y;
-    int32_t width;
-    int32_t height;
-    int32_t refresh; /* 毫赫兹 (mHz)，例如 60000 代表 60Hz */
-    double scale;
-    enum wl_output_transform transform;
-    bool adaptive_sync;
-};
-
-struct woodland_saved_outputs {
-    struct woodland_saved_output *items;
-    size_t count;
-};
-
-/** 从 $XDG_CONFIG_HOME/woodland/outputs.json 载入全部已保存配置 */
 bool woodland_saved_outputs_load(struct woodland_saved_outputs *list);
-
-/** 释放已载入的配置列表内存 */
-void woodland_saved_outputs_finish(struct woodland_saved_outputs *list);
 
 /** 在配置列表中按 wlr_output 查找记录（优先匹配物理 output_id，再退回 name） */
 const struct woodland_saved_output *
 woodland_saved_outputs_find(const struct woodland_saved_outputs *list,
                             const struct wlr_output *wlr);
-
-/** 在配置列表中按输出名称查找记录 */
-const struct woodland_saved_output *
-woodland_saved_outputs_find_by_name(const struct woodland_saved_outputs *list,
-                                    const char *name);
 
 /**
  * 将 server 中当前所有活动输出的状态持久化到 $XDG_CONFIG_HOME/woodland/outputs.json。
