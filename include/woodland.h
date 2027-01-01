@@ -10,14 +10,11 @@
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_cursor_shape_v1.h>
 #include <wlr/types/wlr_ext_foreign_toplevel_list_v1.h>
-#include <wlr/types/wlr_ext_image_capture_source_v1.h>
-#include <wlr/types/wlr_ext_image_copy_capture_v1.h>
 #include <wlr/types/wlr_ext_workspace_v1.h>
 #include <wlr/types/wlr_foreign_toplevel_management_v1.h>
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_output_layout.h>
 #include "scene.h"
-#include <wlr/types/wlr_screencopy_v1.h>
 #include <wlr/types/wlr_seat.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <wlr/types/wlr_xdg_decoration_v1.h>
@@ -40,7 +37,7 @@ struct wlr_keyboard;
 struct wlr_session;
 struct woodland_workspace;
 struct woodland_workspace_group;
-/* 上游协议（src/protocol）：整体不透明，外部只经 protocol.h 的接口访问 */
+/* 上游协议（src/protocol）：整体不透明，外部只经 protocol_*.h 的接口访问 */
 struct woodland_proto;
 struct woodland_config;
 struct woodland_ime_relay;
@@ -54,6 +51,12 @@ struct woodland_multitask_view;
 struct woodland_window_switcher;
 /* 显示桌面：不透明状态，接口见 show_desktop.h */
 struct woodland_show_desktop;
+/* 调试接口状态：不透明，接口见 ipc.h */
+struct woodland_ipc_state;
+/* 不变量自检运行期状态：不透明，接口见 selfcheck.h */
+struct woodland_selfcheck_state;
+/* 截图/录屏运行期状态：不透明，接口见 capture.h */
+struct woodland_capture_state;
 
 /**
  * treeland-appearance 的持久化写入口（由 server 层实现，协议层经
@@ -488,17 +491,14 @@ struct woodland_server {
      */
     struct woodland_hooks hooks;
 
-    /* 截图/录屏（src/capture） */
-    struct wlr_screencopy_manager_v1 *screencopy_manager;
-    struct wlr_ext_image_copy_capture_manager_v1 *image_copy_capture_manager;
-    struct wl_listener image_copy_new_session;
-    struct wl_list capture_sessions; /* struct capture_session_watch.link */
-    struct wl_list capture_views;    /* struct woodland_view.capture_link */
-    struct wl_listener capture_lock_changed;
-    struct wlr_ext_output_image_capture_source_manager_v1 *output_capture_source_manager;
-    struct wl_listener output_capture_request;
-    struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1 *toplevel_capture_manager;
-    struct wl_listener toplevel_capture_request;
+    /*
+     * 截图/录屏（src/capture）。
+     *
+     * 运行期状态收在不透明指针里，外部只经 capture.h 接口访问。
+     * ext_toplevel_list 归 foreign-toplevel-list 协议用，由 shell 创建并
+     * 被 toplevel_state 读取，暂留公开面。
+     */
+    struct woodland_capture_state *capture;
     struct wlr_ext_foreign_toplevel_list_v1 *ext_toplevel_list;
 
     /* Xwayland（src/xwayland） */
@@ -520,27 +520,19 @@ struct woodland_server {
      * 调试接口（src/ipc）：unix socket 上的行分隔 JSON。
      *
      * 路径在 start 阶段由 wayland socket 名推出，并导出到环境变量
-     * WOODLAND_IPC，脚本/测试不必自己拼。
+     * WOODLAND_IPC，脚本/测试不必自己拼。状态收在不透明指针里，
+     * 外部只能经 ipc.h 的 init/finish/path 接口访问。
      */
-    char *ipc_path;
-    int ipc_fd;
-    struct wl_event_source *ipc_source;
-    struct wl_list ipc_clients; // struct woodland_ipc_client.link
-    struct wl_event_source *ipc_wait_idle;
-    struct wl_listener ipc_view_mapped;
-    struct wl_listener ipc_view_unmapped;
-    struct wl_listener ipc_view_changed;
-    struct wl_listener ipc_workspace_changed;
+    struct woodland_ipc_state *ipc;
 
     /*
      * 不变量自检（src/selfcheck）。
      *
-     * self_check 由 --self-check 打开；打开后每次状态变化都会在 idle 阶段
-     * 跑一遍断言，失败只记日志（不退出：调试期崩掉合成器比看到报警更糟）。
+     * --self-check 打开后每次状态变化都会在 idle 阶段跑一遍断言，失败只记
+     * 日志（不退出：调试期崩掉合成器比看到报警更糟）。运行期状态收在不透明
+     * 指针里，外部经 selfcheck.h 的 enabled/set_enabled 接口读写。
      */
-    bool self_check;
-    struct wl_event_source *selfcheck_idle;
-    const char *selfcheck_reason;
+    struct woodland_selfcheck_state *selfcheck;
 
     /* 视图 id：调试接口里的稳定标识（指针每次运行都变，没法写断言） */
     uint32_t next_view_id;

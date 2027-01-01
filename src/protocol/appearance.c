@@ -45,7 +45,7 @@
 #include "cursor.h"
 #include "effect.h"
 #include "icon.h"
-#include "protocol.h"
+#include "protocol_appearance.h"
 #include "protocol_internal.h"
 #include "ssd.h"
 #include "text_buffer.h"

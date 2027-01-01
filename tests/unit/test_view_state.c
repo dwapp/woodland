@@ -37,6 +37,7 @@
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
+#include "shell.h"
 #include "window_switcher.h"
 #include "woodland.h"
 #include "woodland_config.h"

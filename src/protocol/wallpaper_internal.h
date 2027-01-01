@@ -8,7 +8,7 @@
 /*
  * 壁纸协议的内部约定：配置模型 + 两个协议共用的枚举。
  *
- * 只在 src/protocol 内部可见——外部（ipc、server）只经 protocol.h 的
+ * 只在 src/protocol 内部可见——外部（ipc、server）只经 protocol_*.h 的
  * 几个入口访问，理由和 protocol_internal.h 一样：加协议不动 woodland.h。
  *
  * 配置的键名与数据模型**照抄 treeland**（含它那两个 typo 键

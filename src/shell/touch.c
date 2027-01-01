@@ -25,6 +25,7 @@
 #include "touch.h"
 #include "util/listener.h"
 #include "view.h"
+#include "shell.h"
 #include "window_menu.h"
 #include "window_switcher.h"
 #include "woodland.h"

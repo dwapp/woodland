@@ -17,12 +17,13 @@
 #endif
 
 #include "capture.h"
+#include "capture_internal.h"
 #include "session_lock.h"
 #include "view.h"
 #include "woodland.h"
 
 struct capture_session_watch {
-    struct wl_list link; /* server->capture_sessions */
+    struct wl_list link; /* server->capture->capture_sessions */
     struct woodland_server *server;
     struct woodland_view *view;
     struct wl_listener destroy;
@@ -88,13 +89,13 @@ static void handle_capture_session_destroy(struct wl_listener *listener, void *d
 static struct woodland_view *capture_find_view_by_source(
     struct woodland_server *server,
     struct wlr_ext_image_capture_source_v1 *source) {
-    if (!server || !source) {
+    if (!server || !server->capture || !source) {
         return NULL;
     }
     struct woodland_view *view;
     /* 优先查独立于 mapped 状态的 capture_views，避免 XDG unmap 后漏记会话 */
-    if (server->capture_views.next) {
-        wl_list_for_each(view, &server->capture_views, capture_link) {
+    if (server->capture->capture_views.next) {
+        wl_list_for_each(view, &server->capture->capture_views, capture_link) {
             if (view->capture_source == source) {
                 return view;
             }
@@ -111,8 +112,9 @@ static struct woodland_view *capture_find_view_by_source(
 }
 
 static void handle_image_copy_new_session(struct wl_listener *listener, void *data) {
-    struct woodland_server *server =
-        wl_container_of(listener, server, image_copy_new_session);
+    struct woodland_capture_state *capture =
+        wl_container_of(listener, capture, image_copy_new_session);
+    struct woodland_server *server = capture->server;
     struct wlr_ext_image_copy_capture_session_v1 *session = data;
     if (!session || !session->source) {
         return;
@@ -132,7 +134,7 @@ static void handle_image_copy_new_session(struct wl_listener *listener, void *da
 
     watch->server = server;
     watch->view = view;
-    wl_list_insert(&server->capture_sessions, &watch->link);
+    wl_list_insert(&server->capture->capture_sessions, &watch->link);
     woodland_listener_connect(&watch->destroy, &session->events.destroy,
                               handle_capture_session_destroy,
                               "capture.session_destroy");
@@ -144,17 +146,19 @@ static void handle_image_copy_new_session(struct wl_listener *listener, void *da
 }
 
 static void handle_capture_lock_changed(struct wl_listener *listener, void *data) {
-    struct woodland_server *server =
-        wl_container_of(listener, server, capture_lock_changed);
+    struct woodland_capture_state *capture =
+        wl_container_of(listener, capture, capture_lock_changed);
+    struct woodland_server *server = capture->server;
     (void)data;
-    if (!capture_is_locked(server) || !server->capture_views.next) {
+    if (!server->capture || !capture_is_locked(server) ||
+        !server->capture->capture_views.next) {
         return;
     }
 
     /* 锁屏生效时无条件撤销所有 toplevel 的隔离捕获场景与源，阻止既有会话
      * 继续获取窗口画面（不采信客户端可控的 overlay tag）。 */
     struct woodland_view *view, *tmp;
-    wl_list_for_each_safe(view, tmp, &server->capture_views, capture_link) {
+    wl_list_for_each_safe(view, tmp, &server->capture->capture_views, capture_link) {
         woodland_capture_view_finish(view);
     }
 }
@@ -482,16 +486,17 @@ static bool capture_ensure_scene(struct woodland_view *view) {
         view->capture_scene = NULL;
         return false;
     }
-    if (view->server && view->server->capture_views.next &&
-        !view->capture_link.prev) {
-        wl_list_insert(&view->server->capture_views, &view->capture_link);
+    if (view->server && view->server->capture &&
+        view->server->capture->capture_views.next && !view->capture_link.prev) {
+        wl_list_insert(&view->server->capture->capture_views, &view->capture_link);
     }
     return true;
 }
 
 static void handle_output_capture_request(struct wl_listener *listener, void *data) {
-    struct woodland_server *server =
-        wl_container_of(listener, server, output_capture_request);
+    struct woodland_capture_state *capture =
+        wl_container_of(listener, capture, output_capture_request);
+    struct woodland_server *server = capture->server;
     struct wlr_ext_output_image_capture_source_manager_v1_request_event *request = data;
     (void)server;
 
@@ -512,8 +517,9 @@ static void handle_output_capture_request(struct wl_listener *listener, void *da
  * 客户端 surface），再把捕获源绑到它的根节点上。这样与主 server->scene
  * 完全隔离：不会被上层遮挡窗口、壁纸或特效污染，也不受最小化/切工作区影响。 */
 static void handle_toplevel_capture_request(struct wl_listener *listener, void *data) {
-    struct woodland_server *server =
-        wl_container_of(listener, server, toplevel_capture_request);
+    struct woodland_capture_state *capture =
+        wl_container_of(listener, capture, toplevel_capture_request);
+    struct woodland_server *server = capture->server;
     struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1_request_event *request = data;
 
     if (!request->toplevel_handle || !request->toplevel_handle->data) {
@@ -571,55 +577,68 @@ static void handle_toplevel_capture_request(struct wl_listener *listener, void *
 }
 
 bool woodland_capture_init(struct woodland_server *server) {
-    wl_list_init(&server->capture_sessions);
-    wl_list_init(&server->capture_views);
-    wl_list_init(&server->capture_lock_changed.link);
+    if (!server || !server->display) {
+        return false;
+    }
+    if (server->capture) {
+        return false;
+    }
+    struct woodland_capture_state *capture = calloc(1, sizeof(*capture));
+    if (!capture) {
+        return false;
+    }
+    capture->server = server;
+    server->capture = capture;
+    wl_list_init(&capture->capture_sessions);
+    wl_list_init(&capture->capture_views);
+    wl_list_init(&capture->capture_lock_changed.link);
 
     /* wlr_screencopy_v1 不提供事件：客户端 attach 缓冲后锁住输出的
      * attach_render 并请求一帧，我们的帧回调正常渲染提交，wlroots 在
      * output->events.commit 里把内容拷进客户端缓冲。 */
-    server->screencopy_manager = wlr_screencopy_manager_v1_create(server->display);
-    if (!server->screencopy_manager) {
+    server->capture->screencopy_manager = wlr_screencopy_manager_v1_create(server->display);
+    if (!server->capture->screencopy_manager) {
         wlr_log(WLR_ERROR, "failed to create screencopy manager");
         return false;
     }
 
-    server->image_copy_capture_manager =
+    server->capture->image_copy_capture_manager =
         wlr_ext_image_copy_capture_manager_v1_create(server->display, 1);
-    if (!server->image_copy_capture_manager) {
+    if (!server->capture->image_copy_capture_manager) {
         wlr_log(WLR_ERROR, "failed to create image copy capture manager");
         return false;
     }
 
-    server->output_capture_source_manager =
+    server->capture->output_capture_source_manager =
         wlr_ext_output_image_capture_source_manager_v1_create(server->display, 1);
-    if (!server->output_capture_source_manager) {
+    if (!server->capture->output_capture_source_manager) {
         wlr_log(WLR_ERROR, "failed to create output capture source manager");
         return false;
     }
 
-    server->toplevel_capture_manager =
+    server->capture->toplevel_capture_manager =
         wlr_ext_foreign_toplevel_image_capture_source_manager_v1_create(
             server->display, 1);
-    if (!server->toplevel_capture_manager) {
+    if (!server->capture->toplevel_capture_manager) {
         wlr_log(WLR_ERROR, "failed to create toplevel capture source manager");
         return false;
     }
 
-    woodland_listener_connect(&server->output_capture_request,
-                              &server->output_capture_source_manager->events.capture_request,
+    woodland_listener_connect(&server->capture->output_capture_request,
+                              &server->capture->output_capture_source_manager->events
+                                  .capture_request,
                               handle_output_capture_request, "capture.output_request");
 
-    woodland_listener_connect(&server->toplevel_capture_request,
-                              &server->toplevel_capture_manager->events.capture_request,
+    woodland_listener_connect(&server->capture->toplevel_capture_request,
+                              &server->capture->toplevel_capture_manager->events.capture_request,
                               handle_toplevel_capture_request, "capture.capture_request");
 
-    woodland_listener_connect(&server->image_copy_new_session,
-                              &server->image_copy_capture_manager->events.new_session,
+    woodland_listener_connect(&server->capture->image_copy_new_session,
+                              &server->capture->image_copy_capture_manager->events.new_session,
                               handle_image_copy_new_session, "capture.new_session");
 
     if (server->session_lock) {
-        woodland_listener_connect(&server->capture_lock_changed,
+        woodland_listener_connect(&server->capture->capture_lock_changed,
                                   &server->session_lock->lock_changed,
                                   handle_capture_lock_changed, "capture.lock_changed");
     }
@@ -628,29 +647,33 @@ bool woodland_capture_init(struct woodland_server *server) {
 }
 
 void woodland_capture_finish(struct woodland_server *server) {
-    if (server->output_capture_request.link.prev) {
-        wl_list_remove(&server->output_capture_request.link);
-        server->output_capture_request.link.prev = NULL;
-        server->output_capture_request.link.next = NULL;
+    if (!server || !server->capture) {
+        return;
     }
-    if (server->toplevel_capture_request.link.prev) {
-        wl_list_remove(&server->toplevel_capture_request.link);
-        server->toplevel_capture_request.link.prev = NULL;
-        server->toplevel_capture_request.link.next = NULL;
+    if (server->capture->output_capture_request.link.prev) {
+        wl_list_remove(&server->capture->output_capture_request.link);
+        server->capture->output_capture_request.link.prev = NULL;
+        server->capture->output_capture_request.link.next = NULL;
     }
-    if (server->image_copy_new_session.link.prev) {
-        wl_list_remove(&server->image_copy_new_session.link);
-        server->image_copy_new_session.link.prev = NULL;
-        server->image_copy_new_session.link.next = NULL;
+    if (server->capture->toplevel_capture_request.link.prev) {
+        wl_list_remove(&server->capture->toplevel_capture_request.link);
+        server->capture->toplevel_capture_request.link.prev = NULL;
+        server->capture->toplevel_capture_request.link.next = NULL;
     }
-    if (server->capture_lock_changed.link.prev && server->capture_lock_changed.link.next) {
-        wl_list_remove(&server->capture_lock_changed.link);
-        server->capture_lock_changed.link.prev = NULL;
-        server->capture_lock_changed.link.next = NULL;
+    if (server->capture->image_copy_new_session.link.prev) {
+        wl_list_remove(&server->capture->image_copy_new_session.link);
+        server->capture->image_copy_new_session.link.prev = NULL;
+        server->capture->image_copy_new_session.link.next = NULL;
     }
-    if (server->capture_sessions.next) {
+    if (server->capture->capture_lock_changed.link.prev &&
+        server->capture->capture_lock_changed.link.next) {
+        wl_list_remove(&server->capture->capture_lock_changed.link);
+        server->capture->capture_lock_changed.link.prev = NULL;
+        server->capture->capture_lock_changed.link.next = NULL;
+    }
+    if (server->capture->capture_sessions.next) {
         struct capture_session_watch *watch, *tmp;
-        wl_list_for_each_safe(watch, tmp, &server->capture_sessions, link) {
+        wl_list_for_each_safe(watch, tmp, &server->capture->capture_sessions, link) {
             wl_list_remove(&watch->destroy.link);
             wl_list_remove(&watch->link);
             if (watch->view && watch->view->active_capture_count > 0) {
@@ -659,25 +682,28 @@ void woodland_capture_finish(struct woodland_server *server) {
             free(watch);
         }
     }
-    if (server->capture_views.next) {
+    if (server->capture->capture_views.next) {
         struct woodland_view *view, *tmp;
-        wl_list_for_each_safe(view, tmp, &server->capture_views, capture_link) {
+        wl_list_for_each_safe(view, tmp, &server->capture->capture_views, capture_link) {
             wl_list_remove(&view->capture_link);
             view->capture_link.prev = NULL;
             view->capture_link.next = NULL;
         }
     }
+    free(server->capture);
+    server->capture = NULL;
 }
 
 bool woodland_capture_reinit_render(struct woodland_server *server,
                                     struct wlr_allocator *allocator,
                                     struct wlr_renderer *renderer) {
-    if (!server || !allocator || !renderer || !server->capture_views.next) {
+    if (!server || !allocator || !renderer || !server->capture ||
+        !server->capture->capture_views.next) {
         return true;
     }
 
     struct woodland_view *view;
-    wl_list_for_each(view, &server->capture_views, capture_link) {
+    wl_list_for_each(view, &server->capture->capture_views, capture_link) {
         if (!view->capture_scene || !view->capture_scene->outputs.next) {
             continue;
         }
@@ -727,9 +753,10 @@ void woodland_capture_view_finish(struct woodland_view *view) {
          * capture_surface 以及 popup 镜像。 */
         wlr_scene_node_destroy(&scene->tree.node);
     }
-    if (view->server && view->server->capture_sessions.next) {
+    if (view->server && view->server->capture &&
+        view->server->capture->capture_sessions.next) {
         struct capture_session_watch *watch;
-        wl_list_for_each(watch, &view->server->capture_sessions, link) {
+        wl_list_for_each(watch, &view->server->capture->capture_sessions, link) {
             if (watch->view == view) {
                 watch->view = NULL;
             }

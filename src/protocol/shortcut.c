@@ -67,7 +67,7 @@
 #include <xkbcommon/xkbcommon.h>
 
 #include "action.h"
-#include "protocol.h"
+#include "protocol_action.h"
 #include "protocol_internal.h"
 #include "trace.h"
 #include "util/json.h"

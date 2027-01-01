@@ -28,6 +28,7 @@
 #include "ui.h"
 #include "util/json.h"
 #include "view.h"
+#include "shell.h"
 #include "view_card.h"
 #include "window_menu.h"
 #include "window_switcher.h"

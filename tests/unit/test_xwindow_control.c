@@ -15,7 +15,7 @@
 #include <wayland-server-core.h>
 #include <wayland-util.h>
 
-#include "protocol.h"
+#include "protocol_xwindow.h"
 #include "util/json.h"
 #include "woodland.h"
 

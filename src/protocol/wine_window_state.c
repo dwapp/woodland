@@ -12,7 +12,7 @@
 #include <wlr/util/log.h>
 
 #include "action.h"
-#include "protocol.h"
+#include "protocol_wine.h"
 #include "protocol_internal.h"
 #include "session_lock.h"
 #include "util/json.h"

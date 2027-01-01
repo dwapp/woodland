@@ -16,6 +16,7 @@
 #include "session_lock.h"
 #include "trace.h"
 #include "view.h"
+#include "popup.h"
 #include "woodland.h"
 #include "workspace.h"
 

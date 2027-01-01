@@ -31,7 +31,8 @@
 #include <wlr/types/wlr_security_context_v1.h>
 #include <wlr/util/log.h>
 
-#include "protocol.h"
+#include "protocol_core.h"
+#include "protocol_security_context.h"
 #include "protocol_internal.h"
 #include "trace.h"
 #include "util/global_filter.h"

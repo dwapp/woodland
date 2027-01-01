@@ -220,10 +220,14 @@ static int ipc_wait_timer_cb(void *data) {
 
 static void ipc_wait_idle_cb(void *data) {
     struct woodland_server *server = data;
-    server->ipc_wait_idle = NULL;
+    struct woodland_ipc_state *ipc = server->ipc;
+    if (!ipc) {
+        return;
+    }
+    ipc->wait_idle = NULL;
     struct woodland_ipc_client *client;
     struct woodland_ipc_client *tmp;
-    wl_list_for_each_safe(client, tmp, &server->ipc_clients, link) {
+    wl_list_for_each_safe(client, tmp, &ipc->clients, link) {
         if (client->wait) {
             ipc_wait_check_client(client);
         }
@@ -231,45 +235,46 @@ static void ipc_wait_idle_cb(void *data) {
 }
 
 static void ipc_schedule_wait_check(struct woodland_server *server) {
-    if (!server || !server->event_loop || server->ipc_wait_idle) {
+    if (!server || !server->event_loop || !server->ipc || server->ipc->wait_idle) {
         return;
     }
+    struct woodland_ipc_state *ipc = server->ipc;
     bool any_waiting = false;
     struct woodland_ipc_client *client;
-    wl_list_for_each(client, &server->ipc_clients, link) {
+    wl_list_for_each(client, &ipc->clients, link) {
         if (client->wait) {
             any_waiting = true;
             break;
         }
     }
     if (any_waiting) {
-        server->ipc_wait_idle =
+        ipc->wait_idle =
             wl_event_loop_add_idle(server->event_loop, ipc_wait_idle_cb, server);
     }
 }
 
 static void ipc_on_view_mapped(struct wl_listener *listener, void *data) {
     (void)data;
-    struct woodland_server *server = wl_container_of(listener, server, ipc_view_mapped);
-    ipc_schedule_wait_check(server);
+    struct woodland_ipc_state *ipc = wl_container_of(listener, ipc, view_mapped);
+    ipc_schedule_wait_check(ipc->server);
 }
 
 static void ipc_on_view_unmapped(struct wl_listener *listener, void *data) {
     (void)data;
-    struct woodland_server *server = wl_container_of(listener, server, ipc_view_unmapped);
-    ipc_schedule_wait_check(server);
+    struct woodland_ipc_state *ipc = wl_container_of(listener, ipc, view_unmapped);
+    ipc_schedule_wait_check(ipc->server);
 }
 
 static void ipc_on_view_changed(struct wl_listener *listener, void *data) {
     (void)data;
-    struct woodland_server *server = wl_container_of(listener, server, ipc_view_changed);
-    ipc_schedule_wait_check(server);
+    struct woodland_ipc_state *ipc = wl_container_of(listener, ipc, view_changed);
+    ipc_schedule_wait_check(ipc->server);
 }
 
 static void ipc_on_workspace_changed(struct wl_listener *listener, void *data) {
     (void)data;
-    struct woodland_server *server = wl_container_of(listener, server, ipc_workspace_changed);
-    ipc_schedule_wait_check(server);
+    struct woodland_ipc_state *ipc = wl_container_of(listener, ipc, workspace_changed);
+    ipc_schedule_wait_check(ipc->server);
 }
 
 static bool client_send_wait_error(struct woodland_ipc_client *client, const char *err) {
@@ -479,9 +484,12 @@ static int client_event(int fd, uint32_t mask, void *data) {
 
 static int ipc_accept(int fd, uint32_t mask, void *data) {
     struct woodland_server *server = data;
-    if (!(mask & WL_EVENT_READABLE)) {
+    /* 状态在监听源存活期间必然存在；判空放最前面，避免 accept 后
+     * 才发现无容器可挂而走到未入链的 client_destroy。 */
+    if (!server || !server->ipc || !(mask & WL_EVENT_READABLE)) {
         return 0;
     }
+    struct woodland_ipc_state *ipc = server->ipc;
     int client_fd = accept(fd, NULL, NULL);
     if (client_fd < 0) {
         if (errno != EAGAIN && errno != EINTR) {
@@ -514,12 +522,12 @@ static int ipc_accept(int fd, uint32_t mask, void *data) {
         free(client);
         return 0;
     }
-    wl_list_insert(&server->ipc_clients, &client->link);
+    wl_list_insert(&ipc->clients, &client->link);
     return 0;
 }
 
 const char *woodland_ipc_path(const struct woodland_server *server) {
-    return (server && server->ipc_path) ? server->ipc_path : "";
+    return (server && server->ipc && server->ipc->path) ? server->ipc->path : "";
 }
 
 bool woodland_ipc_init(struct woodland_server *server,
@@ -527,7 +535,17 @@ bool woodland_ipc_init(struct woodland_server *server,
     if (!server || !server->event_loop) {
         return false;
     }
-    wl_list_init(&server->ipc_clients);
+    if (server->ipc) {
+        return false;
+    }
+    struct woodland_ipc_state *ipc = calloc(1, sizeof(*ipc));
+    if (!ipc) {
+        return false;
+    }
+    ipc->server = server;
+    ipc->fd = -1;
+    wl_list_init(&ipc->clients);
+    server->ipc = ipc;
 
     /* 与 wayland socket 同目录同名规则：一个合成器一个调试 socket，
      * 多实例（嵌套跑测试）不会互相踩 */
@@ -582,34 +600,34 @@ bool woodland_ipc_init(struct woodland_server *server,
         return false;
     }
 
-    server->ipc_fd = fd;
-    server->ipc_path = strdup(path);
-    server->ipc_source = wl_event_loop_add_fd(server->event_loop, fd,
+    ipc->fd = fd;
+    ipc->path = strdup(path);
+    ipc->source = wl_event_loop_add_fd(server->event_loop, fd,
                                              WL_EVENT_READABLE, ipc_accept,
                                              server);
-    if (!server->ipc_source) {
+    if (!ipc->source) {
         close(fd);
-        server->ipc_fd = -1;
-        free(server->ipc_path);
-        server->ipc_path = NULL;
+        ipc->fd = -1;
+        free(ipc->path);
+        ipc->path = NULL;
         unlink(path);
         return false;
     }
 
     if (server->view_mapped.listener_list.next) {
-        woodland_listener_connect(&server->ipc_view_mapped, &server->view_mapped,
+        woodland_listener_connect(&ipc->view_mapped, &server->view_mapped,
                                   ipc_on_view_mapped, "ipc.view_mapped");
     }
     if (server->view_unmapped.listener_list.next) {
-        woodland_listener_connect(&server->ipc_view_unmapped, &server->view_unmapped,
+        woodland_listener_connect(&ipc->view_unmapped, &server->view_unmapped,
                                   ipc_on_view_unmapped, "ipc.view_unmapped");
     }
     if (server->view_changed.listener_list.next) {
-        woodland_listener_connect(&server->ipc_view_changed, &server->view_changed,
+        woodland_listener_connect(&ipc->view_changed, &server->view_changed,
                                   ipc_on_view_changed, "ipc.view_changed");
     }
     if (server->workspace_changed.listener_list.next) {
-        woodland_listener_connect(&server->ipc_workspace_changed, &server->workspace_changed,
+        woodland_listener_connect(&ipc->workspace_changed, &server->workspace_changed,
                                   ipc_on_workspace_changed, "ipc.workspace_changed");
     }
 
@@ -629,33 +647,38 @@ static void remove_listener_safe(struct wl_listener *l) {
 }
 
 void woodland_ipc_finish(struct woodland_server *server) {
-    if (!server) {
+    if (!server || !server->ipc) {
         return;
     }
-    if (server->ipc_wait_idle) {
-        wl_event_source_remove(server->ipc_wait_idle);
-        server->ipc_wait_idle = NULL;
+    struct woodland_ipc_state *ipc = server->ipc;
+    if (ipc->wait_idle) {
+        wl_event_source_remove(ipc->wait_idle);
+        ipc->wait_idle = NULL;
     }
-    remove_listener_safe(&server->ipc_view_mapped);
-    remove_listener_safe(&server->ipc_view_unmapped);
-    remove_listener_safe(&server->ipc_view_changed);
-    remove_listener_safe(&server->ipc_workspace_changed);
-    struct woodland_ipc_client *client;
-    struct woodland_ipc_client *tmp;
-    wl_list_for_each_safe(client, tmp, &server->ipc_clients, link) {
-        client_destroy(client);
+    remove_listener_safe(&ipc->view_mapped);
+    remove_listener_safe(&ipc->view_unmapped);
+    remove_listener_safe(&ipc->view_changed);
+    remove_listener_safe(&ipc->workspace_changed);
+    if (ipc->clients.next) {
+        struct woodland_ipc_client *client;
+        struct woodland_ipc_client *tmp;
+        wl_list_for_each_safe(client, tmp, &ipc->clients, link) {
+            client_destroy(client);
+        }
     }
-    if (server->ipc_source) {
-        wl_event_source_remove(server->ipc_source);
-        server->ipc_source = NULL;
+    if (ipc->source) {
+        wl_event_source_remove(ipc->source);
+        ipc->source = NULL;
     }
-    if (server->ipc_fd >= 0) {
-        close(server->ipc_fd);
-        server->ipc_fd = -1;
+    if (ipc->fd >= 0) {
+        close(ipc->fd);
+        ipc->fd = -1;
     }
-    if (server->ipc_path) {
-        unlink(server->ipc_path);
-        free(server->ipc_path);
-        server->ipc_path = NULL;
+    if (ipc->path) {
+        unlink(ipc->path);
+        free(ipc->path);
+        ipc->path = NULL;
     }
+    free(ipc);
+    server->ipc = NULL;
 }

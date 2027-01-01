@@ -17,7 +17,7 @@
 #include <wayland-server-core.h>
 #include <xkbcommon/xkbcommon.h>
 
-#include "protocol.h"
+#include "protocol_action.h"
 #include "util/json.h"
 #include "woodland.h"
 

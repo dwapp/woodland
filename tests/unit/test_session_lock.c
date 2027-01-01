@@ -34,6 +34,7 @@
 #include "seat.h"
 #include "session_lock.h"
 #include "view.h"
+#include "shell.h"
 #include "woodland.h"
 
 struct client_state {

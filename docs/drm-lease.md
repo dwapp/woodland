@@ -134,7 +134,7 @@ sequenceDiagram
 
 ## 4. 接口说明
 
-### 公开接口（`include/protocol.h`）
+### 公开接口（`include/protocol_core.h`）
 ```c
 /** 将 DRM 输出提议给 DRM lease 管理器 */
 void woodland_protocol_offer_drm_lease(struct woodland_server *server,

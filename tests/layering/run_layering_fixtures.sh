@@ -90,6 +90,15 @@ make_tree "$WORK/t"
 printf '#include "protocol.h"\n' >> "$WORK/t/include/ssd.h"
 expect "公共头 include protocol.h" 1 "include/ssd.h 不得直接 include" "$WORK/t"
 
+# 3b. 拆分后的协议公共头同样禁止：拆完只挡 protocol.h 等于没挡
+make_tree "$WORK/t"
+printf '#include "protocol_security_context.h"\n' >> "$WORK/t/src/ui/ui.c"
+expect "src/ui 直接 include protocol_*.h" 1 "src/ui 不得直接 include" "$WORK/t"
+
+make_tree "$WORK/t"
+printf '#include "protocol_shortcut.h"\n' >> "$WORK/t/include/ssd.h"
+expect "公共头 include protocol_*.h" 1 "include/ssd.h 不得直接 include" "$WORK/t"
+
 # 4. 写法变体：两个空格的 include 不能被字面量 grep 放过
 make_tree "$WORK/t"
 printf '#include  "protocol.h"\n' >> "$WORK/t/src/layer/layer.c"

@@ -36,6 +36,7 @@
 #include "output.h"
 #include "seat.h"
 #include "view.h"
+#include "shell.h"
 #include "woodland.h"
 #include "woodland_config.h"
 #include "workspace.h"

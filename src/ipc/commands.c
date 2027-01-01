@@ -32,7 +32,14 @@
 #include "magnifier.h"
 #include "output.h"
 #include "placement.h"
-#include "protocol.h"
+#include "protocol_action.h"
+#include "protocol_appearance.h"
+#include "protocol_dde_shell.h"
+#include "protocol_remote_subsurface.h"
+#include "protocol_security_context.h"
+#include "protocol_toplevel.h"
+#include "protocol_wine.h"
+#include "protocol_xwindow.h"
 #include "selfcheck.h"
 #include "show_desktop.h"
 #include "ssd.h"
@@ -951,10 +958,10 @@ static void ipc_get_tree(struct woodland_server *server, struct woodland_json *o
     woodland_json_raw(out, "{\"ok\":true,\"cmd\":\"get_tree\"");
     woodland_json_obj_int(&obj, "schema_version", WOODLAND_IPC_SCHEMA_VERSION);
     woodland_json_obj_int(&obj, "pid", (long long)getpid());
-    woodland_json_obj_str(&obj, "ipc", server->ipc_path);
+    woodland_json_obj_str(&obj, "ipc", woodland_ipc_path(server));
     woodland_json_obj_str(&obj, "placement_policy",
                           woodland_placement_policy_name(server->placement_policy));
-    woodland_json_obj_bool(&obj, "self_check", server->self_check);
+    woodland_json_obj_bool(&obj, "self_check", woodland_selfcheck_enabled(server));
     /* 这台合成器此刻会不会画圆角/模糊：脚本据此决定 deco.rendered 的期望值。
      * 编译期开关（-Deffects）只决定 scenefx 是否参与链接，这里是 [effects]
      * enabled 的实时值。 */

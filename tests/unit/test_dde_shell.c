@@ -5,7 +5,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#include "protocol.h"
+#include "protocol_dde_shell.h"
 #include "util/json.h"
 #include "view.h"
 #include "woodland.h"

@@ -5,11 +5,30 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
+#include <wayland-server-core.h>
 
 struct woodland_server;
 struct woodland_view;
 struct woodland_json;
 struct woodland_ipc_wait;
+
+/*
+ * 调试接口运行时状态：字段从 struct woodland_server 收拢到这里，
+ * 全局状态里只留一个不透明指针（server->ipc）。外部只经 ipc.h 的
+ * init/finish/path 接口访问。
+ */
+struct woodland_ipc_state {
+    struct woodland_server *server;
+    char *path;
+    int fd;
+    struct wl_event_source *source;
+    struct wl_list clients; /* struct woodland_ipc_client.link */
+    struct wl_event_source *wait_idle;
+    struct wl_listener view_mapped;
+    struct wl_listener view_unmapped;
+    struct wl_listener view_changed;
+    struct wl_listener workspace_changed;
+};
 
 /* 解析与公共计算辅助（src/ipc/wait.c, src/ipc/inspect.c） */
 const char *woodland_ipc_next_token(const char *p, char *tok, size_t cap);

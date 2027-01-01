@@ -113,7 +113,7 @@ struct woodland_layer_surface {
 };
 ```
 
-- 解析放在 `src/layer/layer.c`（下层模块），**不 include `protocol.h`**，
+- 解析放在 `src/layer/layer.c`（下层模块），**不 include 协议公共头（`protocol_*.h`）**，
   避免 shell/protocol 反向依赖。
 - 在 `new_layer_surface` 创建 `woodland_layer_surface` 时一次性赋值；namespace
   协议上不可变，不需要 listener。
@@ -224,11 +224,11 @@ struct woodland_view {
 ## 5. 模块边界（CI 分层红线）
 
 - `src/layer/layer.c` 只 include `layer.h` + `output.h` + `woodland.h`，**不 include
-  `protocol.h`**；scope 解析留在 layer 模块。
+  协议公共头（`protocol_*.h`）**；scope 解析留在 layer 模块。
 - `src/protocol/window.c` 只调用 `woodland_view_set_tag()` / `woodland_action_run()`，
   不直接操作 scene 节点或 session-lock。
-- `src/shell/*` 消费 `view->tag_kind` / `layer_scope()`，不反向 include `protocol.h`。
-- 新增枚举放 `include/layer.h` / `include/view.h`（下层可见），不放 `include/protocol.h`。
+- `src/shell/*` 消费 `view->tag_kind` / `layer_scope()`，不反向 include 协议公共头。
+- 新增枚举放 `include/layer.h` / `include/view.h`（下层可见），不放 `include/protocol_*.h`。
 - 完成后跑 `./tools/check-layering.sh` 与 `./tools/verify.sh --quick`。
 
 ## 6. 测试策略

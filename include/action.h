@@ -17,7 +17,7 @@ struct wlr_output;
  * 协议（shortcut / compositor-action / foreign-toplevel）、窗口菜单
  * 只负责把请求翻译成 `struct woodland_action_request`，执行统一落在这里。
  * 依赖方向是 protocol/ipc/seat/menu → action → shell 状态 API；action 不认识
- * 任何协议枚举，shell 也不 include protocol.h。
+ * 任何协议枚举，shell 也不 include 协议公共头（protocol_*.h）。
  *
  * 目前窗口菜单、shortcut、compositor-action、foreign-toplevel、wine
  * window management/state、xdg activation、dde-shell 的窗口/工作区/浮层动作，

@@ -9,7 +9,6 @@
 
 #include "output.h"
 #include "protocol_internal.h"
-#include "protocol.h"
 #include "woodland.h"
 
 struct woodland_proto_drm_lease {

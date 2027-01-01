@@ -14,6 +14,7 @@
 #include "util/log.h"
 #include "version.h"
 #include "woodland.h"
+#include "selfcheck.h"
 
 static void print_version(void)
 {
@@ -163,7 +164,7 @@ int main(int argc, char *argv[])
     server.config_path = config_path;
     server.placement_policy = placement;
     server.placement_specified = placement_specified;
-    server.self_check = self_check;
+    woodland_selfcheck_set_enabled(&server, self_check);
     server.no_shortcut_client = no_shortcut_client;
     server.debug_ctl = debug_ctl;
     if (!woodland_server_init(&server)) {

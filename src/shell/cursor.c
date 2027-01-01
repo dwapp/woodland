@@ -32,6 +32,7 @@
 #include "shell_internal.h"
 #include "ssd.h"
 #include "view.h"
+#include "shell.h"
 #include "workspace.h"
 #include "multitask_view.h"
 #include "window_menu.h"

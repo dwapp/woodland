@@ -17,6 +17,7 @@
 #include "text_buffer.h"
 #include "util/listener.h"
 #include "view.h"
+#include "shell.h"
 #include "woodland.h"
 
 static void lock_output_reconfigure(struct woodland_session_lock_output *lock_output);
