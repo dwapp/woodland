@@ -3,7 +3,13 @@
 ## 1. 模块职责与核心文件
 
 `src/xwayland` 负责 X11 应用程序兼容支持与 Xwayland 进程生命周期：
-- `src/xwayland/xwayland.c`：`wlr_xwayland` 实例管理、X11 toplevel 视图生命周期封装、override-redirect（unmanaged）悬浮窗口追踪、托盘窗口物理摆位（`woodland_xwayland_move_by_wid`）。
+- `src/xwayland/xwayland.c`：模块入口、`wlr_xwayland` 实例管理、X11 toplevel 分发，以及跨状态机的刷新协调与光标更新。
+- `src/xwayland/xwayland_managed.c`：managed（普通顶层窗口）状态机与视图生命周期。
+- `src/xwayland/xwayland_unmanaged.c`：override-redirect（unmanaged）悬浮窗口追踪与 XEmbed 托盘窗口定位。
+- `src/xwayland/xwayland_xsettings.c`：XSETTINGS / `Xft.dpi` / `RESOURCE_MANAGER` 的启动、发布与恢复。
+- `src/xwayland/xwayland_render.c`：`native_resolution` 缩放与滤波的共享渲染适配（`xwl_rescale_*`、`xwl_get_scale_filter_mode`）。
+- `src/xwayland/xwayland_placement.c`：按 window id 摆位（`woodland_xwayland_move_by_wid`）与 X11 Z 序同步。
+- `src/xwayland/xwayland_internal.h`：模块内跨文件共享声明（不安装、不跨模块 include）。
 
 ## 2. 关键硬约束
 
