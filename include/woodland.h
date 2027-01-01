@@ -493,6 +493,8 @@ struct woodland_server {
     struct wlr_ext_image_copy_capture_manager_v1 *image_copy_capture_manager;
     struct wl_listener image_copy_new_session;
     struct wl_list capture_sessions; /* struct capture_session_watch.link */
+    struct wl_list capture_views;    /* struct woodland_view.capture_link */
+    struct wl_listener capture_lock_changed;
     struct wlr_ext_output_image_capture_source_manager_v1 *output_capture_source_manager;
     struct wl_listener output_capture_request;
     struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1 *toplevel_capture_manager;

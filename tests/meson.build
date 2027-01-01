@@ -885,6 +885,17 @@ if get_option('test').enabled()
   test('smoke-capture',
        find_program('sh'),
        args: [meson.current_source_dir() / 'smoke' / 'run_capture_smoke.sh',
+              '--basic',
+              woodland_bin.full_path(),
+              wltop_path] + capture_client_args,
+       suite: ['smoke'],
+       is_parallel: false,
+       timeout: 60)
+
+  test('smoke-capture-isolation',
+       find_program('sh'),
+       args: [meson.current_source_dir() / 'smoke' / 'run_capture_smoke.sh',
+              '--isolation',
               woodland_bin.full_path(),
               wltop_path,
               wctl_bin.full_path()] + capture_client_args,

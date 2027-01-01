@@ -33,6 +33,9 @@ bool woodland_capture_reinit_render(struct woodland_server *server,
 /** 同步 XDG 视图在独立捕获场景中的几何裁剪（xdg->geometry 变更或初建捕获树时调用）。 */
 void woodland_capture_view_sync_clip(struct woodland_view *view);
 
+/** 同步 Xwayland 视图在独立捕获场景中的逻辑目标尺寸与缩放滤镜（与 view->scene_surface 一致）。 */
+void woodland_capture_view_sync_xwayland(struct woodland_view *view);
+
 /** 新建 XDG popup 时若所属视图已建独立捕获场景，同步挂入镜像节点（支持嵌套）。 */
 void woodland_capture_popup_attach(struct woodland_view *view,
                                    struct wlr_xdg_popup *popup);

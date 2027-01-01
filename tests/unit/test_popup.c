@@ -19,6 +19,7 @@
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_ext_image_capture_source_v1.h>
 #include <wlr/types/wlr_subcompositor.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
@@ -69,6 +70,14 @@ static const struct wl_registry_listener registry_listener = {
     .global = registry_global,
     .global_remove = registry_global_remove,
 };
+
+static int test_cap_damage_events = 0;
+
+static void on_test_cap_damage(struct wl_listener *listener, void *data) {
+    (void)listener;
+    (void)data;
+    test_cap_damage_events++;
+}
 
 static void wm_base_ping(void *data, struct xdg_wm_base *base, uint32_t serial) {
     (void)data;
@@ -498,15 +507,29 @@ int main(void) {
 #endif
 
     /* 独立捕获场景中的 popup 镜像：一级 popup 挂为 capture_scene->tree 子节点，
-     * 嵌套子 popup 挂在父 popup 镜像树下并继承偏移，重复 attach 幂等。 */
+     * 嵌套子 popup 挂在父 popup 镜像树下并继承偏移，重复 attach 幂等，
+     * 且新挂接的已映射 popup 会经 output->events.damage 失效私有捕获输出。 */
     view->capture_scene = wlr_scene_create();
     assert(view->capture_scene != NULL);
     view->capture_scene->restack_xwayland_surfaces = false;
     struct wlr_scene_tree *cap_top =
         wlr_scene_xdg_surface_create(&view->capture_scene->tree, view->xdg_toplevel->base);
     assert(cap_top != NULL);
+    struct wlr_ext_image_capture_source_v1 *cap_src =
+        wlr_ext_image_capture_source_v1_create_with_scene_node(
+            &view->capture_scene->tree.node, server.event_loop,
+            server.allocator, server.renderer);
+    assert(cap_src != NULL);
+    assert(!wl_list_empty(&view->capture_scene->outputs));
+    struct wlr_scene_output *cap_out =
+        wl_container_of(view->capture_scene->outputs.next, cap_out, link);
+    struct wl_listener cap_damage_listener = {.notify = on_test_cap_damage};
+    test_cap_damage_events = 0;
+    wl_signal_add(&cap_out->output->events.damage, &cap_damage_listener);
 
     woodland_capture_popup_attach(view, srv_pop);
+    assert(test_cap_damage_events > 0);
+    wl_list_remove(&cap_damage_listener.link);
     woodland_capture_popup_attach(view, srv_nested);
     assert(wl_list_length(&view->capture_scene->tree.children) == 2);
 

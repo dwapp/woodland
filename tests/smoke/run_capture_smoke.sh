@@ -9,16 +9,47 @@
 #   - 最小化捕获：目标窗口最小化后抓帧不黑屏、不挂起、颜色与尺寸正确
 #   - 非活动工作区捕获：切走工作区后抓帧仍正常返回目标窗口内容
 #
-# 用法: sh run_capture_smoke.sh <woodland 二进制> [wltop 二进制] [wctl 二进制] [simple_ssd 二进制]
+# 用法:
+#   sh run_capture_smoke.sh --basic <woodland> [wltop] [simple_ssd]
+#   sh run_capture_smoke.sh --isolation <woodland> [wltop] [wctl] [simple_ssd]
+#   （无模式参数时保持兼容：传 >=4 个参数跑 --isolation，否则跑 --basic）
 set -eu
 
+MODE=""
+case "${1:-}" in
+    --basic)
+        MODE=basic
+        shift
+        ;;
+    --isolation)
+        MODE=isolation
+        shift
+        ;;
+    *)
+        if [ "$#" -ge 4 ]; then
+            MODE=isolation
+        else
+            MODE=basic
+        fi
+        ;;
+esac
+
 . "$(dirname "$0")/lib.sh"
-smoke_init capture
+if [ "$MODE" = "isolation" ]; then
+    smoke_init capture_isolation
+else
+    smoke_init capture
+fi
 
 BIN="${1:-./build/src/woodland}"
 WLTOP="${2:-./build/tests/wltop}"
-WCTL="${3:-./build/tests/wctl}"
-SIMPLE_SSD="${4:-./build/tests/simple_ssd}"
+if [ "$MODE" = "isolation" ]; then
+    WCTL="${3:-./build/tests/wctl}"
+    SIMPLE_SSD="${4:-./build/tests/simple_ssd}"
+else
+    WCTL=""
+    SIMPLE_SSD="${3:-./build/tests/simple_ssd}"
+fi
 [ -x "$BIN" ] || { echo "binary not found: $BIN" >&2; exit 125; }
 
 for tool in grim file; do
@@ -40,23 +71,36 @@ else
     exit 77
 fi
 
-HAVE_ISOLATION=0
-if [ -n "$SIMPLE_SSD" ] && [ -x "$SIMPLE_SSD" ] \
-    && [ -n "$WCTL" ] && [ -x "$WCTL" ] \
-    && command -v jq >/dev/null 2>&1 \
-    && command -v python3 >/dev/null 2>&1; then
+if [ "$MODE" = "isolation" ]; then
+    if [ -z "$SIMPLE_SSD" ] || [ ! -x "$SIMPLE_SSD" ]; then
+        echo "simple_ssd not found, skip capture-isolation smoke" >&2
+        exit 77
+    fi
+    if [ -z "$WCTL" ] || [ ! -x "$WCTL" ]; then
+        echo "wctl not found, skip capture-isolation smoke" >&2
+        exit 77
+    fi
+    for tool in jq python3; do
+        command -v "$tool" >/dev/null 2>&1 || {
+            echo "$tool not found, skip capture-isolation smoke" >&2
+            exit 77
+        }
+    done
     HAVE_ISOLATION=1
     CLIENT_CMD="$SIMPLE_SSD"
     CLIENT_MATCH=org.woodland.cap-target
-elif [ -n "$SIMPLE_SSD" ] && [ -x "$SIMPLE_SSD" ]; then
-    CLIENT_CMD="$SIMPLE_SSD"
-    CLIENT_MATCH=org.woodland.simple-ssd
-elif command -v weston-simple-shm >/dev/null 2>&1; then
-    CLIENT_CMD=weston-simple-shm
-    CLIENT_MATCH=org.freedesktop.weston.simple-shm
 else
-    echo "neither simple_ssd nor weston-simple-shm available, skip capture smoke" >&2
-    exit 77
+    HAVE_ISOLATION=0
+    if [ -n "$SIMPLE_SSD" ] && [ -x "$SIMPLE_SSD" ]; then
+        CLIENT_CMD="$SIMPLE_SSD"
+        CLIENT_MATCH=org.woodland.simple-ssd
+    elif command -v weston-simple-shm >/dev/null 2>&1; then
+        CLIENT_CMD=weston-simple-shm
+        CLIENT_MATCH=org.freedesktop.weston.simple-shm
+    else
+        echo "neither simple_ssd nor weston-simple-shm available, skip capture smoke" >&2
+        exit 77
+    fi
 fi
 
 unset WAYLAND_DISPLAY
@@ -68,8 +112,11 @@ client_pid=""
 cover_pid=""
 popup_pid=""
 live_popup_pid=""
+edge_popup_pid=""
 
 smoke_cleanup() {
+    smoke_stop_pid "$edge_popup_pid" 10
+    edge_popup_pid=""
     smoke_stop_pid "$live_popup_pid" 10
     live_popup_pid=""
     smoke_stop_pid "$popup_pid" 10
@@ -231,7 +278,7 @@ if [ "$HAVE_ISOLATION" -eq 0 ]; then
         echo "toplevel capture size unexpected: '$size'" >&2
         exit 1
     }
-    echo "capture smoke OK: screencopy 1280x720 + region 200x150 + toplevel ${tw}x${th} (isolation check skipped: missing wctl/jq/python3/simple_ssd)"
+    echo "capture smoke OK: screencopy 1280x720 + region 200x150 + toplevel ${tw}x${th}"
     exit 0
 fi
 
@@ -373,4 +420,35 @@ assert_ppm_pixel_rgb "$WORK/popup_live.ppm" 250 250 200 200 10e020 "live popup t
 assert_ppm_pixel_rgb "$WORK/popup_live.ppm" 250 250 30 30 2060f0 "live popup level-1"
 assert_ppm_pixel_rgb "$WORK/popup_live.ppm" 250 250 70 70 f0d010 "live popup level-2 nested"
 
-echo "capture smoke OK: screencopy 1280x720 + region 200x150 + isolated toplevel (plain/occluded/minimized/inactive-ws/popup-lazy/popup-live 250x250)"
+# g. 紧贴窗口外侧边界打开的 popup：超出原 250x250 边界后捕获尺寸须扩至 330x250
+"$SIMPLE_SSD" --title cap-edge-popup --app-id org.woodland.cap-edge-popup \
+    --color 10e020 --popup-color 2060f0 --popup-pos 250 0 --popup-on-usr1 \
+    >"$WORK/edge_popup.log" 2>&1 &
+edge_popup_pid=$!
+
+"$WCTL" -s "$SOCK" -t 5000 wait view_mapped app_id=org.woodland.cap-edge-popup >/dev/null \
+    || smoke_fail "edge-popup view did not map"
+view_e="$(w get_tree | jq -r '.views[] | select(.app_id == "org.woodland.cap-edge-popup") | .id' | head -1)"
+[ -n "$view_e" ] || smoke_fail "edge-popup view id missing"
+identifier_e="$(wait_identifier org.woodland.cap-edge-popup)" \
+    || smoke_fail "wltop did not list org.woodland.cap-edge-popup"
+
+w move "$view_e" 500 250 | jq -e '.ok == true' >/dev/null \
+    || smoke_fail "move edge-popup view failed"
+ex="$(w get_tree | jq -r --argjson id "$view_e" '.views[] | select(.id == $id) | .content[0]')"
+ey="$(w get_tree | jq -r --argjson id "$view_e" '.views[] | select(.id == $id) | .content[1]')"
+
+timeout 10 grim -T "$identifier_e" -t ppm "$WORK/edge_before.ppm" \
+    || smoke_fail "pre-edge-popup toplevel PPM capture failed"
+assert_ppm_pixel_rgb "$WORK/edge_before.ppm" 250 250 125 125 10e020 "pre-edge-popup toplevel bg"
+
+kill -USR1 "$edge_popup_pid"
+"$WCTL" -s "$SOCK" -t 5000 wait pixel x="$((ex + 280))" y="$((ey + 40))" hex=#2060f0 >/dev/null \
+    || smoke_fail "edge-outside popup did not appear on desktop"
+
+timeout 10 grim -T "$identifier_e" -t ppm "$WORK/edge_after.ppm" \
+    || smoke_fail "edge-outside popup toplevel PPM capture failed"
+assert_ppm_pixel_rgb "$WORK/edge_after.ppm" 330 250 125 125 10e020 "edge-outside popup toplevel bg"
+assert_ppm_pixel_rgb "$WORK/edge_after.ppm" 330 250 280 40 2060f0 "edge-outside popup pixels"
+
+echo "capture-isolation smoke OK: plain/occluded/minimized/inactive-ws/popup-lazy/popup-live/popup-edge-expand"

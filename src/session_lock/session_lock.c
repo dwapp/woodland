@@ -407,10 +407,9 @@ static void handle_new_lock(struct wl_listener *listener, void *data)
 
     session_lock->locked = true;
     session_lock->lock = lock;
-    wlr_session_lock_v1_send_locked(lock);
-
-    /* 状态落定之后再通知：订阅方读 is_locked 拿到的就是新值 */
+    /* 状态落定后先通知订阅方（撤销普通窗口捕获源、暂停壁纸等），再回复 locked */
     wl_signal_emit_mutable(&session_lock->lock_changed, NULL);
+    wlr_session_lock_v1_send_locked(lock);
 }
 
 static void handle_manager_destroy(struct wl_listener *listener, void *data)

@@ -252,9 +252,13 @@ struct woodland_view {
     struct wl_listener ext_handle_destroy;
     /* 按窗口取源时惰性创建的独立捕获场景与捕获源，只挂窗口客户端 surface，
      * 与主 server->scene 隔离（避免录到上层遮挡窗口、壁纸或因最小化/切工作区禁用断帧）。 */
+    struct wl_list capture_link; /* server->capture_views（独立于 mapped 状态） */
     struct wlr_scene *capture_scene;
     struct wlr_scene_tree *capture_tree;
     struct wl_listener capture_tree_destroy;
+    struct wlr_scene_surface *capture_surface;
+    struct wl_listener capture_surface_destroy;
+    struct wl_listener capture_surface_commit;
     struct wlr_ext_image_capture_source_v1 *capture_source;
     struct wl_listener capture_source_destroy;
     /* 当前正在录制本窗口的 ext-image-copy-capture 会话数（>0 时豁免 xdg_toplevel.suspended） */
