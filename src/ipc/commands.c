@@ -9,7 +9,9 @@
  * 这里的命令全部只读。写命令（移动/聚焦/注入输入）在 ctl.c，且只有
  * --debug-ctl 打开时才生效：默认调试 socket 仍然是只读的。
  */
+#include <limits.h>
 #include <stdint.h>
+#include <stdlib.h>
 #include <string.h>
 #include <unistd.h>
 
@@ -49,6 +51,7 @@
 #include "view.h"
 #include "woodland.h"
 #include "woodland_config.h"
+#include "output_config.h"
 #include "multitask_view.h"
 #include "window_menu.h"
 #include "window_switcher.h"
@@ -269,6 +272,31 @@ static const struct ipc_field_doc reload_config_fields[] = {
     {"path", "str|null", "path of loaded configuration file"},
 };
 
+static const struct ipc_field_doc get_shortcuts_fields[] = {
+    {"shortcut_manager", "obj",
+     "same subtree as get_tree.shortcut_manager: available, acquired, "
+     "manager_count, binding_count, capture_count, capture_pending, "
+     "activation_count, last_action, last_outcome, last_activation, "
+     "bindings (obj[]: name, kind: key|swipe|hold, key, flags, finger, "
+     "direction, action)"},
+};
+
+static const struct ipc_field_doc get_config_files_fields[] = {
+    {"config_toml", "obj",
+     "resolved_path (str: search result, null when no file found), "
+     "loaded_path (str|null: what the running config came from), exists "
+     "(bool: resolved_path readable)"},
+    {"appearance_json", "obj", "path (str), exists (bool: readable on disk)"},
+    {"outputs_json", "obj", "path (str), exists (bool)"},
+    {"output_uuids_json", "obj", "path (str), exists (bool)"},
+    {"shortcut_client", "obj",
+     "WOODLAND_SHORTCUTD env override (str|null; off/empty means disabled)"},
+};
+
+static const struct ipc_field_doc config_schema_fields[] = {
+    {"schema", "obj", "JSON Schema (draft-07) of config.toml; kept in sync with src/config/config.c by hand"},
+};
+
 static const struct ipc_field_doc pixel_fields[] = {
     {"x", "int", "layout x coordinate"},
     {"y", "int", "layout y coordinate"},
@@ -309,6 +337,8 @@ static const struct ipc_field_doc help_fields[] = {
     {"commands", "obj[]", "this list: name, desc, fields[{name,type,desc}]"},
 };
 /* handler 原型：表在上面，实现在后面；新增命令时两边一起补 */
+/* config_schema.c 里的静态 schema 字符串，本文件只读引用 */
+extern const char *const woodland_ipc_config_schema_json;
 static bool ipc_cmd_help(struct woodland_server *server, const char *args,
                          struct woodland_json *out);
 static bool ipc_cmd_ping(struct woodland_server *server, const char *args,
@@ -331,6 +361,12 @@ static bool ipc_cmd_get_config(struct woodland_server *server, const char *args,
                                struct woodland_json *out);
 static bool ipc_cmd_reload_config(struct woodland_server *server, const char *args,
                                   struct woodland_json *out);
+static bool ipc_cmd_get_shortcuts(struct woodland_server *server, const char *args,
+                                  struct woodland_json *out);
+static bool ipc_cmd_get_config_files(struct woodland_server *server, const char *args,
+                                     struct woodland_json *out);
+static bool ipc_cmd_config_schema(struct woodland_server *server, const char *args,
+                                  struct woodland_json *out);
 static bool ipc_cmd_pixel(struct woodland_server *server, const char *args,
                           struct woodland_json *out);
 static bool ipc_cmd_screenshot(struct woodland_server *server, const char *args,
@@ -349,6 +385,9 @@ static const char *const self_check_names[] = {"self_check", "self-check", NULL}
 static const char *const get_config_names[] = {"get_config", "get-config", "config", NULL};
 static const char *const reload_config_names[] = {"reload_config", "reload-config", "reload",
                                                   NULL};
+static const char *const get_shortcuts_names[] = {"get_shortcuts", "shortcuts", NULL};
+static const char *const get_config_files_names[] = {"get_config_files", "config-files", NULL};
+static const char *const config_schema_names[] = {"config_schema", "config-schema", NULL};
 static const char *const pixel_names[] = {"pixel", NULL};
 static const char *const screenshot_names[] = {"screenshot", NULL};
 static const char *const wait_names[] = {"wait", NULL};
@@ -376,6 +415,13 @@ static const struct ipc_command ipc_commands[] = {
      IPC_FIELDS_LEN(get_config_fields), ipc_cmd_get_config},
     {reload_config_names, "hot-reload configuration from file", reload_config_fields,
      IPC_FIELDS_LEN(reload_config_fields), ipc_cmd_reload_config},
+    {get_shortcuts_names, "effective shortcut bindings (treeland-shortcut-manager)",
+     get_shortcuts_fields, IPC_FIELDS_LEN(get_shortcuts_fields), ipc_cmd_get_shortcuts},
+    {get_config_files_names,
+     "config file paths with exists/loaded status (alias: config-files)",
+     get_config_files_fields, IPC_FIELDS_LEN(get_config_files_fields), ipc_cmd_get_config_files},
+    {config_schema_names, "JSON Schema of config.toml (alias: config-schema)",
+     config_schema_fields, IPC_FIELDS_LEN(config_schema_fields), ipc_cmd_config_schema},
     {pixel_names, "sample one rendered pixel at layout coords with scene attribution",
      pixel_fields, IPC_FIELDS_LEN(pixel_fields), ipc_cmd_pixel},
     {screenshot_names,
@@ -1323,6 +1369,77 @@ static void ipc_get_config(struct woodland_server *server, struct woodland_json 
         woodland_json_raw(out, "null");
     }
     woodland_json_obj_close(&obj);
+}
+
+static bool ipc_cmd_get_shortcuts(struct woodland_server *server, const char *args,
+                                  struct woodland_json *out)
+{
+    (void)args;
+    struct woodland_json_obj obj = {.json = out, .first = false};
+    woodland_json_raw(out, "{\"ok\":true,\"cmd\":\"get_shortcuts\"");
+    woodland_json_obj_key(&obj, "shortcut_manager");
+    woodland_protocol_shortcut_status(server, out);
+    woodland_json_obj_close(&obj);
+    return true;
+}
+
+static void ipc_config_file_entry(struct woodland_json_obj *parent, const char *key,
+                                  bool (*path_fn)(char *buf, size_t size))
+{
+    char path[PATH_MAX];
+    bool have = path_fn(path, sizeof(path));
+    struct woodland_json_obj obj;
+    woodland_json_obj_key(parent, key);
+    woodland_json_obj_open(&obj, parent->json);
+    woodland_json_obj_str(&obj, "path", have ? path : NULL);
+    woodland_json_obj_bool(&obj, "exists", have && access(path, R_OK) == 0);
+    woodland_json_obj_close(&obj);
+}
+
+static bool ipc_cmd_get_config_files(struct woodland_server *server, const char *args,
+                                     struct woodland_json *out)
+{
+    (void)args;
+    char *search = woodland_config_resolve_path(NULL);
+
+    struct woodland_json_obj obj;
+    woodland_json_obj_open(&obj, out);
+    woodland_json_obj_bool(&obj, "ok", true);
+    woodland_json_obj_str(&obj, "cmd", "get_config_files");
+
+    woodland_json_obj_key(&obj, "config_toml");
+    struct woodland_json_obj toml;
+    woodland_json_obj_open(&toml, out);
+    woodland_json_obj_str(&toml, "resolved_path", search);
+    woodland_json_obj_str(&toml, "loaded_path",
+                          server->config ? server->config->loaded_path : NULL);
+    woodland_json_obj_bool(&toml, "exists", search && access(search, R_OK) == 0);
+    woodland_json_obj_close(&toml);
+    free(search);
+
+    ipc_config_file_entry(&obj, "appearance_json", woodland_config_appearance_path);
+    ipc_config_file_entry(&obj, "outputs_json", woodland_output_config_json_path);
+    ipc_config_file_entry(&obj, "output_uuids_json", woodland_output_config_uuids_path);
+
+    woodland_json_obj_key(&obj, "shortcut_client");
+    struct woodland_json_obj sc;
+    woodland_json_obj_open(&sc, out);
+    woodland_json_obj_str(&sc, "env", getenv("WOODLAND_SHORTCUTD"));
+    woodland_json_obj_close(&sc);
+
+    woodland_json_obj_close(&obj);
+    return true;
+}
+
+static bool ipc_cmd_config_schema(struct woodland_server *server, const char *args,
+                                  struct woodland_json *out)
+{
+    (void)server;
+    (void)args;
+    woodland_json_raw(out, "{\"ok\":true,\"cmd\":\"config_schema\",\"schema\":");
+    woodland_json_raw(out, woodland_ipc_config_schema_json);
+    woodland_json_raw(out, "}");
+    return true;
 }
 
 static bool ipc_reload_config(struct woodland_server *server, struct woodland_json *out)

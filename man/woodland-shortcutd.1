@@ -40,7 +40,7 @@
 .SH 文件
 .TP
 .B ~/.config/woodland/shortcuts.toml
-默认键位配置；修改后守护进程会自动重载。
+默认键位配置；修改后向守护进程发 \fBSIGHUP\fR 重载（无 inotify 自动监听）。
 .SH 另见
 .BR woodland (1),
 .BR wctl (1)

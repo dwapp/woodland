@@ -96,7 +96,9 @@ wctl wait <cond> [key=val...]  # 等待事件/状态/像素就绪（替代脚本
 
 - 新建此类模块时，`meson.build` 首行注释标明"纯计算叶子模块（同 rules_lib 模式）：零 link_with"。
 - 叶子库内严禁 include 协议头、触摸 `struct woodland_server`、注册 `wl_signal`。
-- `tools/check-layering.sh` 为叶子层配有专门的 include 白名单规则，收紧方向是"叶子只出不进"。
+- `tools/check-layering.sh` 已为 `geometry` / `layout_calc` / `output_config_core` /
+  `toplevel_diff` 四库配有 include 白名单规则（rules_lib 早于该机制，暂无对应规则，待补）；
+  收紧方向是"叶子只出不进"。
 
 ---
 

@@ -14,6 +14,10 @@ struct woodland_output;
 
 bool woodland_saved_outputs_load(struct woodland_saved_outputs *list);
 
+/** outputs.json / output-uuids.json 的实际路径（~/.config/woodland/ 下）。 */
+bool woodland_output_config_json_path(char *buf, size_t size);
+bool woodland_output_config_uuids_path(char *buf, size_t size);
+
 /** 在配置列表中按 wlr_output 查找记录（优先匹配物理 output_id，再退回 name） */
 const struct woodland_saved_output *
 woodland_saved_outputs_find(const struct woodland_saved_outputs *list,

@@ -52,6 +52,16 @@ static bool uuids_path(char *buf, size_t size)
     return snprintf(buf, size, "%s/output-uuids.json", dir) < (int)size;
 }
 
+bool woodland_output_config_json_path(char *buf, size_t size)
+{
+    return config_path(buf, size);
+}
+
+bool woodland_output_config_uuids_path(char *buf, size_t size)
+{
+    return uuids_path(buf, size);
+}
+
 static bool mkdir_parents(const char *path)
 {
     char buf[512];
