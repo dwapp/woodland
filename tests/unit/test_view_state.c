@@ -33,6 +33,7 @@
 #include "rule_apply.h"
 #include "scene.h"
 #include "selfcheck.h"
+#include "session_lock.h"
 #include "ssd.h"
 #include "trace.h"
 #include "view.h"
@@ -1935,6 +1936,41 @@ int main(void)
     assert(lv2.view.snapped_edges == 0);
     assert_selfcheck_all_ok(&server, "rejected snap release leaves trace");
     woodland_trace_finish();
+
+    /*
+     * 25. 活跃录屏会话豁免 xdg_toplevel.suspended：最小化或位于非活动工作区时
+     * 保持 unsuspended，结束录屏后恢复 suspended；会话锁屏优先级仍高于录屏。
+     */
+    woodland_view_set_minimized(&lv1.view, true);
+    assert(woodland_view_should_suspend(&lv1.view));
+    assert(lv1.toplevel.scheduled.suspended);
+
+    lv1.view.active_capture_count = 1;
+    woodland_view_sync_suspended(&lv1.view);
+    assert(!woodland_view_should_suspend(&lv1.view));
+    assert(!lv1.toplevel.scheduled.suspended);
+
+    woodland_view_set_minimized(&lv1.view, false);
+    lv1.view.workspace = &ws2;
+    assert(!woodland_workspace_is_active(&ws2));
+    woodland_view_sync_suspended(&lv1.view);
+    assert(!woodland_view_should_suspend(&lv1.view));
+    assert(!lv1.toplevel.scheduled.suspended);
+
+    struct woodland_session_lock fake_lock = {.locked = true};
+    struct woodland_session_lock *prev_lock = server.session_lock;
+    server.session_lock = &fake_lock;
+    assert(woodland_view_should_suspend(&lv1.view));
+    server.session_lock = prev_lock;
+
+    lv1.view.active_capture_count = 0;
+    woodland_view_sync_suspended(&lv1.view);
+    assert(woodland_view_should_suspend(&lv1.view));
+    assert(lv1.toplevel.scheduled.suspended);
+
+    lv1.view.workspace = &lws;
+    woodland_view_sync_suspended(&lv1.view);
+    assert(!lv1.toplevel.scheduled.suspended);
 
     fini_xdg_view(&lv2);
     fini_xdg_view(&lv1);

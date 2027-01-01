@@ -474,6 +474,9 @@ bool woodland_view_should_suspend(const struct woodland_view *view)
     if (woodland_session_lock_is_locked(server)) {
         return true;
     }
+    if (view->active_capture_count > 0) {
+        return false;
+    }
     if (woodland_window_switcher_preview_view(server, NULL) == view ||
         woodland_multitask_view_is_active(server)) {
         return false;

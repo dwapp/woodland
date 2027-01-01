@@ -27,6 +27,7 @@ struct woodland_ssd;
 struct woodland_ssd_margins;
 struct wlr_surface;
 struct wlr_output;
+struct wlr_scene;
 struct wlr_scene_surface;
 struct wlr_xwayland_surface;
 struct wlr_ext_foreign_toplevel_handle_v1;
@@ -249,9 +250,15 @@ struct woodland_view {
     /* ext-foreign-toplevel-list-v1 的句柄（截图/任务栏客户端用） */
     struct wlr_ext_foreign_toplevel_handle_v1 *ext_toplevel_handle;
     struct wl_listener ext_handle_destroy;
-    /* 按窗口取源时惰性创建的捕获源，绑定 view->scene_tree */
+    /* 按窗口取源时惰性创建的独立捕获场景与捕获源，只挂窗口客户端 surface，
+     * 与主 server->scene 隔离（避免录到上层遮挡窗口、壁纸或因最小化/切工作区禁用断帧）。 */
+    struct wlr_scene *capture_scene;
+    struct wlr_scene_tree *capture_tree;
+    struct wl_listener capture_tree_destroy;
     struct wlr_ext_image_capture_source_v1 *capture_source;
     struct wl_listener capture_source_destroy;
+    /* 当前正在录制本窗口的 ext-image-copy-capture 会话数（>0 时豁免 xdg_toplevel.suspended） */
+    uint32_t active_capture_count;
     struct wl_listener map;
     struct wl_listener unmap;
     struct wl_listener pre_unmap; /* xdg：先于 wlroots 关掉内容节点，给关闭淡出拍快照 */

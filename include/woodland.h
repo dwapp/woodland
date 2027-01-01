@@ -137,11 +137,12 @@ struct woodland_xwayland_ops {
         uint32_t *view_id, bool *unmanaged);
 };
 
-/** shell 提供给下层模块的查询/调度（cursor_lib、dnd_lib 不能反链 shell_lib）。 */
+/** shell 提供给下层模块的查询/调度（cursor_lib、dnd_lib、capture_lib 不能反链 shell_lib）。 */
 struct woodland_shell_ops {
     bool (*pointer_constraint_is_focused)(struct woodland_server *server,
                                           struct wlr_pointer_constraint_v1 *constraint);
     void (*schedule_selfcheck)(struct woodland_server *server, const char *reason);
+    void (*sync_suspended)(struct woodland_view *view);
 };
 
 /** dde-shell 协议提供的视图初始化（shell 在 map 时调用）。 */
@@ -490,6 +491,8 @@ struct woodland_server {
     /* 截图/录屏（src/capture） */
     struct wlr_screencopy_manager_v1 *screencopy_manager;
     struct wlr_ext_image_copy_capture_manager_v1 *image_copy_capture_manager;
+    struct wl_listener image_copy_new_session;
+    struct wl_list capture_sessions; /* struct capture_session_watch.link */
     struct wlr_ext_output_image_capture_source_manager_v1 *output_capture_source_manager;
     struct wl_listener output_capture_request;
     struct wlr_ext_foreign_toplevel_image_capture_source_manager_v1 *toplevel_capture_manager;

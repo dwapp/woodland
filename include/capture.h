@@ -6,6 +6,8 @@
 
 struct woodland_server;
 struct woodland_view;
+struct wlr_allocator;
+struct wlr_renderer;
 
 /**
  * 创建截图/录屏协议：
@@ -22,7 +24,15 @@ bool woodland_capture_init(struct woodland_server *server);
 /** 注销监听器；global 随 display 销毁。 */
 void woodland_capture_finish(struct woodland_server *server);
 
-/** 视图销毁时调用：断开捕获源监听（源本身随 scene 节点释放）。 */
+/** GPU reset 恢复/回滚时，为所有视图独立捕获场景的私有输出重新绑定 allocator 与 renderer。 */
+bool woodland_capture_reinit_render(struct woodland_server *server,
+                                    struct wlr_allocator *allocator,
+                                    struct wlr_renderer *renderer);
+
+/** 同步 XDG 视图在独立捕获场景中的几何裁剪（xdg->geometry 变更或初建捕获树时调用）。 */
+void woodland_capture_view_sync_clip(struct woodland_view *view);
+
+/** 视图销毁或解绑 surface 时调用：销毁独立捕获场景/捕获源并清理活跃会话监听。 */
 void woodland_capture_view_finish(struct woodland_view *view);
 
 #endif
