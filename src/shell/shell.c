@@ -459,6 +459,9 @@ void woodland_view_map(struct woodland_view *view)
      * 就已经把 SSD 摘掉了；先建后毁是白折腾一轮节点创建。
      */
     if (view->workspace) {
+        if (woodland_layout_view_wants_tiling(view, view->workspace)) {
+            woodland_layout_remember_natural_size(view);
+        }
         woodland_workspace_layout_arrange(view->workspace);
     }
     /* 首次 map 时对齐装饰（未设 layout.ops 的最小夹具不会经过 arrange，这里补调一次） */

@@ -14,7 +14,9 @@
 #include <string.h>
 
 #include <wayland-server-core.h>
+#include <wlr/backend/headless.h>
 #include <wlr/types/wlr_compositor.h>
+#include <wlr/types/wlr_output_layout.h>
 #include <wlr/util/edges.h>
 #include "scene.h"
 
@@ -29,8 +31,10 @@
 #include "layout.h"
 #include "output.h"
 #include "placement.h"
+#include "rule_apply.h"
 #include "ssd.h"
 #include "view.h"
+#include "window_rules.h"
 #include "woodland.h"
 #include "workspace.h"
 
@@ -121,6 +125,61 @@ static struct wlr_box area_of(struct woodland_workspace *ws)
     bool ok = woodland_layout_work_area(&ws->layout, &area);
     assert(ok);
     return area;
+}
+
+/* 给测试视图挂最小假 xdg_toplevel，模拟真实内容尺寸并可观测下发的 scheduled 尺寸。 */
+struct fake_xdg {
+    struct wlr_xdg_toplevel toplevel;
+    struct wlr_xdg_surface base;
+};
+
+static void attach_fake_xdg(struct woodland_view *view, struct fake_xdg *fx,
+                            int w, int h)
+{
+    memset(fx, 0, sizeof(*fx));
+    fx->base.geometry = (struct wlr_box){0, 0, w, h};
+    fx->toplevel.base = &fx->base;
+    view->xdg_toplevel = &fx->toplevel;
+}
+
+static void assert_outer_inside(const struct wlr_box *outer, const struct wlr_box *area)
+{
+    assert(outer->x >= area->x);
+    assert(outer->y >= area->y);
+    assert(outer->x + outer->width <= area->x + area->width);
+    assert(outer->y + outer->height <= area->y + area->height);
+}
+
+static void assert_origins_distinct(const struct wlr_box *boxes, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        for (size_t j = i + 1; j < n; j++) {
+            assert(abs(boxes[i].x - boxes[j].x) > 4 ||
+                   abs(boxes[i].y - boxes[j].y) > 4);
+        }
+    }
+}
+
+static struct wlr_box restored_outer_of(const struct woodland_view *view)
+{
+    struct woodland_ssd_margins m;
+    woodland_ssd_get_margins((struct woodland_view *)view, &m);
+    int cw = 0, ch = 0;
+    if (view->xdg_toplevel && view->xdg_toplevel->scheduled.width > 0) {
+        cw = (int)view->xdg_toplevel->scheduled.width;
+        ch = (int)view->xdg_toplevel->scheduled.height;
+    } else {
+        struct wlr_box content;
+        woodland_view_content_box(view, &content);
+        cw = content.width;
+        ch = content.height;
+    }
+    return (struct wlr_box){
+        .x = view->scene_tree->node.x - m.left,
+        .y = view->scene_tree->node.y - m.top,
+        .width = cw + m.left + m.right,
+        .height = ch + m.top + m.bottom,
+    };
 }
 
 /* ==================== 模式解析 ==================== */
@@ -1049,6 +1108,342 @@ static void test_no_output_no_arrange(struct woodland_server *server,
     woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_STACKING);
 }
 
+/* ==================== 退出平铺回到 stacking 的恢复 ==================== */
+
+/*
+ * scrolling 下存在视口外列，切回 stacking 时：
+ *   1. 全部窗口外框（含恢复的 SSD 标题栏）严格落在带面板偏移的可用区内；
+ *   2. 焦点窗从满高收敛并保持 Z 序最顶层；
+ *   3. 收回的窗口原点互不重叠（不叠死在边缘）。
+ */
+static void test_scrolling_to_stacking_offscreen_recovery(struct woodland_server *server,
+                                                        struct woodland_workspace *ws,
+                                                        struct woodland_output *wo)
+{
+    struct wlr_box saved_usable = wo->usable_area;
+    wo->usable_area = (struct wlr_box){60, 40, 940, 760};
+    wo->usable_area_valid = true;
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_SCROLLING);
+    ws->layout.column_width = 0.5;
+
+    struct woodland_view views[4];
+    struct fake_xdg fxs[4];
+    for (size_t i = 0; i < 4; i++) {
+        make_view(&views[i], server, ws);
+        attach_fake_xdg(&views[i], &fxs[i], 470, 760);
+    }
+    server->focused_view = &views[1];
+    woodland_layout_arrange(&ws->layout);
+
+    struct wlr_box area = area_of(ws);
+    /* 确认确实存在落在视口外的列。 */
+    struct wlr_box t3 = target_of(ws, &views[3]);
+    assert(t3.x >= area.x + area.width);
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_STACKING);
+
+    struct wlr_box outers[4];
+    for (size_t i = 0; i < 4; i++) {
+        assert(!woodland_layout_view_is_tiled(&views[i]));
+        struct woodland_ssd_margins m;
+        woodland_ssd_get_margins(&views[i], &m);
+        assert(m.top > 0);
+        outers[i] = restored_outer_of(&views[i]);
+        assert_outer_inside(&outers[i], &area);
+    }
+    /* 焦点窗从满高（760）收敛，且保持在 Z 序最顶层。 */
+    assert(outers[1].height < area.height);
+    assert(server->views.next == &views[1].link);
+    assert_origins_distinct(outers, 4);
+
+    server->focused_view = NULL;
+    for (size_t i = 0; i < 4; i++) {
+        views[i].xdg_toplevel = NULL;
+        drop_view(server, ws, &views[i]);
+    }
+    wo->usable_area = saved_usable;
+}
+
+/*
+ * stacking → scrolling → master → monocle → stacking 往返：
+ *   - 保留最初的浮动位置与内容尺寸，平铺互切不覆盖快照；
+ *   - 跨分辨率/可用区变化时按归一化比例落到新可用区对应位置。
+ */
+static void test_stacking_roundtrip_preserves_float_geometry(struct woodland_server *server,
+                                                           struct woodland_workspace *ws,
+                                                           struct woodland_output *wo)
+{
+    struct wlr_box saved_usable = wo->usable_area;
+    wo->usable_area = (struct wlr_box){0, 0, 1000, 800};
+    wo->usable_area_valid = true;
+
+    struct woodland_view a, b;
+    struct fake_xdg fxa, fxb;
+    make_view(&a, server, ws);
+    make_view(&b, server, ws);
+    attach_fake_xdg(&a, &fxa, 420, 310);
+    attach_fake_xdg(&b, &fxb, 500, 360);
+
+    struct woodland_ssd_margins ma, mb;
+    woodland_ssd_get_margins(&a, &ma);
+    woodland_ssd_get_margins(&b, &mb);
+    /* 外框分别放在 (100, 80) 与 (300, 240)。 */
+    wlr_scene_node_set_position(&a.scene_tree->node, 100 + ma.left, 80 + ma.top);
+    wlr_scene_node_set_position(&b.scene_tree->node, 300 + mb.left, 240 + mb.top);
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_SCROLLING);
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_MASTER);
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_MONOCLE);
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_STACKING);
+
+    struct wlr_box oa = restored_outer_of(&a);
+    struct wlr_box ob = restored_outer_of(&b);
+    assert(near(oa.x, 100) && near(oa.y, 80));
+    assert(fxa.toplevel.scheduled.width == 420 && fxa.toplevel.scheduled.height == 310);
+    assert(near(ob.x, 300) && near(ob.y, 240));
+    assert(fxb.toplevel.scheduled.width == 500 && fxb.toplevel.scheduled.height == 360);
+
+    /* 再做一次跨分辨率往返：可用区变成 {0, 0, 2000, 1000}。 */
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_SCROLLING);
+    wo->usable_area = (struct wlr_box){0, 0, 2000, 1000};
+    struct wlr_box new_area = {0, 0, 2000, 1000};
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_STACKING);
+
+    struct wlr_box oa2 = restored_outer_of(&a);
+    struct wlr_box ob2 = restored_outer_of(&b);
+    /* 100/1000=0.1 → 200, 80/800=0.1 → 100；300/1000=0.3 → 600, 240/800=0.3 → 300。 */
+    assert(near(oa2.x, 200) && near(oa2.y, 100));
+    assert(near(ob2.x, 600) && near(ob2.y, 300));
+    assert_outer_inside(&oa2, &new_area);
+    assert_outer_inside(&ob2, &new_area);
+
+    a.xdg_toplevel = NULL;
+    b.xdg_toplevel = NULL;
+    drop_view(server, ws, &a);
+    drop_view(server, ws, &b);
+    wo->usable_area = saved_usable;
+}
+
+/*
+ * 多输出下 scrolling 溢出到邻屏坐标范围的窗口，切回 stacking 时必须拉回
+ * **工作区绑定输出**的可用区，不能被误判到隔壁输出。
+ */
+static void test_scrolling_to_stacking_multi_output_stays_on_workspace_output(
+    struct woodland_server *server, struct woodland_workspace *ws,
+    struct woodland_output *wo1)
+{
+    struct wlr_output *out2 = wlr_headless_add_output(server->backend, 1000, 800);
+    assert(out2 != NULL);
+    wl_signal_emit_mutable(&server->backend->events.new_output, out2);
+    wlr_output_layout_add(server->output_layout, wo1->wlr_output, 0, 0);
+    wlr_output_layout_add(server->output_layout, out2, 1000, 0);
+    struct woodland_output *wo2 = output_for(server, out2);
+    assert(wo2 != NULL);
+    wo2->usable_area = (struct wlr_box){0, 0, 1000, 800};
+    wo2->usable_area_valid = true;
+
+    struct wlr_box area1 = {0};
+    woodland_output_workarea(wo1, &area1);
+    assert(area1.x == 0 && area1.width == 1000);
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_SCROLLING);
+    ws->layout.column_width = 0.5;
+
+    struct woodland_view a, b, c;
+    struct fake_xdg fxa, fxb, fxc;
+    make_view(&a, server, ws);
+    make_view(&b, server, ws);
+    make_view(&c, server, ws);
+    attach_fake_xdg(&a, &fxa, 500, 800);
+    attach_fake_xdg(&b, &fxb, 500, 800);
+    attach_fake_xdg(&c, &fxc, 500, 800);
+
+    server->focused_view = &a;
+    woodland_layout_arrange(&ws->layout);
+    /* c 已溢出到 out2 坐标范围（x >= 1000）。 */
+    struct wlr_box tc = target_of(ws, &c);
+    assert(tc.x >= 1000);
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_STACKING);
+
+    struct wlr_box oc = restored_outer_of(&c);
+    assert_outer_inside(&oc, &area1);
+    assert(oc.x + oc.width <= 1000);
+
+    server->focused_view = NULL;
+    a.xdg_toplevel = NULL;
+    b.xdg_toplevel = NULL;
+    c.xdg_toplevel = NULL;
+    drop_view(server, ws, &a);
+    drop_view(server, ws, &b);
+    drop_view(server, ws, &c);
+    wlr_output_destroy(out2);
+}
+
+/*
+ * 直接在 monocle 下建 3 个无快照窗口，切回 stacking 时：
+ * 尺寸从全屏收敛、两两原点不重叠、全部在可用区内、焦点窗在最顶层。
+ */
+static void test_monocle_to_stacking_fans_out_unsaved(struct woodland_server *server,
+                                                      struct woodland_workspace *ws)
+{
+    struct wlr_box area = area_of(ws);
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_MONOCLE);
+
+    struct woodland_view views[3];
+    struct fake_xdg fxs[3];
+    for (size_t i = 0; i < 3; i++) {
+        make_view(&views[i], server, ws);
+        attach_fake_xdg(&views[i], &fxs[i], area.width, area.height);
+    }
+    server->focused_view = &views[1];
+    woodland_layout_arrange(&ws->layout);
+
+    woodland_layout_set_mode(&ws->layout, WOODLAND_LAYOUT_STACKING);
+
+    struct wlr_box outers[3];
+    for (size_t i = 0; i < 3; i++) {
+        outers[i] = restored_outer_of(&views[i]);
+        assert_outer_inside(&outers[i], &area);
+        assert(outers[i].width < area.width);
+        assert(outers[i].height < area.height);
+    }
+    assert_origins_distinct(outers, 3);
+    assert(server->views.next == &views[1].link);
+
+    server->focused_view = NULL;
+    for (size_t i = 0; i < 3; i++) {
+        views[i].xdg_toplevel = NULL;
+        drop_view(server, ws, &views[i]);
+    }
+}
+
+/*
+ * 覆盖三条退出路径的其余两条 + 非平铺成员保护：
+ *   1. woodland_workspace_move_view：scrolling 屏幕外窗口迁入 stacking 工作区，
+ *      以及 stacking → scrolling → stacking 跨工作区往返还原原几何；
+ *   2. woodland_view_rules_reeval：在 scrolling 下命中 floating=true 规则后离队收回；
+ *   3. maximized / minimized / snapped / policy.floating=TRUE 不被切回 stacking 误改。
+ */
+static void test_single_view_exit_to_floating(struct woodland_server *server,
+                                              struct woodland_workspace_group *group)
+{
+    struct woodland_workspace *ws_scroll = group->active;
+    struct woodland_workspace *ws_stack = NULL;
+    struct woodland_workspace *it;
+    wl_list_for_each(it, &group->workspaces, group_link) {
+        if (it != ws_scroll) {
+            ws_stack = it;
+            break;
+        }
+    }
+    assert(ws_scroll && ws_stack);
+    woodland_workspace_layout_set_mode(ws_stack, WOODLAND_LAYOUT_STACKING);
+    woodland_workspace_layout_set_mode(ws_scroll, WOODLAND_LAYOUT_SCROLLING);
+    ws_scroll->layout.column_width = 0.5;
+    struct wlr_box area = area_of(ws_scroll);
+
+    /* 1a. scrolling 屏幕外窗口迁入 stacking 工作区 → 收回可用区。 */
+    struct woodland_view s0, s1, s2;
+    struct fake_xdg fx0, fx1, fx2;
+    make_view(&s0, server, ws_scroll);
+    make_view(&s1, server, ws_scroll);
+    make_view(&s2, server, ws_scroll);
+    attach_fake_xdg(&s0, &fx0, 500, 800);
+    attach_fake_xdg(&s1, &fx1, 500, 800);
+    attach_fake_xdg(&s2, &fx2, 500, 800);
+    server->focused_view = &s0;
+    woodland_workspace_layout_arrange(ws_scroll);
+    assert(target_of(ws_scroll, &s2).x >= area.x + area.width);
+
+    woodland_workspace_move_view(&s2, ws_stack);
+    assert(!woodland_layout_view_is_tiled(&s2));
+    struct wlr_box o_s2 = restored_outer_of(&s2);
+    assert_outer_inside(&o_s2, &area);
+
+    /* 1b. stacking → scrolling → stacking 跨工作区往返还原原浮动几何。 */
+    struct woodland_view roundtrip;
+    struct fake_xdg fx_rt;
+    make_view(&roundtrip, server, ws_stack);
+    attach_fake_xdg(&roundtrip, &fx_rt, 400, 300);
+    struct woodland_ssd_margins mrt;
+    woodland_ssd_get_margins(&roundtrip, &mrt);
+    wlr_scene_node_set_position(&roundtrip.scene_tree->node,
+                                150 + mrt.left, 120 + mrt.top);
+    woodland_workspace_move_view(&roundtrip, ws_scroll);
+    assert(woodland_layout_view_is_tiled(&roundtrip));
+    woodland_workspace_move_view(&roundtrip, ws_stack);
+    assert(!woodland_layout_view_is_tiled(&roundtrip));
+    struct wlr_box o_rt = restored_outer_of(&roundtrip);
+    assert(near(o_rt.x, 150) && near(o_rt.y, 120));
+    assert(fx_rt.toplevel.scheduled.width == 400 &&
+           fx_rt.toplevel.scheduled.height == 300);
+
+    /* 2. 规则 floating=true 使 scrolling 屏幕外窗口离队并收回可用区。 */
+    struct woodland_view s3;
+    struct fake_xdg fx3;
+    make_view(&s3, server, ws_scroll);
+    attach_fake_xdg(&s3, &fx3, 500, 800);
+    s3.app_id = "org.test.floatme";
+    woodland_workspace_layout_arrange(ws_scroll);
+    assert(target_of(ws_scroll, &s3).x >= area.x + area.width);
+
+    struct woodland_window_rule rule = WOODLAND_RULE_DEFAULT;
+    rule.match.app_id = (struct woodland_rule_match_string){
+        .op = WOODLAND_MATCH_IS,
+        .value = "org.test.floatme",
+    };
+    rule.effects.floating = WOODLAND_TRI_TRUE;
+    struct woodland_rule_set saved_rules = server->rule_set;
+    woodland_rule_set_init(&server->rule_set, &rule, 1);
+
+    woodland_view_rules_reeval(&s3);
+    assert(!woodland_layout_view_is_tiled(&s3));
+    struct wlr_box o_s3 = restored_outer_of(&s3);
+    assert_outer_inside(&o_s3, &area);
+
+    server->rule_set = saved_rules;
+    s3.app_id = NULL;
+
+    /* 3. 非平铺成员（maximized / minimized / snapped / policy.floating=TRUE）不被误改。 */
+    struct woodland_view maxi, mini, snap, pfloat;
+    make_view(&maxi, server, ws_scroll);
+    make_view(&mini, server, ws_scroll);
+    make_view(&snap, server, ws_scroll);
+    make_view(&pfloat, server, ws_scroll);
+    maxi.presentation.mode = WOODLAND_VIEW_MODE_MAXIMIZED;
+    mini.presentation.minimized = true;
+    snap.snapped_edges = WLR_EDGE_LEFT;
+    pfloat.policy.floating = WOODLAND_TRI_TRUE;
+    wlr_scene_node_set_position(&maxi.scene_tree->node, -50, -60);
+    wlr_scene_node_set_position(&mini.scene_tree->node, -70, -80);
+    wlr_scene_node_set_position(&snap.scene_tree->node, -90, -100);
+    wlr_scene_node_set_position(&pfloat.scene_tree->node, 222, 333);
+
+    woodland_workspace_layout_set_mode(ws_scroll, WOODLAND_LAYOUT_STACKING);
+    assert(maxi.scene_tree->node.x == -50 && maxi.scene_tree->node.y == -60);
+    assert(mini.scene_tree->node.x == -70 && mini.scene_tree->node.y == -80);
+    assert(snap.scene_tree->node.x == -90 && snap.scene_tree->node.y == -100);
+    assert(pfloat.scene_tree->node.x == 222 && pfloat.scene_tree->node.y == 333);
+
+    server->focused_view = NULL;
+    s0.xdg_toplevel = NULL;
+    s1.xdg_toplevel = NULL;
+    s2.xdg_toplevel = NULL;
+    s3.xdg_toplevel = NULL;
+    roundtrip.xdg_toplevel = NULL;
+    drop_view(server, ws_scroll, &s0);
+    drop_view(server, ws_scroll, &s1);
+    drop_view(server, ws_stack, &s2);
+    drop_view(server, ws_scroll, &s3);
+    drop_view(server, ws_stack, &roundtrip);
+    drop_view(server, ws_scroll, &maxi);
+    drop_view(server, ws_scroll, &mini);
+    drop_view(server, ws_scroll, &snap);
+    drop_view(server, ws_scroll, &pfloat);
+}
+
 int main(void)
 {
     test_mode_names();
@@ -1090,6 +1485,11 @@ int main(void)
     test_per_workspace_layout(&server, group);
     test_layout_actions(&server, group);
     test_no_output_no_arrange(&server, ws);
+    test_scrolling_to_stacking_offscreen_recovery(&server, ws, wo1);
+    test_stacking_roundtrip_preserves_float_geometry(&server, ws, wo1);
+    test_monocle_to_stacking_fans_out_unsaved(&server, ws);
+    test_single_view_exit_to_floating(&server, group);
+    test_scrolling_to_stacking_multi_output_stays_on_workspace_output(&server, ws, wo1);
 
     woodland_workspace_finish(&server);
     test_server_finish(&server);

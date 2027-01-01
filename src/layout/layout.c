@@ -19,10 +19,12 @@
 
 #include <wlr/util/log.h>
 
+#include "focus.h"
 #include "layout.h"
 #include "layout_internal.h"
 #include "output.h"
 #include "placement.h"
+#include "ssd.h"
 #include "view.h"
 #include "woodland.h"
 #include "workspace.h"
@@ -83,6 +85,470 @@ const struct woodland_layout_ops *woodland_layout_ops_for(enum woodland_layout_m
 /* 定义在"排布"段，set_mode 切回 stacking 时也要用 */
 static void layout_sync_decorations(struct woodland_layout *layout);
 
+/* ==================== 浮动几何保存与恢复 ==================== */
+
+static int round_double(double v)
+{
+    return (int)(v >= 0.0 ? v + 0.5 : v - 0.5);
+}
+
+static bool view_eligible_for_float_restore(const struct woodland_view *view)
+{
+    return view && view->mapped && !view->destroying && view->scene_tree &&
+           woodland_view_is_floating(view) && !view->presentation.minimized &&
+           !view->parent && !view->override_redirect &&
+           view->tag_kind == WOODLAND_VIEW_TAG_NONE;
+}
+
+/*
+ * 两个轴上至少各 50% 落在可用区内才算"视口内"：
+ * scrolling 焦点列居中（100% 可见）为 true，完全在视口外或只露出一小条的
+ * 邻列为 false，避免把屏幕外多窗硬夹到边缘叠死在一起。
+ */
+static bool box_mostly_in_area(const struct wlr_box *box, const struct wlr_box *area)
+{
+    if (!box || !area || box->width <= 0 || box->height <= 0 ||
+        area->width <= 0 || area->height <= 0) {
+        return false;
+    }
+    int x1 = box->x > area->x ? box->x : area->x;
+    int y1 = box->y > area->y ? box->y : area->y;
+    int x2 = (box->x + box->width) < (area->x + area->width)
+                 ? (box->x + box->width)
+                 : (area->x + area->width);
+    int y2 = (box->y + box->height) < (area->y + area->height)
+                 ? (box->y + box->height)
+                 : (area->y + area->height);
+    int iw = x2 - x1;
+    int ih = y2 - y1;
+    return iw > 0 && ih > 0 && iw * 2 >= box->width && ih * 2 >= box->height;
+}
+
+static bool origin_collides(int x, int y, const struct wlr_box *obstacles,
+                            size_t n_obstacles)
+{
+    for (size_t i = 0; i < n_obstacles; i++) {
+        if (abs(x - obstacles[i].x) <= 4 && abs(y - obstacles[i].y) <= 4) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static void compute_restored_outer_size(struct woodland_view *view,
+                                        const struct wlr_box *area,
+                                        const struct wlr_box *prev_tiled_box,
+                                        int *out_w, int *out_h)
+{
+    struct woodland_ssd_margins margins;
+    woodland_ssd_get_margins(view, &margins);
+    int extra_w = margins.left + margins.right;
+    int extra_h = margins.top + margins.bottom;
+
+    int w = 0;
+    int h = 0;
+    if (view->layout_float_restore.has_size &&
+        view->layout_float_restore.content_width > 0 &&
+        view->layout_float_restore.content_height > 0) {
+        w = view->layout_float_restore.content_width + extra_w;
+        h = view->layout_float_restore.content_height + extra_h;
+    } else {
+        if (prev_tiled_box && prev_tiled_box->width > 0 && prev_tiled_box->height > 0) {
+            w = prev_tiled_box->width;
+            h = prev_tiled_box->height;
+        } else {
+            struct wlr_box cur;
+            woodland_view_outer_box(view, &cur);
+            if (cur.width > 0 && cur.height > 0) {
+                w = cur.width;
+                h = cur.height;
+            } else {
+                w = (area->width * 3) / 5;
+                h = (area->height * 7) / 10;
+            }
+        }
+        /* 满屏轴收敛：避免 scrolling 满高列或 monocle 格子退回 stacking 后像"假最大化"。 */
+        if (w * 10 >= area->width * 9) {
+            w = (area->width * 4) / 5;
+        }
+        if (h * 10 >= area->height * 9) {
+            h = (area->height * 4) / 5;
+        }
+    }
+
+    if (w > area->width) {
+        w = area->width;
+    }
+    if (h > area->height) {
+        h = area->height;
+    }
+    if (w < extra_w + 1) {
+        w = extra_w + 1;
+    }
+    if (h < extra_h + 1) {
+        h = extra_h + 1;
+    }
+    woodland_layout_clamp(view, &w, &h);
+    *out_w = w;
+    *out_h = h;
+}
+
+static void place_recovered_outer_box(const struct wlr_box *area,
+                                      struct woodland_view *view,
+                                      int outer_w, int outer_h,
+                                      const struct wlr_box *obstacles,
+                                      size_t n_obstacles, int *cascade_idx,
+                                      struct wlr_box *out_outer)
+{
+    struct woodland_ssd_margins margins;
+    woodland_ssd_get_margins(view, &margins);
+    int content_w = outer_w - margins.left - margins.right;
+    int content_h = outer_h - margins.top - margins.bottom;
+    if (content_w < 1) {
+        content_w = 1;
+    }
+    if (content_h < 1) {
+        content_h = 1;
+    }
+
+    struct wlr_box geom;
+    if (view->server && view->server->placement_policy == WOODLAND_PLACE_AUTOPLACE) {
+        int step = (*cascade_idx % WOODLAND_CASCADE_WRAP) * WOODLAND_CASCADE_STEP;
+        woodland_placement_autoplace(area, content_w, content_h, &margins,
+                                     obstacles, (int)n_obstacles, step, &geom);
+        (*cascade_idx)++;
+        *out_outer = (struct wlr_box){
+            .x = geom.x - margins.left,
+            .y = geom.y - margins.top,
+            .width = outer_w,
+            .height = outer_h,
+        };
+    } else {
+        int max_tries = (int)n_obstacles + WOODLAND_CASCADE_WRAP + 1;
+        struct wlr_box cand = {
+            .x = area->x,
+            .y = area->y,
+            .width = outer_w,
+            .height = outer_h,
+        };
+        for (int attempt = 0; attempt < max_tries; attempt++) {
+            int step = (*cascade_idx % WOODLAND_CASCADE_WRAP) * WOODLAND_CASCADE_STEP;
+            woodland_view_placement(area, content_w, content_h, &margins, step, &geom);
+            (*cascade_idx)++;
+            cand = (struct wlr_box){
+                .x = geom.x - margins.left,
+                .y = geom.y - margins.top,
+                .width = outer_w,
+                .height = outer_h,
+            };
+            if (!origin_collides(cand.x, cand.y, obstacles, n_obstacles)) {
+                break;
+            }
+        }
+        *out_outer = cand;
+    }
+    woodland_box_constrain(out_outer, area);
+}
+
+static void apply_restored_floating_box(struct woodland_view *view,
+                                        const struct wlr_box *outer)
+{
+    woodland_view_apply_outer_geometry(view, outer);
+    woodland_view_sync_bounds(view);
+    woodland_view_sync_visuals(view);
+}
+
+struct departed_member {
+    struct woodland_view *view;
+    struct wlr_box tiled_box;
+    bool placed;
+};
+
+static bool is_departed_view(const struct departed_member *departed, size_t count,
+                             const struct woodland_view *view)
+{
+    for (size_t i = 0; i < count; i++) {
+        if (departed[i].view == view) {
+            return true;
+        }
+    }
+    return false;
+}
+
+static size_t collect_workspace_obstacles(struct woodland_workspace *workspace,
+                                          const struct departed_member *departed,
+                                          size_t n_departed,
+                                          const struct woodland_view *exclude,
+                                          struct wlr_box *out, size_t cap)
+{
+    struct woodland_server *server = workspace ? workspace->server : NULL;
+    if (!server || !server->views.next || !out || cap == 0) {
+        return 0;
+    }
+    size_t n = 0;
+    struct woodland_view *view;
+    wl_list_for_each(view, &server->views, link) {
+        if (n >= cap) {
+            break;
+        }
+        if (view == exclude || view->workspace != workspace) {
+            continue;
+        }
+        if (!view->mapped || view->destroying || !view->scene_tree ||
+            woodland_view_is_minimized(view) || woodland_view_is_fullscreen(view)) {
+            continue;
+        }
+        if (departed && is_departed_view(departed, n_departed, view)) {
+            continue;
+        }
+        woodland_view_outer_box(view, &out[n++]);
+    }
+    return n;
+}
+
+void woodland_layout_remember_float(struct woodland_view *view,
+                                    struct woodland_layout *layout)
+{
+    if (!view_eligible_for_float_restore(view)) {
+        return;
+    }
+    struct wlr_box area = {0};
+    bool has_area = layout && woodland_layout_work_area(layout, &area);
+    if (!has_area) {
+        struct woodland_output *wo = woodland_output_for_view(view);
+        if (wo) {
+            woodland_output_workarea(wo, &area);
+            has_area = area.width > 0 && area.height > 0;
+        }
+    }
+    if (has_area) {
+        struct wlr_box outer;
+        woodland_view_outer_box(view, &outer);
+        view->layout_float_restore.pos_frac_x =
+            (double)(outer.x - area.x) / (double)area.width;
+        view->layout_float_restore.pos_frac_y =
+            (double)(outer.y - area.y) / (double)area.height;
+        view->layout_float_restore.has_pos = true;
+    }
+    struct wlr_box content;
+    woodland_view_content_box(view, &content);
+    if (content.width > 0 && content.height > 0) {
+        view->layout_float_restore.content_width = content.width;
+        view->layout_float_restore.content_height = content.height;
+        view->layout_float_restore.has_size = true;
+    }
+}
+
+void woodland_layout_remember_natural_size(struct woodland_view *view)
+{
+    if (!view || view->layout_float_restore.has_size) {
+        return;
+    }
+    struct wlr_box content;
+    woodland_view_content_box(view, &content);
+    if (content.width > 0 && content.height > 0) {
+        view->layout_float_restore.content_width = content.width;
+        view->layout_float_restore.content_height = content.height;
+        view->layout_float_restore.has_size = true;
+    }
+}
+
+static bool compute_in_place_outer_box(const struct wlr_box *area,
+                                       const struct wlr_box *prev_tiled_box,
+                                       int outer_w, int outer_h,
+                                       struct wlr_box *out_outer)
+{
+    if (!box_mostly_in_area(prev_tiled_box, area)) {
+        return false;
+    }
+    struct wlr_box outer = {
+        .x = prev_tiled_box->x + (prev_tiled_box->width - outer_w) / 2,
+        .y = prev_tiled_box->y + (prev_tiled_box->height - outer_h) / 2,
+        .width = outer_w,
+        .height = outer_h,
+    };
+    woodland_box_constrain(&outer, area);
+    *out_outer = outer;
+    return true;
+}
+
+void woodland_layout_restore_floating_view(struct woodland_view *view,
+                                           struct woodland_layout *layout,
+                                           const struct wlr_box *prev_tiled_box)
+{
+    if (!layout || !view_eligible_for_float_restore(view)) {
+        return;
+    }
+    struct wlr_box area;
+    if (!woodland_layout_work_area(layout, &area)) {
+        return;
+    }
+
+    size_t cap = 0;
+    struct woodland_server *server = layout->workspace ? layout->workspace->server : NULL;
+    if (server && server->views.next) {
+        struct woodland_view *it;
+        wl_list_for_each(it, &server->views, link) {
+            if (it != view && it->workspace == layout->workspace) {
+                cap++;
+            }
+        }
+    }
+    struct wlr_box *obstacles = cap > 0 ? calloc(cap, sizeof(*obstacles)) : NULL;
+    size_t n_obstacles =
+        obstacles ? collect_workspace_obstacles(layout->workspace, NULL, 0, view,
+                                                obstacles, cap)
+                  : 0;
+
+    int outer_w = 0;
+    int outer_h = 0;
+    compute_restored_outer_size(view, &area, prev_tiled_box, &outer_w, &outer_h);
+
+    struct wlr_box outer = {0};
+    if (view->layout_float_restore.has_pos) {
+        outer = (struct wlr_box){
+            .x = area.x + round_double(view->layout_float_restore.pos_frac_x *
+                                       (double)area.width),
+            .y = area.y + round_double(view->layout_float_restore.pos_frac_y *
+                                       (double)area.height),
+            .width = outer_w,
+            .height = outer_h,
+        };
+        woodland_box_constrain(&outer, &area);
+    } else if (prev_tiled_box &&
+               compute_in_place_outer_box(&area, prev_tiled_box, outer_w, outer_h,
+                                          &outer) &&
+               !origin_collides(outer.x, outer.y, obstacles, n_obstacles)) {
+        /* 视口内且无原点碰撞：就地保留并已按可用区拉回（含新 SSD 标题栏）。 */
+    } else {
+        int cascade_idx = 0;
+        place_recovered_outer_box(&area, view, outer_w, outer_h, obstacles,
+                                  n_obstacles, &cascade_idx, &outer);
+    }
+
+    free(obstacles);
+    apply_restored_floating_box(view, &outer);
+}
+
+static void restore_departed_members(struct woodland_layout *layout,
+                                     struct departed_member *departed,
+                                     size_t n_departed,
+                                     struct woodland_view *focused)
+{
+    if (n_departed == 0) {
+        return;
+    }
+    struct wlr_box area;
+    if (!woodland_layout_work_area(layout, &area)) {
+        return;
+    }
+
+    struct woodland_workspace *workspace = layout->workspace;
+    struct woodland_server *server = workspace ? workspace->server : NULL;
+    size_t existing_cap = 0;
+    if (server && server->views.next) {
+        struct woodland_view *it;
+        wl_list_for_each(it, &server->views, link) {
+            if (it->workspace == workspace && !is_departed_view(departed, n_departed, it)) {
+                existing_cap++;
+            }
+        }
+    }
+    size_t obs_cap = existing_cap + n_departed;
+    struct wlr_box *obstacles = obs_cap > 0 ? calloc(obs_cap, sizeof(*obstacles)) : NULL;
+    size_t n_obstacles =
+        obstacles ? collect_workspace_obstacles(workspace, departed, n_departed, NULL,
+                                                obstacles, existing_cap)
+                  : 0;
+
+    /* Pass 1a：有浮动历史快照的窗口优先按比例位置与记忆尺寸还原。 */
+    for (size_t i = 0; i < n_departed; i++) {
+        struct departed_member *d = &departed[i];
+        if (!view_eligible_for_float_restore(d->view) ||
+            !d->view->layout_float_restore.has_pos) {
+            continue;
+        }
+        int outer_w = 0;
+        int outer_h = 0;
+        compute_restored_outer_size(d->view, &area, &d->tiled_box, &outer_w, &outer_h);
+        struct wlr_box outer = {
+            .x = area.x + round_double(d->view->layout_float_restore.pos_frac_x *
+                                       (double)area.width),
+            .y = area.y + round_double(d->view->layout_float_restore.pos_frac_y *
+                                       (double)area.height),
+            .width = outer_w,
+            .height = outer_h,
+        };
+        woodland_box_constrain(&outer, &area);
+        apply_restored_floating_box(d->view, &outer);
+        d->placed = true;
+        if (obstacles && n_obstacles < obs_cap) {
+            obstacles[n_obstacles++] = outer;
+        }
+    }
+
+    /*
+     * Pass 1b：无历史快照但在视口内的窗口保留相对位置（优先处理焦点窗，
+     * 这样 monocle 下焦点窗占住居中位，其余重叠窗留给 Pass 2 级联散开）。
+     */
+    for (int pass = 0; pass < 2; pass++) {
+        for (size_t i = 0; i < n_departed; i++) {
+            struct departed_member *d = &departed[i];
+            if (d->placed || !view_eligible_for_float_restore(d->view)) {
+                continue;
+            }
+            bool is_focused = (d->view == focused);
+            if ((pass == 0) != is_focused) {
+                continue;
+            }
+            int outer_w = 0;
+            int outer_h = 0;
+            compute_restored_outer_size(d->view, &area, &d->tiled_box, &outer_w, &outer_h);
+            struct wlr_box outer;
+            if (!compute_in_place_outer_box(&area, &d->tiled_box, outer_w, outer_h,
+                                            &outer)) {
+                continue;
+            }
+            if (origin_collides(outer.x, outer.y, obstacles, n_obstacles)) {
+                continue;
+            }
+            apply_restored_floating_box(d->view, &outer);
+            d->placed = true;
+            if (obstacles && n_obstacles < obs_cap) {
+                obstacles[n_obstacles++] = outer;
+            }
+        }
+    }
+
+    /* Pass 2：视口外窗口与 Pass 1b 中发生原点碰撞的窗口按 placement 策略错开收回。 */
+    int cascade_idx = 0;
+    for (size_t i = 0; i < n_departed; i++) {
+        struct departed_member *d = &departed[i];
+        if (d->placed || !view_eligible_for_float_restore(d->view)) {
+            continue;
+        }
+        int outer_w = 0;
+        int outer_h = 0;
+        compute_restored_outer_size(d->view, &area, &d->tiled_box, &outer_w, &outer_h);
+        struct wlr_box outer;
+        place_recovered_outer_box(&area, d->view, outer_w, outer_h, obstacles,
+                                  n_obstacles, &cascade_idx, &outer);
+        apply_restored_floating_box(d->view, &outer);
+        d->placed = true;
+        if (obstacles && n_obstacles < obs_cap) {
+            obstacles[n_obstacles++] = outer;
+        }
+    }
+
+    free(obstacles);
+
+    /* 保持焦点窗口在最顶层，防止刚收回屏幕的邻列盖住焦点窗。 */
+    if (focused && focused->mapped && !focused->destroying &&
+        !woodland_view_is_minimized(focused)) {
+        woodland_view_raise(focused);
+    }
+}
+
 void woodland_layout_init(struct woodland_layout *layout, struct woodland_workspace *workspace)
 {
     if (!layout) {
@@ -123,15 +589,61 @@ void woodland_layout_set_mode(struct woodland_layout *layout, enum woodland_layo
     if (layout->ops == ops) {
         return;
     }
+    const struct woodland_layout_ops *old_ops = layout->ops;
+    bool from_stacking = !old_ops || old_ops->mode == WOODLAND_LAYOUT_STACKING;
+    struct woodland_server *server = layout->workspace ? layout->workspace->server : NULL;
+
+    /*
+     * 从 stacking 切入平铺布局前，记录当前浮动窗口的比例位置与内容尺寸。
+     * 平铺布局之间互切（master ↔ scrolling ↔ monocle）不覆盖已有快照。
+     */
+    if (from_stacking && mode != WOODLAND_LAYOUT_STACKING &&
+        server && server->views.next) {
+        struct woodland_view *view;
+        wl_list_for_each(view, &server->views, link) {
+            if (view->workspace == layout->workspace &&
+                view_eligible_for_float_restore(view) &&
+                view->policy.floating != WOODLAND_TRI_TRUE) {
+                woodland_layout_remember_float(view, layout);
+            }
+        }
+    }
+
     /*
      * 成员表原样带过去：切到平铺布局时用户已经在 stacking 里摆好的窗口会
-     * 立刻被重排，这正是"换布局"的语义；反过来切回 stacking 时成员表被清空
-     * （stacking 不管几何），窗口停在切换前的那一刻位置——不会跳回屏幕外，
-     * 因为离开平铺布局前它们本来就在可用区内。
+     * 立刻被重排，这正是"换布局"的语义；反过来切回 stacking 时先快照成员
+     * 及其平铺目标外框，清空成员表并恢复 SSD 后，再按工作区所属输出的可用区
+     * 分级还原浮动几何或收回 scrolling 视口外窗口。
      */
-    layout->ops = ops;
-    layout->revision++;
     if (mode == WOODLAND_LAYOUT_STACKING) {
+        struct woodland_view *focused =
+            (server && server->focused_view &&
+             server->focused_view->workspace == layout->workspace)
+                ? server->focused_view
+                : NULL;
+        size_t n_departed = woodland_layout_member_count(layout);
+        struct departed_member *departed =
+            n_departed > 0 ? calloc(n_departed, sizeof(*departed)) : NULL;
+        size_t idx = 0;
+        if (departed) {
+            struct woodland_layout_member *member;
+            wl_list_for_each(member, &layout->members, link) {
+                struct wlr_box box = member->target;
+                if (box.width <= 0 || box.height <= 0) {
+                    woodland_view_outer_box(member->view, &box);
+                }
+                departed[idx++] = (struct departed_member){
+                    .view = member->view,
+                    .tiled_box = box,
+                    .placed = false,
+                };
+            }
+        }
+
+        layout->ops = ops;
+        layout->revision++;
+        layout->scroll_offset = 0.0;
+
         struct woodland_layout_member *member, *tmp;
         wl_list_for_each_safe(member, tmp, &layout->members, link) {
             woodland_view_set_constrained(member->view, 0);
@@ -140,9 +652,8 @@ void woodland_layout_set_mode(struct woodland_layout *layout, enum woodland_layo
         }
         wl_list_init(&layout->members);
         /* stacking 下要撤掉 tiled 状态，否则客户端以为还被平铺着。 */
-        struct woodland_view *view;
-        struct woodland_server *server = layout->workspace ? layout->workspace->server : NULL;
         if (server && server->views.next) {
+            struct woodland_view *view;
             wl_list_for_each(view, &server->views, link) {
                 if (view->workspace == layout->workspace) {
                     woodland_view_set_tiled(view, 0);
@@ -152,10 +663,18 @@ void woodland_layout_set_mode(struct woodland_layout *layout, enum woodland_layo
                 }
             }
         }
-        /* 成员表空了：这些窗口不再被平铺，SSD 与装饰模式要按策略位恢复。 */
+        /* 成员表空了：这些窗口不再被平铺，SSD 与装饰模式要按策略位恢复，
+         * 且必须先于下面的外框还原，确保 margins 已是浮动边距。 */
         layout_sync_decorations(layout);
+        if (departed) {
+            restore_departed_members(layout, departed, idx, focused);
+            free(departed);
+        }
         return;
     }
+
+    layout->ops = ops;
+    layout->revision++;
     /* 新布局也要初始化保留下来的成员（例如 master → scrolling 分配列号）。 */
     if (ops->attach) {
         struct woodland_layout_member *member;

@@ -201,6 +201,28 @@ void woodland_layout_remove(struct woodland_layout *layout, struct woodland_view
  */
 void woodland_layout_sync_members(struct woodland_layout *layout);
 
+/**
+ * 记录浮动窗口进入平铺前的位置比例与内容尺寸。
+ * 应在窗口从浮动进入平铺成员表之前调用；平铺布局之间互切不要调用。
+ */
+void woodland_layout_remember_float(struct woodland_view *view,
+                                    struct woodland_layout *layout);
+
+/**
+ * 在平铺工作区首次 map 窗口时，仅记录客户端自然内容尺寸（不记 has_pos），
+ * 供日后退回 stacking 时还原合理窗口尺寸。已有 has_size 时不覆盖。
+ */
+void woodland_layout_remember_natural_size(struct woodland_view *view);
+
+/**
+ * 单个窗口离开平铺进入浮动/stacking 时恢复几何（如迁入 stacking 工作区或规则改为 floating）。
+ * prev_tiled_box 为离开前的布局 target 外框（可为 NULL）。
+ * 调用前必须已把窗口移出平铺成员表并对齐装饰（SSD margins 已是浮动态）。
+ */
+void woodland_layout_restore_floating_view(struct woodland_view *view,
+                                           struct woodland_layout *layout,
+                                           const struct wlr_box *prev_tiled_box);
+
 /* ==================== 排布 ==================== */
 
 /**

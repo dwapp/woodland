@@ -216,6 +216,24 @@ struct woodland_view {
     uint32_t snapped_edges;
     uint32_t pending_snap_edges;
     struct wlr_box snap_saved_geometry;
+    /*
+     * 进入平铺布局前的浮动几何记忆（参考 umbriel FloatingGeometry）：
+     *   pos_frac_x/y         外框左上角相对工作区可用区的归一化比例（支持跨分辨率/换输出还原）
+     *   content_width/height 记住的内容尺寸（> 0 时配合新 SSD 边距还原外框）
+     *   has_pos              是否记下了浮动位置（平铺内新建的窗口为 false）
+     *   has_size             是否记下了浮动/自然内容尺寸
+     *
+     * 平铺布局之间互切（master ↔ scrolling ↔ monocle）不覆盖已有快照；
+     * 与 presentation.restore_geometry（最大化/全屏）相互独立。
+     */
+    struct {
+        double pos_frac_x;
+        double pos_frac_y;
+        int content_width;
+        int content_height;
+        bool has_pos;
+        bool has_size;
+    } layout_float_restore;
     /* 所属输出位掩码（labwc 同款差量闸门，只有跨屏才触发 view_changed 与 enter/leave） */
     uint64_t outputs;
     bool outputs_initialized;
