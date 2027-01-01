@@ -755,6 +755,9 @@ static void xdg_toplevel_commit(struct wl_listener *listener, void *data)
     }
     /* 内容尺寸/状态变化后同步视觉装饰（SSD / 圆角 / 模糊 / 阴影） */
     woodland_view_sync_visuals(view);
+    if (view->capture_tree) {
+        woodland_capture_view_sync_clip(view);
+    }
     /* wlroots 已在 role_commit 更新 xdg->geometry；几何变化时刷新输出归属以清除过期跨屏成员 */
     if (view->mapped && !wlr_box_equal(&view->last_committed_geometry, &xdg->geometry)) {
         view->last_committed_geometry = xdg->geometry;
@@ -1500,6 +1503,7 @@ static void shell_handle_lock_changed(struct wl_listener *listener, void *data)
 static const struct woodland_shell_ops shell_ops = {
     .pointer_constraint_is_focused = shell_pointer_constraint_is_focused,
     .schedule_selfcheck = woodland_selfcheck_schedule,
+    .sync_suspended = woodland_view_sync_suspended,
 };
 
 bool woodland_shell_init(struct woodland_server *server)

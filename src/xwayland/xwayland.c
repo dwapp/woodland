@@ -24,6 +24,7 @@
 #include <wlr/types/wlr_layer_shell_v1.h>
 #include <wlr/types/wlr_xcursor_manager.h>
 #include <pixman.h>
+#include "capture.h"
 #include "cursor.h"
 #include "output.h"
 #include "placement.h"
@@ -736,6 +737,8 @@ static void xwl_associate(struct wl_listener *listener, void *data) {
 static void xwl_dissociate(struct wl_listener *listener, void *data) {
     struct woodland_view *view = wl_container_of(listener, view, dissociate);
     view->xwl_scale_pending = false;
+    /* surface 正在销毁或解绑：先拆掉引用旧 wlr_surface 的捕获场景与源 */
+    woodland_capture_view_finish(view);
     /* surface 正在销毁或解绑：先摘监听（幂等保护） */
     if (view->scene_surface) {
         wl_list_remove(&view->map.link);

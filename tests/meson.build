@@ -886,7 +886,8 @@ if get_option('test').enabled()
        find_program('sh'),
        args: [meson.current_source_dir() / 'smoke' / 'run_capture_smoke.sh',
               woodland_bin.full_path(),
-              wltop_path] + capture_client_args,
+              wltop_path,
+              wctl_bin.full_path()] + capture_client_args,
        suite: ['smoke'],
        is_parallel: false,
        timeout: 60)

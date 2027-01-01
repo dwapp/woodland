@@ -233,9 +233,11 @@ static void renderer_recovery_idle(void *data)
     struct wlr_renderer *old_renderer = server->renderer;
     struct wlr_allocator *old_allocator = server->allocator;
 
-    if (!woodland_output_reinit_render(server, allocator, renderer)) {
+    if (!woodland_output_reinit_render(server, allocator, renderer) ||
+        !woodland_capture_reinit_render(server, allocator, renderer)) {
         wlr_log(WLR_ERROR, "GPU reset: failed to rebind outputs, rolling back");
         woodland_output_reinit_render(server, old_allocator, old_renderer);
+        woodland_capture_reinit_render(server, old_allocator, old_renderer);
         wlr_allocator_destroy(allocator);
         wlr_renderer_destroy(renderer);
         watch_renderer_lost(server);
