@@ -147,11 +147,14 @@ check_allowed_includes src/output_config \
     "output_config_core 是纯数据叶子层；IO 与 wlr_output 访问留在 src/output/output_config.c" \
     '"output_config_core\.h"|<(stdbool|stddef|stdint|stdio|stdlib|string|limits)\.h>|<wayland-server-protocol\.h>'
 
-# geometry 是零依赖纯计算层（同 rules_lib）：不得碰 view/scene/server 头，
-# 否则单测又得起 display 才能跑。
-check_scope_headers src/geometry \
+# geometry 是零依赖纯计算层（同 rules_lib）：源码与公共头都只允许白名单内的头文件，
+# 否则未列出的运行时头或尖括号写法会绕过检查、单测又得起 display 才能跑。
+check_allowed_includes include/geometry.h \
     "geometry 是纯计算叶子层，只吃 wlr_box；运行时状态留在 shell/placement.c" \
-    view.h scene.h woodland.h protocol.h shell_internal.h output.h workspace.h
+    '<(stdbool|stddef|stdint|limits)\.h>|<wlr/util/(box|edges)\.h>'
+check_allowed_includes src/geometry \
+    "geometry 是纯计算叶子层，只吃 wlr_box；运行时状态留在 shell/placement.c" \
+    '"geometry\.h"|<(stdbool|stddef|stdint|limits|stdlib|string|math)\.h>|<wlr/util/(box|edges)\.h>'
 
 # meson_block <file> <libvar>：按括号深度截出 "<libvar> = static_library(...)" 整块。
 #

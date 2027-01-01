@@ -35,6 +35,7 @@ make_tree() {
     printf '// clean\n#include "output_config_core.h"\n' > "$dir/src/output_config/output_config_core.c"
     printf '// clean\n#include <stdbool.h>\n#include <wayland-server-protocol.h>\n' > "$dir/include/output_config_core.h"
     printf '// clean\n#include "geometry.h"\n' > "$dir/src/geometry/geometry.c"
+    printf '// clean\n#include <stdbool.h>\n#include <wlr/util/box.h>\n' > "$dir/include/geometry.h"
     mkdir -p "$dir/src/ipc"
     printf '// clean\n#include "action.h"\n' > "$dir/src/ipc/ctl.c"
     printf '// clean\n' > "$dir/include/ssd.h"
@@ -140,10 +141,22 @@ make_tree "$WORK/t"
 printf '#include "magnifier.h"\n' >> "$WORK/t/src/ipc/ctl.c"
 expect "ctl include magnifier.h" 1 "src/ipc/ctl.c 不得直接 include" "$WORK/t"
 
-# 9c. geometry 纯计算层不得 include view.h
+# 9c. geometry 纯计算层白名单（覆盖源码、未列举头、尖括号与公共头）
 make_tree "$WORK/t"
 printf '#include "view.h"\n' >> "$WORK/t/src/geometry/geometry.c"
-expect "geometry include view.h" 1 "src/geometry 不得直接 include" "$WORK/t"
+expect "geometry include view.h" 1 "src/geometry 包含白名单之外的头文件" "$WORK/t"
+make_tree "$WORK/t"
+printf '#include "ssd.h"\n' >> "$WORK/t/src/geometry/geometry.c"
+expect "geometry include ssd.h" 1 "src/geometry 包含白名单之外的头文件" "$WORK/t"
+make_tree "$WORK/t"
+printf '#include <placement.h>\n' >> "$WORK/t/src/geometry/geometry.c"
+expect "geometry include <placement.h>" 1 "src/geometry 包含白名单之外的头文件" "$WORK/t"
+make_tree "$WORK/t"
+printf '#include "placement.h"\n' >> "$WORK/t/include/geometry.h"
+expect "geometry.h include placement.h" 1 "include/geometry.h 包含白名单之外的头文件" "$WORK/t"
+make_tree "$WORK/t"
+rm -f "$WORK/t/include/geometry.h"
+expect "geometry.h 缺失 -> 规则失效" 1 "规则已失效" "$WORK/t"
 
 # 9d. output_config_core 纯数据层白名单（覆盖源码、尖括号与公共头）
 make_tree "$WORK/t"
