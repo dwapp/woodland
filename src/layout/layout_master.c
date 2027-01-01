@@ -25,115 +25,11 @@
 #include <stdlib.h>
 #include <string.h>
 
-#include <wlr/util/edges.h>
 #include <wlr/util/log.h>
 
+#include "layout_calc.h"
 #include "layout_internal.h"
 #include "view.h"
-
-/* master 与 stack 之间的间隙，以及区内行间隙（px）。 */
-#define MASTER_GAP 8
-
-/* master_fraction 的安全范围：太窄主区没法用，太宽 stack 会被挤没。 */
-#define MASTER_FRACTION_MIN 0.1
-#define MASTER_FRACTION_MAX 0.9
-
-static double clamp_master_fraction(double f)
-{
-    if (f < MASTER_FRACTION_MIN) {
-        return MASTER_FRACTION_MIN;
-    }
-    if (f > MASTER_FRACTION_MAX) {
-        return MASTER_FRACTION_MAX;
-    }
-    return f;
-}
-
-/*
- * 把 area 纵向切成 rows 个行框，按 weight 分摊高度，行间留 gap。
- *
- * 权重口径同 mango 的 scroller_normalize_stack_weights：新成员还没被调过
- * 比例时拿"已有权重的平均值"而不是恒定的 1.0。否则往一个调过比例的区里
- * 加一个窗口，会把别人精心调好的比例冲掉。
- *
- * **归一化只在局部数组里算，不写回 member->weight**：写回之后就分不清
- * "用户调过"和"自动补的"，下一次加窗口时平均值会被自动值污染。
- *
- * 整数除法会留下余数：全部给最后一行，保证总高度严格等于 area->height，
- * 否则窗口之间会出现一条越攒越大的缝。
- */
-static bool split_rows(const struct wlr_box *area, struct woodland_layout_member **rows,
-                       size_t n, int gap, struct wlr_box *out)
-{
-    if (n == 0) {
-        return true;
-    }
-    double *effective = calloc(n, sizeof(*effective));
-    if (!effective) {
-        return false;
-    }
-    double total = 0.0;
-    size_t counted = 0;
-    for (size_t i = 0; i < n; i++) {
-        if (rows[i]->weight > 0.0) {
-            total += rows[i]->weight;
-            counted++;
-        }
-    }
-    if (total <= 0.0) {
-        /* 一个调过的都没有：全部等分。 */
-        for (size_t i = 0; i < n; i++) {
-            effective[i] = 1.0;
-        }
-        total = (double)n;
-    } else {
-        double average = total / (double)counted;
-        for (size_t i = 0; i < n; i++) {
-            effective[i] = rows[i]->weight > 0.0 ? rows[i]->weight : average;
-            total += rows[i]->weight > 0.0 ? 0.0 : average;
-        }
-    }
-
-    int avail = area->height - gap * (int)(n - 1);
-    if (avail < (int)n) {
-        avail = (int)n; /* 每个窗口至少 1px，宁可溢出也不给零高度 */
-    }
-
-    int y = area->y;
-    int used = 0;
-    for (size_t i = 0; i < n; i++) {
-        int h = (int)((double)avail * effective[i] / total);
-        if (i + 1 == n) {
-            h = avail - used; /* 最后一行吃掉余数 */
-        }
-        if (h < 1) {
-            h = 1;
-        }
-        out[i] = (struct wlr_box){
-            .x = area->x,
-            .y = y,
-            .width = area->width,
-            .height = h,
-        };
-        y += h + gap;
-        used += h;
-    }
-    free(effective);
-    return true;
-}
-
-/* 行的 tiled 边：上下都有邻居时上下都贴，只有自己时都不贴。 */
-static uint32_t row_edges(size_t index, size_t n)
-{
-    uint32_t edges = 0;
-    if (index > 0) {
-        edges |= WLR_EDGE_TOP;
-    }
-    if (index + 1 < n) {
-        edges |= WLR_EDGE_BOTTOM;
-    }
-    return edges;
-}
 
 static void arrange_area(struct woodland_layout *layout, const struct wlr_box *area,
                          struct woodland_layout_member **rows, size_t n, int gap)
@@ -144,16 +40,22 @@ static void arrange_area(struct woodland_layout *layout, const struct wlr_box *a
     }
     struct wlr_box *boxes = calloc(n, sizeof(*boxes));
     struct woodland_layout_member **batch = calloc(n, sizeof(*batch));
-    if (!boxes || !batch) {
+    double *weights = calloc(n, sizeof(*weights));
+    if (!boxes || !batch || !weights) {
         free(boxes);
         free(batch);
+        free(weights);
         wlr_log(WLR_ERROR, "failed to allocate master rows");
         return;
     }
     memcpy(batch, rows, n * sizeof(*batch));
-    if (!split_rows(area, batch, n, gap, boxes)) {
+    for (size_t i = 0; i < n; i++) {
+        weights[i] = batch[i]->weight;
+    }
+    if (!woodland_layout_calc_split_rows(area, weights, n, gap, boxes)) {
         free(boxes);
         free(batch);
+        free(weights);
         return;
     }
 
@@ -168,10 +70,12 @@ static void arrange_area(struct woodland_layout *layout, const struct wlr_box *a
             box.x = area->x;
         }
         batch[i]->target = box;
-        woodland_layout_apply(batch[i]->view, &box,         row_edges(i, n));
+        woodland_layout_apply(batch[i]->view, &box,
+                              woodland_layout_calc_row_edges(i, n));
     }
     free(boxes);
     free(batch);
+    free(weights);
 }
 
 static void master_arrange(struct woodland_layout *layout, const struct wlr_box *area)
@@ -188,13 +92,6 @@ static void master_arrange(struct woodland_layout *layout, const struct wlr_box 
     if (master_n > total) {
         master_n = total;
     }
-    size_t stack_n = total - master_n;
-
-    /*
-     * smartgaps：整区只有一个窗口时不给间隙（mango 同款）。否则单窗口四周
-     * 会留一圈 8px 的缝，看着像没铺满。
-     */
-    int gap = total == 1 ? 0 : MASTER_GAP;
 
     /* 收集两区成员（保持成员表顺序 = z 序）。 */
     struct woodland_layout_member **master_rows = calloc(total, sizeof(*master_rows));
@@ -215,28 +112,21 @@ static void master_arrange(struct woodland_layout *layout, const struct wlr_box 
         }
     }
 
-    struct wlr_box master_area = *area;
-    struct wlr_box stack_area = *area;
-    if (master_n > 0 && stack_n > 0) {
-        double frac = clamp_master_fraction(layout->master_fraction);
-        int master_w = (int)((double)area->width * frac);
-        int stack_w = area->width - master_w - gap;
-        /* 两侧都得能用：stack 被挤到过窄时把宽度还给 stack。 */
-        if (stack_w < area->width / 4) {
-            stack_w = area->width / 4;
-            master_w = area->width - stack_w - gap;
-        }
-        if (master_w < 1) {
-            master_w = 1;
-        }
-        master_area.width = master_w;
-        stack_area.x = area->x + master_w + gap;
-        stack_area.width = stack_w;
+    struct woodland_layout_master_params params = {
+        .fraction = layout->master_fraction,
+        .master_count = mi,
+        .stack_count = si,
+        .gap = WOODLAND_LAYOUT_MASTER_GAP,
+    };
+    struct woodland_layout_master_zones zones = {0};
+    if (!woodland_layout_calc_master_zones(area, &params, &zones)) {
+        free(master_rows);
+        free(stack_rows);
+        return;
     }
-    /* 只有一区时它占满整个可用区（上面已经各自复制了 area）。 */
 
-    arrange_area(layout, &master_area, master_rows, mi, gap);
-    arrange_area(layout, &stack_area, stack_rows, si, gap);
+    arrange_area(layout, &zones.master, master_rows, mi, zones.gap);
+    arrange_area(layout, &zones.stack, stack_rows, si, zones.gap);
     free(master_rows);
     free(stack_rows);
 }
@@ -305,7 +195,7 @@ static struct woodland_view *master_neighbor(struct woodland_layout *layout,
 
 static bool master_resize_primary(struct woodland_layout *layout, double delta)
 {
-    double frac = clamp_master_fraction(layout->master_fraction + delta);
+    double frac = woodland_layout_calc_clamp_master_fraction(layout->master_fraction + delta);
     if (frac == layout->master_fraction) {
         return false; /* 已到边界，什么都没发生 */
     }

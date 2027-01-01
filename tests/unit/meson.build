@@ -23,6 +23,14 @@ test_geometry = executable('test_geometry', 'test_geometry.c',
   link_with: geometry_lib)
 test('geometry', test_geometry, suite: ['unit', 'quick'])
 
+# 布局纯算术层（加权行切分 / master 两区 / scrolling 列定位）。刻意只链
+# layout_calc_lib，不带 harness / scene / server，保证算术保持零依赖。
+test_layout_calc = executable('test_layout_calc', 'test_layout_calc.c',
+  include_directories: woodland_inc,
+  dependencies: [wlroots.partial_dependency(compile_args: true, includes: true)],
+  link_with: layout_calc_lib)
+test('layout_calc', test_layout_calc, suite: ['unit', 'quick'])
+
 test_output = executable('test_output', 'test_output.c',
   dependencies: [scene_deps, wayland_server],
   include_directories: woodland_inc,
