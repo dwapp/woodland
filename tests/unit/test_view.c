@@ -1239,7 +1239,7 @@ int main(void)
     wl_display_destroy(server.display);
     server.display = NULL;
 
-    /* 5. woodland_xrm_merge_dpi()：保留非 Xft.dpi 条目并处理边界 */
+    /* 5. woodland_xrm_merge_dpi / extract_dpi / replace_dpi：保留非 Xft.dpi 条目与续行 */
     {
         char out[256];
         size_t n = woodland_xrm_merge_dpi(NULL, 0, 120, out, sizeof(out));
@@ -1255,6 +1255,74 @@ int main(void)
                       "XTerm*faceName: Monospace\n"
                       "URxvt.font: xft:Mono\n"
                       "Xft.dpi:\t144\n") == 0);
+
+        /* 其他资源的多行续行里恰好出现 Xft.dpi: 不得被误删 */
+        const char *cont_other =
+            "Foo*label: hello\\\n"
+            "Xft.dpi: 96\n"
+            "Bar: 1\n";
+        n = woodland_xrm_merge_dpi(cont_other, strlen(cont_other), 144, out, sizeof(out));
+        assert(n > 0);
+        assert(strcmp(out,
+                      "Foo*label: hello\\\n"
+                      "Xft.dpi: 96\n"
+                      "Bar: 1\n"
+                      "Xft.dpi:\t144\n") == 0);
+        char extracted[128];
+        size_t ext_len = 0;
+        assert(!woodland_xrm_extract_dpi(cont_other, strlen(cont_other),
+                                         extracted, sizeof(extracted), &ext_len));
+        assert(ext_len == 0);
+
+        /* 多行 Xft.dpi 应整条移除替换 */
+        const char *cont_dpi =
+            "Xft.dpi: \\\n"
+            "  96\n"
+            "Bar: 1\n";
+        n = woodland_xrm_merge_dpi(cont_dpi, strlen(cont_dpi), 120, out, sizeof(out));
+        assert(n > 0);
+        assert(strcmp(out, "Bar: 1\nXft.dpi:\t120\n") == 0);
+
+        /* 双反斜杠转义后不是续行，下一行 Xft.dpi 仍会被识别并提取/替换 */
+        const char *escaped_bs =
+            "Foo: bar\\\\\n"
+            "Xft.dpi: 96\n";
+        assert(woodland_xrm_extract_dpi(escaped_bs, strlen(escaped_bs),
+                                        extracted, sizeof(extracted), &ext_len));
+        assert(ext_len == strlen("Xft.dpi: 96") && strcmp(extracted, "Xft.dpi: 96") == 0);
+        n = woodland_xrm_merge_dpi(escaped_bs, strlen(escaped_bs), 144, out, sizeof(out));
+        assert(n > 0);
+        assert(strcmp(out, "Foo: bar\\\\\nXft.dpi:\t144\n") == 0);
+
+        /* extract_dpi 取最后一个条目 */
+        const char *multi_dpi =
+            "Xft.dpi: 96\n"
+            "Bar: 1\n"
+            "Xft.dpi:\t120\n";
+        assert(woodland_xrm_extract_dpi(multi_dpi, strlen(multi_dpi),
+                                        extracted, sizeof(extracted), &ext_len));
+        assert(strcmp(extracted, "Xft.dpi:\t120") == 0);
+
+        /* replace_dpi 移除与恢复 */
+        size_t rlen = 0;
+        assert(woodland_xrm_replace_dpi(multi_dpi, strlen(multi_dpi), NULL,
+                                        out, sizeof(out), &rlen));
+        assert(rlen == strlen("Bar: 1\n") && strcmp(out, "Bar: 1\n") == 0);
+
+        const char *only_dpi = "Xft.dpi:\t144\n";
+        assert(woodland_xrm_replace_dpi(only_dpi, strlen(only_dpi), NULL,
+                                        out, sizeof(out), &rlen));
+        assert(rlen == 0 && out[0] == '\0');
+
+        assert(woodland_xrm_replace_dpi("Bar: 1\nXft.dpi:\t144\n",
+                                        strlen("Bar: 1\nXft.dpi:\t144\n"),
+                                        "Xft.dpi: 96", out, sizeof(out), &rlen));
+        assert(strcmp(out, "Bar: 1\nXft.dpi: 96\n") == 0);
+
+        /* 结尾畸形未闭合续行不能吞掉追加的 Xft.dpi */
+        const char *eof_cont = "Foo: bar\\";
+        n = woodland_xrm_merge_dpi(eof_cont, strlen(eof_cont), 144, out, sizeof(out));
+        assert(n > 0 && strcmp(out, "Foo: bar\\\n\nXft.dpi:\t144\n") == 0);
 
         char tiny[8];
         assert(woodland_xrm_merge_dpi(NULL, 0, 120, tiny, sizeof(tiny)) == 0);

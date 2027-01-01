@@ -107,6 +107,23 @@ enum woodland_xwl_move_result {
 };
 
 /**
+ * 从已有 RESOURCE_MANAGER 字符串中提取最后一个 Xft.dpi 逻辑条目（识别 `\` 续行，
+ * 不含结尾换行）。找到且缓冲区足够时写入 out 并返回 true；未找到返回 false 且
+ * *out_len=0；找到但 out 为 NULL 或容量不足时返回 false 且 *out_len=实际长度。
+ */
+bool woodland_xrm_extract_dpi(const char *existing, size_t existing_len,
+                              char *out, size_t out_cap, size_t *out_len);
+
+/**
+ * 将已有 RESOURCE_MANAGER 字符串中的 Xft.dpi 逻辑条目（识别 `\` 续行）替换为
+ * replacement（不含结尾换行）；replacement 为 NULL 或空字符串时仅移除 Xft.dpi。
+ * 成功写入返回 true 并更新 *out_len，缓冲区不足时返回 false。
+ */
+bool woodland_xrm_replace_dpi(const char *existing, size_t existing_len,
+                              const char *replacement, char *out,
+                              size_t out_cap, size_t *out_len);
+
+/**
  * 将 Xft.dpi 合并进已有 RESOURCE_MANAGER 字符串：保留除 Xft.dpi 外的全部用户条目，
  * 并在末尾写入 "Xft.dpi:\t<dpi>\n"。返回写入字节数（不含结尾 NUL），缓冲区不足返回 0。
  */

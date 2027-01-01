@@ -267,6 +267,12 @@ struct woodland_view {
     struct wl_listener set_decorations;
     struct wl_listener focus_in;
     struct wl_listener grab_focus;
+    /* Xwayland 缩放切换期间暂存旧 buffer 的保持逻辑尺寸，避免新 buffer 到达前按新 scale 闪缩 */
+    bool xwl_scale_pending;
+    int xwl_scale_old_x_w;
+    int xwl_scale_old_x_h;
+    int xwl_scale_hold_dst_w;
+    int xwl_scale_hold_dst_h;
 };
 
 /* ==================== 双后端访问器 ==================== */
