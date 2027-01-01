@@ -765,6 +765,9 @@ void woodland_focus_view(struct woodland_view *view, bool raise)
         if (wants == WOODLAND_VIEW_WANTS_FOCUS_LIKELY &&
             view->type == WOODLAND_VIEW_XWAYLAND && view->xwayland_surface) {
             wlr_xwayland_surface_offer_focus(view->xwayland_surface);
+            if (server->hooks.xwayland && server->hooks.xwayland->flush) {
+                server->hooks.xwayland->flush(server);
+            }
         }
 #endif
     } else {

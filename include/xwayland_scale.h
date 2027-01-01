@@ -99,4 +99,18 @@ size_t woodland_xsettings_encode(uint32_t serial,
                                  const struct woodland_xsettings_values *values,
                                  uint8_t *buf, size_t cap);
 
+/** woodland_xwayland_move_by_wid() 返回码。 */
+enum woodland_xwl_move_result {
+    WOODLAND_XWL_MOVE_OK = 0,
+    WOODLAND_XWL_MOVE_NO_WINDOW,
+    WOODLAND_XWL_MOVE_OUT_OF_RANGE,
+};
+
+/**
+ * 将 Xft.dpi 合并进已有 RESOURCE_MANAGER 字符串：保留除 Xft.dpi 外的全部用户条目，
+ * 并在末尾写入 "Xft.dpi:\t<dpi>\n"。返回写入字节数（不含结尾 NUL），缓冲区不足返回 0。
+ */
+size_t woodland_xrm_merge_dpi(const char *existing, size_t existing_len,
+                              int dpi, char *out, size_t out_cap);
+
 #endif /* WOODLAND_XWAYLAND_SCALE_H */
