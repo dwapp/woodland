@@ -9,15 +9,6 @@
 #include <stdlib.h>
 #include <string.h>
 
-/* 值与 XML 里 state 枚举一致：0..4。顺序固定才能被单测与冒烟按位置断言。 */
-enum {
-    TOPLEVEL_STATE_MAXIMIZED = 0,
-    TOPLEVEL_STATE_MINIMIZED = 1,
-    TOPLEVEL_STATE_ACTIVATED = 2,
-    TOPLEVEL_STATE_FULLSCREEN = 3,
-    TOPLEVEL_STATE_ATTENTION = 4,
-};
-
 size_t woodland_toplevel_state_encode(const struct woodland_toplevel_state *state,
                                       uint32_t *out, size_t cap)
 {
@@ -26,19 +17,19 @@ size_t woodland_toplevel_state_encode(const struct woodland_toplevel_state *stat
     }
     size_t n = 0;
     if (state->maximized && n < cap) {
-        out[n++] = TOPLEVEL_STATE_MAXIMIZED;
+        out[n++] = WOODLAND_TOPLEVEL_STATE_MAXIMIZED;
     }
     if (state->minimized && n < cap) {
-        out[n++] = TOPLEVEL_STATE_MINIMIZED;
+        out[n++] = WOODLAND_TOPLEVEL_STATE_MINIMIZED;
     }
     if (state->activated && n < cap) {
-        out[n++] = TOPLEVEL_STATE_ACTIVATED;
+        out[n++] = WOODLAND_TOPLEVEL_STATE_ACTIVATED;
     }
     if (state->fullscreen && n < cap) {
-        out[n++] = TOPLEVEL_STATE_FULLSCREEN;
+        out[n++] = WOODLAND_TOPLEVEL_STATE_FULLSCREEN;
     }
     if (state->attention && n < cap) {
-        out[n++] = TOPLEVEL_STATE_ATTENTION;
+        out[n++] = WOODLAND_TOPLEVEL_STATE_ATTENTION;
     }
     return n;
 }
