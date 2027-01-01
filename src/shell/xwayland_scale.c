@@ -553,3 +553,200 @@ size_t woodland_xrm_merge_dpi(const char *existing, size_t existing_len,
     }
     return written;
 }
+
+/* 泛化版 xrm_line_is_xft_dpi：按任意 key 判断该行是否匹配 */
+static bool xrm_line_is_key(const char *line, size_t len, const char *key, size_t keylen)
+{
+    size_t i = 0;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    if (len - i < keylen || strncmp(line + i, key, keylen) != 0) {
+        return false;
+    }
+    i += keylen;
+    while (i < len && (line[i] == ' ' || line[i] == '\t')) {
+        i++;
+    }
+    return i < len && line[i] == ':';
+}
+
+/* 泛化版 woodland_xrm_extract_dpi：按任意 key 提取最后一个匹配的逻辑条目 */
+bool woodland_xrm_extract_key(const char *existing, size_t existing_len,
+                              const char *key, char *out, size_t out_cap, size_t *out_len)
+{
+    if (out_len) {
+        *out_len = 0;
+    }
+    if (!existing || existing_len == 0 || !key) {
+        return false;
+    }
+    size_t keylen = strlen(key);
+    existing_len = xrm_strip_trailing_nuls(existing, existing_len);
+    bool found = false;
+    size_t last_start = 0;
+    size_t last_len = 0;
+    size_t start = 0;
+    while (start < existing_len) {
+        size_t entry_end = 0;
+        bool had_nl = false;
+        size_t next = xrm_next_entry(existing, existing_len, start, &entry_end, &had_nl);
+        size_t entry_len = entry_end - start;
+        if (xrm_line_is_key(existing + start, entry_len, key, keylen)) {
+            found = true;
+            last_start = start;
+            last_len = entry_len;
+        }
+        start = next;
+    }
+    if (!found) {
+        return false;
+    }
+    if (out_len) {
+        *out_len = last_len;
+    }
+    if (!out || last_len >= out_cap) {
+        return false;
+    }
+    if (last_len > 0) {
+        memcpy(out, existing + last_start, last_len);
+    }
+    out[last_len] = '\0';
+    return true;
+}
+
+/* 泛化版 woodland_xrm_replace_dpi：按任意 key 替换/移除/追加单行 */
+static bool xrm_replace_key(const char *existing, size_t existing_len,
+                            const char *key, const char *replacement,
+                            char *out, size_t out_cap, size_t *out_len)
+{
+    if (out_len) {
+        *out_len = 0;
+    }
+    if (!out || out_cap == 0 || !key) {
+        return false;
+    }
+    size_t keylen = strlen(key);
+    size_t pos = 0;
+    if (existing && existing_len > 0) {
+        existing_len = xrm_strip_trailing_nuls(existing, existing_len);
+        size_t start = 0;
+        while (start < existing_len) {
+            size_t entry_end = 0;
+            bool had_nl = false;
+            size_t next = xrm_next_entry(existing, existing_len, start, &entry_end, &had_nl);
+            size_t entry_len = entry_end - start;
+            if (!xrm_line_is_key(existing + start, entry_len, key, keylen)) {
+                size_t extra_nl =
+                    (!had_nl && xrm_line_continues(existing + start, entry_len)) ? 2 : 1;
+                if (pos + entry_len + extra_nl >= out_cap) {
+                    return false;
+                }
+                if (entry_len > 0) {
+                    memcpy(out + pos, existing + start, entry_len);
+                    pos += entry_len;
+                }
+                for (size_t i = 0; i < extra_nl; i++) {
+                    out[pos++] = '\n';
+                }
+            }
+            start = next;
+        }
+    }
+
+    if (replacement && replacement[0] != '\0') {
+        size_t rlen = strlen(replacement);
+        if (pos + rlen + 1 >= out_cap) {
+            return false;
+        }
+        memcpy(out + pos, replacement, rlen);
+        pos += rlen;
+        out[pos++] = '\n';
+    }
+
+    out[pos] = '\0';
+    if (out_len) {
+        *out_len = pos;
+    }
+    return true;
+}
+
+size_t woodland_xrm_merge_keys(const char *existing, size_t existing_len,
+                               const char *const *keys, const char *const *values,
+                               size_t n, char *out, size_t out_cap)
+{
+    if (!out || out_cap == 0 || (n > 0 && (!keys || !values))) {
+        return 0;
+    }
+    if (n == 0) {
+        /* 没有要合并的 key：原样拷贝（裁剪尾部 NUL） */
+        size_t len = existing ? xrm_strip_trailing_nuls(existing, existing_len) : 0;
+        if (len >= out_cap) {
+            return 0;
+        }
+        if (len > 0) {
+            memcpy(out, existing, len);
+        }
+        out[len] = '\0';
+        return len;
+    }
+
+    /* 用一对缓冲区在 existing 与临时结果之间滚动：每个 key 一轮
+     * xrm_replace_key，上一轮的输出作为下一轮的输入。 */
+    char *cur = malloc(out_cap);
+    char *scratch = malloc(out_cap);
+    if (!cur || !scratch) {
+        free(cur);
+        free(scratch);
+        return 0;
+    }
+
+    size_t cur_len = 0;
+    if (existing && existing_len > 0) {
+        size_t elen = xrm_strip_trailing_nuls(existing, existing_len);
+        if (elen >= out_cap) {
+            free(cur);
+            free(scratch);
+            return 0;
+        }
+        memcpy(cur, existing, elen);
+        cur[elen] = '\0';
+        cur_len = elen;
+    } else {
+        cur[0] = '\0';
+    }
+
+    bool ok = true;
+    for (size_t i = 0; i < n && ok; i++) {
+        char tail[256];
+        const char *replacement = NULL;
+        if (values[i] && values[i][0] != '\0') {
+            int tn = snprintf(tail, sizeof(tail), "%s:\t%s", keys[i], values[i]);
+            if (tn <= 0 || (size_t)tn >= sizeof(tail)) {
+                ok = false;
+                break;
+            }
+            replacement = tail;
+        }
+        size_t written = 0;
+        if (!xrm_replace_key(cur, cur_len, keys[i], replacement, scratch, out_cap, &written)) {
+            ok = false;
+            break;
+        }
+        /* 交换 cur/scratch，避免每轮都 malloc */
+        char *tmp = cur;
+        cur = scratch;
+        scratch = tmp;
+        cur_len = written;
+    }
+
+    size_t result = 0;
+    if (ok && cur_len < out_cap) {
+        memcpy(out, cur, cur_len);
+        out[cur_len] = '\0';
+        result = cur_len;
+    }
+    free(cur);
+    free(scratch);
+    return result;
+}

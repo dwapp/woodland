@@ -130,4 +130,22 @@ bool woodland_xrm_replace_dpi(const char *existing, size_t existing_len,
 size_t woodland_xrm_merge_dpi(const char *existing, size_t existing_len,
                               int dpi, char *out, size_t out_cap);
 
+/**
+ * 将任意多个 key 合并进已有 RESOURCE_MANAGER 字符串：保留未涉及的用户条目，
+ * 按 keys[i]/values[i] 逐个替换或追加（values[i] 为 NULL 或空串时仅移除该
+ * key，不追加）。keys/values 长度均为 n。返回写入字节数（不含结尾 NUL），
+ * 缓冲区不足或任一中间步骤失败返回 0。
+ */
+size_t woodland_xrm_merge_keys(const char *existing, size_t existing_len,
+                               const char *const *keys, const char *const *values,
+                               size_t n, char *out, size_t out_cap);
+
+/**
+ * 泛化版 woodland_xrm_extract_dpi：按任意 key 提取已有 RESOURCE_MANAGER
+ * 字符串中最后一个匹配的逻辑条目（识别 `\` 续行，不含结尾换行）。语义与
+ * woodland_xrm_extract_dpi 对 Xft.dpi 的行为一致，仅 key 名可变。
+ */
+bool woodland_xrm_extract_key(const char *existing, size_t existing_len,
+                              const char *key, char *out, size_t out_cap, size_t *out_len);
+
 #endif /* WOODLAND_XWAYLAND_SCALE_H */

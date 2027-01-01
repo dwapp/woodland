@@ -1329,6 +1329,122 @@ int main(void)
         assert(woodland_xrm_merge_dpi(NULL, 0, 120, tiny, sizeof(tiny)) == 0);
     }
 
+    /* 5b. woodland_xrm_extract_key / woodland_xrm_merge_keys：泛化 key 合并 */
+    {
+        char out[512];
+        char extracted[128];
+        size_t ext_len = 0;
+
+        /* 空输入：extract 失败且长度归零 */
+        assert(!woodland_xrm_extract_key(NULL, 0, "Xft.antialias",
+                                         extracted, sizeof(extracted), &ext_len));
+        assert(ext_len == 0);
+        assert(!woodland_xrm_extract_key("", 0, "Xft.antialias",
+                                         extracted, sizeof(extracted), &ext_len));
+
+        /* 空输入 merge：按 keys 顺序逐行追加 */
+        const char *keys1[] = {"Xft.antialias", "Xcursor.theme"};
+        const char *vals1[] = {"1", "Adwaita"};
+        size_t n = woodland_xrm_merge_keys(NULL, 0, keys1, vals1, 2, out, sizeof(out));
+        assert(n > 0);
+        assert(strcmp(out, "Xft.antialias:\t1\nXcursor.theme:\tAdwaita\n") == 0);
+
+        /* 替换已有条目并保留无关条目 */
+        const char *existing =
+            "XTerm*faceName: Mono\n"
+            "Xft.antialias: 0\n"
+            "Xcursor.theme: breeze\n"
+            "Bar: 1\n";
+        const char *keys2[] = {"Xft.antialias", "Xft.rgba", "Xcursor.theme_core"};
+        const char *vals2[] = {"1", "rgb", "true"};
+        n = woodland_xrm_merge_keys(existing, strlen(existing), keys2, vals2, 3,
+                                    out, sizeof(out));
+        assert(n > 0);
+        assert(strcmp(out,
+                      "XTerm*faceName: Mono\n"
+                      "Xcursor.theme: breeze\n"
+                      "Bar: 1\n"
+                      "Xft.antialias:\t1\n"
+                      "Xft.rgba:\trgb\n"
+                      "Xcursor.theme_core:\ttrue\n") == 0);
+
+        /* extract_key 取最后一个匹配；带前导空格的条目也认 */
+        const char *multi =
+            "Xft.antialias: 0\n"
+            "  Xft.antialias:\t1\n"
+            "Bar: 1\n";
+        assert(woodland_xrm_extract_key(multi, strlen(multi), "Xft.antialias",
+                                        extracted, sizeof(extracted), &ext_len));
+        assert(strcmp(extracted, "  Xft.antialias:\t1") == 0);
+        assert(!woodland_xrm_extract_key(multi, strlen(multi), "Xft.rgba",
+                                         extracted, sizeof(extracted), &ext_len));
+        assert(ext_len == 0);
+
+        /* 前缀相同的 key 不能误匹配 */
+        assert(!woodland_xrm_extract_key("Xft.rgbaX: 1\n", strlen("Xft.rgbaX: 1\n"),
+                                         "Xft.rgba", extracted, sizeof(extracted),
+                                         &ext_len));
+
+        /* 其他条目的续行里出现的 key 不算条目，也不能被误替换 */
+        const char *cont_other =
+            "Foo*label: hello\\\n"
+            "Xft.antialias: 0\n"
+            "Bar: 1\n";
+        assert(!woodland_xrm_extract_key(cont_other, strlen(cont_other), "Xft.antialias",
+                                         extracted, sizeof(extracted), &ext_len));
+        const char *keys3[] = {"Xft.antialias"};
+        const char *vals3[] = {"1"};
+        n = woodland_xrm_merge_keys(cont_other, strlen(cont_other), keys3, vals3, 1,
+                                    out, sizeof(out));
+        assert(n > 0);
+        assert(strcmp(out,
+                      "Foo*label: hello\\\n"
+                      "Xft.antialias: 0\n"
+                      "Bar: 1\n"
+                      "Xft.antialias:\t1\n") == 0);
+
+        /* 条目自身的多行续行要整条替换 */
+        const char *cont_key =
+            "Xft.hintstyle: \\\n"
+            "  hintslight\n"
+            "Bar: 1\n";
+        const char *keys4[] = {"Xft.hintstyle"};
+        const char *vals4[] = {"hintnone"};
+        n = woodland_xrm_merge_keys(cont_key, strlen(cont_key), keys4, vals4, 1,
+                                    out, sizeof(out));
+        assert(n > 0);
+        assert(strcmp(out, "Bar: 1\nXft.hintstyle:\thintnone\n") == 0);
+
+        /* values[i] 为 NULL：只删除该 key，不追加 */
+        const char *keys5[] = {"Xft.antialias"};
+        const char *vals5[] = {NULL};
+        n = woodland_xrm_merge_keys("Xft.antialias:\t1\nBar: 1\n",
+                                    strlen("Xft.antialias:\t1\nBar: 1\n"),
+                                    keys5, vals5, 1, out, sizeof(out));
+        assert(n == strlen("Bar: 1\n"));
+        assert(strcmp(out, "Bar: 1\n") == 0);
+
+        /* 删除唯一的条目：成功且结果为空串（返回 0） */
+        out[0] = '\x01';
+        n = woodland_xrm_merge_keys("Xft.antialias:\t1\n",
+                                    strlen("Xft.antialias:\t1\n"),
+                                    keys5, vals5, 1, out, sizeof(out));
+        assert(n == 0 && out[0] == '\0');
+
+        /* 删除不存在的 key：原样保留 */
+        n = woodland_xrm_merge_keys("Bar: 1\n", strlen("Bar: 1\n"),
+                                    keys5, vals5, 1, out, sizeof(out));
+        assert(n == strlen("Bar: 1\n"));
+        assert(strcmp(out, "Bar: 1\n") == 0);
+
+        /* 缓冲区不足：返回 0（不溢出、不写半截结果） */
+        char tiny2[12];
+        tiny2[0] = '\x01';
+        assert(woodland_xrm_merge_keys(existing, strlen(existing), keys2, vals2, 3,
+                                       tiny2, sizeof(tiny2)) == 0);
+        assert(tiny2[0] == '\x01');
+    }
+
 #if WOODLAND_HAVE_XWAYLAND
     /* 6. woodland_xwayland_move_by_wid()：区分 scaled out-of-range 与 no-window */
     {

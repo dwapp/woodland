@@ -330,6 +330,15 @@ void woodland_config_default_init(struct woodland_config *config)
     /* [cursor] */
     config->cursor.theme = strdup("default");
     config->cursor.size = 24;
+    config->cursor.theme_core = true;
+
+    /* [appearance] 字体渲染（xresources Xft.* 桥接，只读：无协议 setter，
+     * 仅由 appearance.json 持久化、xsettings 发布 RESOURCE_MANAGER 时读出） */
+    config->appearance.antialias = true;
+    config->appearance.hinting = 1;
+    config->appearance.hintstyle = strdup("hintslight");
+    config->appearance.rgba = strdup("rgb");
+    config->appearance.lcdfilter = strdup("lcddefault");
 
     /* [effects]：编译期由 -Deffects 决定 scenefx 是否参与链接，运行期可关。
      * 默认按"特效开"给，想回到朴素外观就用 enabled=false（模糊与圆角一起停）。 */
@@ -416,6 +425,9 @@ void woodland_config_destroy(struct woodland_config *config)
     free(config->cursor.theme);
     free(config->appearance.icon_theme);
     free(config->appearance.monospace_font);
+    free(config->appearance.hintstyle);
+    free(config->appearance.rgba);
+    free(config->appearance.lcdfilter);
     free_output_rules(&config->output_rules);
     woodland_config_free_window_rules(config);
     free(config);
@@ -1058,6 +1070,12 @@ void woodland_config_dump_json(const struct woodland_config *config, struct wood
     woodland_json_obj_str(&ap, "icon_theme", config->appearance.icon_theme);
     woodland_json_obj_str(&ap, "monospace_font", config->appearance.monospace_font);
     woodland_json_obj_bool(&ap, "opacity_set", config->appearance.opacity_set);
+    woodland_json_obj_bool(&ap, "antialias", config->appearance.antialias);
+    woodland_json_obj_int(&ap, "hinting", (long long)config->appearance.hinting);
+    woodland_json_obj_str(&ap, "hintstyle", config->appearance.hintstyle);
+    woodland_json_obj_str(&ap, "rgba", config->appearance.rgba);
+    woodland_json_obj_str(&ap, "lcdfilter", config->appearance.lcdfilter);
+    woodland_json_obj_bool(&ap, "cursor_theme_core", config->cursor.theme_core);
     woodland_json_obj_int(&ap, "window_opacity_milli",
                           (long long)(config->appearance.window_opacity * 1000.0 + 0.5));
     woodland_json_obj_close(&ap);
