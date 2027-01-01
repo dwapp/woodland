@@ -7,6 +7,7 @@
 - `src/ipc/commands.c`：只读查询命令（`get_tree`、`get_focus`、`dump_scene`、`get_trace`、`self_check`、`pixel`、`screenshot` 等）及命令表 `ipc_commands`（匹配、别名、handler、help 共用一张表）。
 - `src/ipc/inspect.c`：渲染像素与区域统计断言（`pixel`、`screenshot`、`--output`、`--dump-ppm` 采样与场景归因）。
 - `src/ipc/wait.c`：结构化事件/状态/像素等待引擎（`wait` 命令与同步/异步求值）。
+- `src/ipc/config_schema.c`：`config_schema` 命令的内嵌 JSON Schema（draft-07）字符串。手工维护，改动 `src/config/config.c` 的表/键/枚举解析时必须同步。
 - `src/ipc/ctl.c`：受控写操作实现（`focus_view`、`move`、`resize`、`maximize`、`fullscreen`、`pointer_move`、`key`、`inject_key` 等）。
 
 ## 2. 关键硬约束

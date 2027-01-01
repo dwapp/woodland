@@ -411,6 +411,9 @@ void woodland_config_appearance_overlay(struct woodland_config *config);
  * 把 appearance 相关字段写回 appearance.json（临时文件 + rename 原子写）。
  * 失败只记日志，不影响运行期状态。
  */
+/** 读 appearance.json 实际路径（/home/rewine/.config 或 /home/rewine 下的 woodland/ 目录）。 */
+bool woodland_config_appearance_path(char *buf, size_t size);
+
 bool woodland_config_appearance_save(const struct woodland_config *config);
 
 #endif /* WOODLAND_CONFIG_H */

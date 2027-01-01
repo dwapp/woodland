@@ -60,6 +60,11 @@ static bool appearance_path(char *buf, size_t size)
     return snprintf(buf, size, "%s/appearance.json", dir) < (int)size;
 }
 
+bool woodland_config_appearance_path(char *buf, size_t size)
+{
+    return appearance_path(buf, size);
+}
+
 /* mkdir -p（与 wallpaper_config.c 同一套） */
 static bool mkdir_parents(const char *path)
 {

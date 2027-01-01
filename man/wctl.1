@@ -36,6 +36,18 @@
 .B get_config
 运行时配置的 JSON。
 .TP
+.B get_shortcuts
+生效的快捷键绑定（treeland-shortcut-manager 子树：available/acquired/
+binding_count/bindings 等）。
+.TP
+.B get_config_files
+各配置文件的实际路径与状态：config.toml 的解析路径与 loaded_path，
+appearance.json / outputs.json / output-uuids.json 的路径与可读性，
+WOODLAND_SHORTCUTD 环境变量。
+.TP
+.B config_schema
+config.toml 的 JSON Schema（draft-07）。
+.TP
 .B get_magnifier
 放大镜状态。
 .TP
@@ -51,12 +63,12 @@ wl_listener 注册表（注册顺序即调用顺序）。
 .B wait " <条件> [key=val ...]"
 阻塞等待事件/状态/像素就绪或超时，替代脚本里的 sleep。
 .TP
-.B reload_config
-热重载配置文件（别名 reload-config / reload）。
-.TP
 .B ping ", " help
 连通性探测；列出全部命令与字段说明。
 .SH 写命令（需合成器 --debug-ctl）
+.TP
+.B reload_config
+热重载配置文件（别名 reload-config / reload）；会改动在线设备，故为写命令。
 .TP
 .B focus_view " <view_id> | " close " <view_id>"
 聚焦/请求关闭视图。
