@@ -567,8 +567,27 @@ static char *read_file(FILE *f, char *err, size_t errlen)
         return NULL;
     }
     while (!feof(f)) {
-        if (len + 1024 + 1 > capacity) {
+        if (len >= TOML_MAX_INPUT_BYTES) {
+            int extra = fgetc(f);
+            if (ferror(f)) {
+                snprintf(err, errlen, "read error: %s", strerror(errno));
+                free(text);
+                return NULL;
+            }
+            if (extra != EOF) {
+                snprintf(err, errlen, "file exceeds maximum size (%d bytes)",
+                         TOML_MAX_INPUT_BYTES);
+                free(text);
+                return NULL;
+            }
+            break;
+        }
+        size_t max_len = (size_t)TOML_MAX_INPUT_BYTES + 1;
+        if (len + 1024 + 1 > capacity && capacity < max_len) {
             size_t grown = capacity * 2;
+            if (grown > max_len) {
+                grown = max_len;
+            }
             char *bigger = realloc(text, grown);
             if (!bigger) {
                 free(text);
@@ -578,7 +597,12 @@ static char *read_file(FILE *f, char *err, size_t errlen)
             text = bigger;
             capacity = grown;
         }
-        size_t n = fread(text + len, 1, capacity - len - 1, f);
+        size_t room = capacity - len - 1;
+        size_t left = (size_t)TOML_MAX_INPUT_BYTES - len;
+        if (room > left) {
+            room = left;
+        }
+        size_t n = fread(text + len, 1, room, f);
         len += n;
         if (ferror(f)) {
             snprintf(err, errlen, "read error: %s", strerror(errno));

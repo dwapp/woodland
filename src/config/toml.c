@@ -514,6 +514,69 @@ static char *next_line(char **cursor)
     return start;
 }
 
+#define TOML_TABLE_INDEX_THRESHOLD 16
+#define TOML_TABLE_INDEX_CAP       (TOML_MAX_TABLES * 2)
+
+_Static_assert((TOML_TABLE_INDEX_CAP & (TOML_TABLE_INDEX_CAP - 1)) == 0 &&
+                   TOML_TABLE_INDEX_CAP > TOML_MAX_TABLES,
+               "TOML_TABLE_INDEX_CAP must be a power of two greater than TOML_MAX_TABLES");
+
+static uint32_t hash_table_name(const char *name)
+{
+    uint32_t h = 2166136261u;
+    for (const unsigned char *p = (const unsigned char *)name; *p; p++) {
+        h ^= *p;
+        h *= 16777619u;
+    }
+    return h;
+}
+
+static struct toml_table *table_index_find(struct toml_table *const *index, const char *name)
+{
+    size_t mask = TOML_TABLE_INDEX_CAP - 1;
+    size_t slot = hash_table_name(name) & mask;
+    while (index[slot]) {
+        if (strcmp(index[slot]->name, name) == 0) {
+            return index[slot];
+        }
+        slot = (slot + 1) & mask;
+    }
+    return NULL;
+}
+
+/* 仅当同名表尚未入表时插入，确保与 toml_find_table() 一样总是返回首个同名表 */
+static void table_index_insert_first(struct toml_table **index, struct toml_table *tbl)
+{
+    size_t mask = TOML_TABLE_INDEX_CAP - 1;
+    size_t slot = hash_table_name(tbl->name) & mask;
+    while (index[slot]) {
+        if (strcmp(index[slot]->name, tbl->name) == 0) {
+            return;
+        }
+        slot = (slot + 1) & mask;
+    }
+    index[slot] = tbl;
+}
+
+static bool table_index_ensure(struct toml_table ***index_ptr, const struct toml_doc *doc,
+                               size_t table_count)
+{
+    if (*index_ptr || table_count < TOML_TABLE_INDEX_THRESHOLD) {
+        return true;
+    }
+    struct toml_table **index = calloc(TOML_TABLE_INDEX_CAP, sizeof(*index));
+    if (!index) {
+        return false;
+    }
+    for (struct toml_table *t = doc->tables; t; t = t->next) {
+        if (t->name) {
+            table_index_insert_first(index, t);
+        }
+    }
+    *index_ptr = index;
+    return true;
+}
+
 struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
 {
     if (!src) {
@@ -539,6 +602,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
 
     struct toml_table *current_tbl = doc->root;
     struct toml_table *tables_tail = NULL;
+    struct toml_table **table_index = NULL;
     size_t table_count = 0;
     size_t node_count = 0;
 
@@ -546,8 +610,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
     char *content = strdup(src);
     if (!content) {
         set_err(errbuf, errbuf_len, NULL, 0, "out of memory");
-        toml_free(doc);
-        return NULL;
+        goto fail;
     }
 
     char *cursor = content;
@@ -570,46 +633,34 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
             if (!close_bracket) {
                 set_err(errbuf, errbuf_len, NULL, line_no,
                         "malformed table array header (missing ']]')");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
             char *after = skip_ws(close_bracket + 2);
             if (*after && *after != '#') {
                 set_err(errbuf, errbuf_len, NULL, line_no,
                         "unexpected characters after table header");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
             *close_bracket = '\0';
             char *tbl_name = skip_ws(p + 2);
             trim_right(tbl_name);
             if (!*tbl_name) {
                 set_err(errbuf, errbuf_len, NULL, line_no, "empty table array name");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
             if (!is_valid_key(tbl_name, true)) {
                 set_err(errbuf, errbuf_len, NULL, line_no, "invalid table array name");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
             if (table_count >= TOML_MAX_TABLES) {
                 set_err(errbuf, errbuf_len, NULL, line_no, "too many tables");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
 
             struct toml_table *new_tbl = toml_create_table(tbl_name, true, line_no);
             if (!new_tbl) {
                 set_err(errbuf, errbuf_len, NULL, line_no, "out of memory");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
             /* 追加到 doc->tables 尾部（O(1)） */
             if (!tables_tail) {
@@ -618,6 +669,9 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
                 tables_tail->next = new_tbl;
             }
             tables_tail = new_tbl;
+            if (table_index) {
+                table_index_insert_first(table_index, new_tbl);
+            }
             table_count++;
             current_tbl = new_tbl;
             line = next_line(&cursor);
@@ -629,51 +683,44 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
             char *close_bracket = strchr(p + 1, ']');
             if (!close_bracket) {
                 set_err(errbuf, errbuf_len, NULL, line_no, "malformed table header (missing ']')");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
             char *after = skip_ws(close_bracket + 1);
             if (*after && *after != '#') {
                 set_err(errbuf, errbuf_len, NULL, line_no,
                         "unexpected characters after table header");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
             *close_bracket = '\0';
             char *tbl_name = skip_ws(p + 1);
             trim_right(tbl_name);
             if (!*tbl_name) {
                 set_err(errbuf, errbuf_len, NULL, line_no, "empty table name");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
             if (!is_valid_key(tbl_name, true)) {
                 set_err(errbuf, errbuf_len, NULL, line_no, "invalid table name");
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
 
+            if (!table_index_ensure(&table_index, doc, table_count)) {
+                set_err(errbuf, errbuf_len, NULL, line_no, "out of memory");
+                goto fail;
+            }
             /* 如果表已存在则复用，否则新建追加 */
-            struct toml_table *existing = toml_find_table(doc, tbl_name);
+            struct toml_table *existing = table_index ? table_index_find(table_index, tbl_name)
+                                                      : toml_find_table(doc, tbl_name);
             if (existing && !existing->is_array_elem) {
                 current_tbl = existing;
             } else {
                 if (table_count >= TOML_MAX_TABLES) {
                     set_err(errbuf, errbuf_len, NULL, line_no, "too many tables");
-                    free(content);
-                    toml_free(doc);
-                    return NULL;
+                    goto fail;
                 }
                 struct toml_table *new_tbl = toml_create_table(tbl_name, false, line_no);
                 if (!new_tbl) {
                     set_err(errbuf, errbuf_len, NULL, line_no, "out of memory");
-                    free(content);
-                    toml_free(doc);
-                    return NULL;
+                    goto fail;
                 }
                 if (!tables_tail) {
                     doc->tables = new_tbl;
@@ -681,6 +728,9 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
                     tables_tail->next = new_tbl;
                 }
                 tables_tail = new_tbl;
+                if (table_index) {
+                    table_index_insert_first(table_index, new_tbl);
+                }
                 table_count++;
                 current_tbl = new_tbl;
             }
@@ -692,9 +742,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
         char *eq = strchr(p, '=');
         if (!eq) {
             set_err(errbuf, errbuf_len, NULL, line_no, "syntax error: expected '='");
-            free(content);
-            toml_free(doc);
-            return NULL;
+            goto fail;
         }
 
         *eq = '\0';
@@ -702,15 +750,11 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
         trim_right(key);
         if (!*key) {
             set_err(errbuf, errbuf_len, NULL, line_no, "empty key name");
-            free(content);
-            toml_free(doc);
-            return NULL;
+            goto fail;
         }
         if (!is_valid_key(key, false)) {
             set_err(errbuf, errbuf_len, NULL, line_no, "invalid key name");
-            free(content);
-            toml_free(doc);
-            return NULL;
+            goto fail;
         }
 
         char *val_str = skip_ws(eq + 1);
@@ -718,9 +762,7 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
         const char *endpos = NULL;
         if (!parse_value(val_str, &val, &endpos, 0)) {
             set_err(errbuf, errbuf_len, NULL, line_no, "malformed value expression");
-            free(content);
-            toml_free(doc);
-            return NULL;
+            goto fail;
         }
 
         /* 校验值后是否有未闭合非法字符（除了空白或行尾注释） */
@@ -729,18 +771,14 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
             if (*trailing && *trailing != '#') {
                 set_err(errbuf, errbuf_len, NULL, line_no, "unexpected characters after value");
                 toml_free_value(&val);
-                free(content);
-                toml_free(doc);
-                return NULL;
+                goto fail;
             }
         }
 
         if (node_count >= TOML_MAX_NODES) {
             set_err(errbuf, errbuf_len, NULL, line_no, "too many key-value entries");
             toml_free_value(&val);
-            free(content);
-            toml_free(doc);
-            return NULL;
+            goto fail;
         }
 
         /* 挂载节点到当前表 */
@@ -748,18 +786,14 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
         if (!node) {
             set_err(errbuf, errbuf_len, NULL, line_no, "out of memory");
             toml_free_value(&val);
-            free(content);
-            toml_free(doc);
-            return NULL;
+            goto fail;
         }
         node->key = strdup(key);
         if (!node->key) {
             set_err(errbuf, errbuf_len, NULL, line_no, "out of memory");
             free(node);
             toml_free_value(&val);
-            free(content);
-            toml_free(doc);
-            return NULL;
+            goto fail;
         }
         node->val = val;
         node->line = line_no;
@@ -776,6 +810,13 @@ struct toml_doc *toml_parse(const char *src, char *errbuf, size_t errbuf_len)
         line = next_line(&cursor);
     }
 
+    free(table_index);
     free(content);
     return doc;
+
+fail:
+    free(table_index);
+    free(content);
+    toml_free(doc);
+    return NULL;
 }
