@@ -8,6 +8,8 @@ subdir('output_config')
 subdir('geometry')
 # layout_calc 是布局纯算术叶子层（行切分/master 两区/scrolling 列定位），shell 消费它
 subdir('layout_calc')
+# toplevel_diff 是 foreign-toplevel 纯计算叶子层（state 编码/属性差量），protocol 消费它
+subdir('toplevel_diff')
 # ui 只依赖 cairo/wlroots，给 menu / switcher / multitask 等自绘浮层共用
 subdir('ui')
 # trace 只依赖 util，要排在所有会写轨迹的模块之前

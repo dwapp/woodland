@@ -165,6 +165,15 @@ check_allowed_includes src/layout_calc \
     "layout_calc 是纯算术叶子层，只吃 wlr_box 与标量；成员表与 apply 留在 src/layout/" \
     '"layout_calc\.h"|<(stdbool|stddef|stdint|stdlib|limits|math)\.h>|<wlr/util/(box|edges)\.h>'
 
+# toplevel_diff 是 foreign-toplevel 的纯计算叶子层（同 layout_calc_lib）：
+# 只做 state 编码与属性差量，协议对象与 wl_resource 解析留在 src/protocol/。
+check_allowed_includes include/toplevel_diff.h \
+    "toplevel_diff 是纯计算叶子层；协议对象与 wl_resource 解析留在 src/protocol/foreign_toplevel.c" \
+    '<(stdbool|stddef|stdint)\.h>'
+check_allowed_includes src/toplevel_diff \
+    "toplevel_diff 是纯计算叶子层；协议对象与 wl_resource 解析留在 src/protocol/foreign_toplevel.c" \
+    '"toplevel_diff\.h"|<(stdbool|stddef|stdint|stdlib|string)\.h>'
+
 # meson_block <file> <libvar>：按括号深度截出 "<libvar> = static_library(...)" 整块。
 #
 # 不能用 `sed -n '/A/,/^)/p'`：本仓的 link_with 行以 `])` 收在同一行，没有任何
