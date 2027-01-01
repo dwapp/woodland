@@ -81,11 +81,11 @@ treeland 的常量定义（`reference/treeland/src/surface/surfacewrapper.h:483-
 | 能力 | 当前实现 | 差距 |
 | --- | --- | --- |
 | layer surface namespace | upstream wlroots 0.20.2 的 `get_layer_surface` 带 `namespace` 参数并存到 `wlr_layer_surface_v1.namespace`；IPC 用它显示（`src/ipc/commands.c:771-782, 912-913`） | `src/layer/layer.c` 完全不读 namespace，无分类与行为 |
-| xdg-toplevel tag | `src/protocol/window.c:59-72` 调 `woodland_view_set_tag()` 存字符串，`wctl get_tree` 可见（`src/ipc/commands.c:537-538`） | 只存不用；无分类、无场景树/焦点/列表联动 |
-| DDE shell role | `src/protocol/dde_shell.c` + `woodland_view_sync_dde_role()`，层级 `NORMAL/ALWAYS_ON_TOP/OVERLAY`（`include/view.h:51-65`） | 没有 treeland 的 `PrivilegedOverlay` 层，也没有 snap-mask 层 |
+| xdg-toplevel tag | `src/protocol/window.c` 调 `woodland_view_set_tag()` 存字符串，`wctl get_tree` 可见（`src/ipc/commands.c`） | 只存不用；无分类、无场景树/焦点/列表联动 |
+| DDE shell role | `src/protocol/dde_shell.c` + `woodland_view_sync_dde_role()`，层级 `NORMAL/ALWAYS_ON_TOP/OVERLAY`（`enum woodland_view_layer`，`include/view.h`） | 没有 treeland 的 `PrivilegedOverlay` 层，也没有 snap-mask 层 |
 | 场景树 | 每输出 `layer_tree[4]`、`workspace_root`（bottom/top 之间）、`popup_tree`、`snap_preview.tree`、`session_lock` 每输出一棵树建在 `scene->tree` 根下 | 无 privileged-overlay / snap-mask 专用容器 |
-| 列表过滤 | skip 位已在 `foreign_toplevel.c:1241`、`multitask_view.c:168, 518`、`window_switcher.c:200` 消费，但都读 `view->dde_shell.skip_flags`（仅在 dde-shell 绑定时有效） | tag 触发的跳过无法复用 |
-| 焦点门 | `view_focusable_ex()` 只看 `dde_shell.accept_keyboard_focus`（`src/shell/focus.c:83`） | tag 类窗口无法拒焦点 |
+| 列表过滤 | skip 位已在 `multitask_view.c`、`window_switcher.c`、`show_desktop.c`、`toplevel_state.c` 消费，但都读 `view->dde_shell.skip_flags`（仅在 dde-shell 绑定时有效） | tag 触发的跳过无法复用 |
+| 焦点门 | `view_focusable_ex()` 只看 `dde_shell.accept_keyboard_focus`（`src/shell/focus.c`） | tag 类窗口无法拒焦点 |
 
 **关键可行性结论**：上游 wlroots 0.20.2 已把 layer-shell 的 `namespace` 暴露为
 `wlr_layer_surface_v1.namespace`（`subprojects/wlroots/include/wlr/types/wlr_layer_shell_v1.h`），

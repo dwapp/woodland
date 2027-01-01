@@ -1,5 +1,8 @@
 # 放大镜（Magnifier）实现计划
 
+> **状态：已实施归档（2026-01-28 计划，`src/magnifier` 已落地）。**
+> 正式设计规格见 [docs/magnifier.md](../magnifier.md)；本文件仅为实现过程的历史记录，勿以此为准。
+
 > **面向 AI 代理的工作者：** 必需子技能：使用 subagent-driven-development（推荐）或 executing-plans 逐任务实现此计划。步骤使用复选框（`- [ ]`）语法来跟踪进度。
 
 **目标：** 在 woodland 里实现整屏放大镜：Win+Plus / Win+Minus 缩放，Win+Esc 或降到 1.0 关闭，可配缩放步进，带平滑 tween。

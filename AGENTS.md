@@ -78,6 +78,28 @@ wctl wait <cond> [key=val...]  # 等待事件/状态/像素就绪（替代脚本
 
 ---
 
+## 纯计算叶子层（rules_lib 模式）
+
+仓库内一类特殊模块——**纯计算叶子库**：只做计算、零 `link_with`（不链接 wlroots
+对象与任何其它子系统），可独立进 `--suite unit` 测试，不需要起 display/harness。
+这是"纯计算与副作用分离"的落地形态，新逻辑优先往这一层沉：
+
+| 目录 | 静态库 | 职责 |
+| --- | --- | --- |
+| `src/rules/` | `rules_lib` | 窗口规则匹配（matcher 算决策纯计算，调用方执行副作用） |
+| `src/geometry/` | `geometry_lib` | 几何算术：只吃 `wlr_box` 的纯函数 |
+| `src/layout_calc/` | `layout_calc_lib` | 布局算术：加权行切分、master 两区切分、scrolling 列定位 |
+| `src/output_config/` | `output_config_core_lib` | outputs.json / output-uuids.json 的解析与合并 |
+| `src/toplevel_diff/` | `toplevel_diff_lib` | foreign-toplevel 状态差量计算 |
+
+约定：
+
+- 新建此类模块时，`meson.build` 首行注释标明"纯计算叶子模块（同 rules_lib 模式）：零 link_with"。
+- 叶子库内严禁 include 协议头、触摸 `struct woodland_server`、注册 `wl_signal`。
+- `tools/check-layering.sh` 为叶子层配有专门的 include 白名单规则，收紧方向是"叶子只出不进"。
+
+---
+
 ## 模块分层指引（src/*/AGENTS.md）
 
 为节省上下文，深入具体模块开发时请查阅对应子目录下的局部指南：
