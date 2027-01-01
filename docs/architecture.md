@@ -60,14 +60,14 @@ Woodland 是一个基于 C + wlroots 的通用轻量 Wayland 合成器，核心�
 | 维度 | 决定 |
 | --- | --- |
 | 语言 | C23（meson >= 1.4 时 `c23,c11`，旧版回退 c11，与 wlroots 一致） |
-| wlroots | meson wrap 下载，**锁定上游 0.21-dev commit（`a4eec81e`）** |
+| wlroots | meson wrap 下载，**锁定上游 0.21-dev commit（`cfca0b33`）** |
 | 渲染 | wlr_scene + scenefx + wlr_renderer（gles2 / vulkan / pixman 后端） |
 | 构建 | meson + meson wrap（scenefx、wlroots 均经 wrap 下载） |
 | 许可证 | GPL-2.0-only |
 | 配置 | 配置文件 + key-value Wayland 协议 |
 | 会话/登录/锁屏 | 无内置登录；session 走 seatd/logind；锁屏走 ext-session-lock-v1（外部屏保） |
 | XWayland | 完整支持（wlr_xwayland） |
-| 特效 | scenefx 实现模糊/圆角/阴影等（锁定上游 main commit `40c7188f`，经 wrap 下载并通过 `diff_files` 适配 wlroots 0.21）；编译期 feature flag + 运行期配置，**编译期默认开启**、运行期由 `[effects] enabled` 控制（默认 true） |
+| 特效 | scenefx 实现模糊/圆角/阴影等（锁定上游 main commit `063c499c`，经 wrap 下载并通过 `diff_files` 适配 wlroots 0.21）；编译期 feature flag + 运行期配置，**编译期默认开启**、运行期由 `[effects] enabled` 控制（默认 true） |
 | 布局 | 单体内置（sway 风格）；**默认堆叠（stacking）布局**，支持运行时切换模式，不同工作区可为不同模式 |
 | 目标发行版 | 优先支持 deepin 与 Arch Linux（CI 基线为 archlinux:base-devel） |
 
@@ -278,8 +278,8 @@ struct woodland_layout {
 
 ## 13. 构建与目录约定
 
-- 构建：meson + meson wrap。**wlroots 与 scenefx 均通过 meson wrap 下载**（不 vendored），锁定 commit：wlroots `a4eec81e`（0.21.0-dev）、scenefx `40c7188f`（0.5.0 + `scenefx-wlroots-0.21.patch`）。
-- `subprojects/wlroots.wrap`（revision = `a4eec81e06dec52e26d3d4f7d823a34bd1b340bb`）与 `subprojects/scenefx.wrap`（revision = `40c7188fe44e0701987ae690f7bbef7376efa8d4`，`diff_files = scenefx-wlroots-0.21.patch`），参考 swayfx 的 `subproject('scenefx', required: false)` + `dependency('scenefx-0.5', fallback: 'scenefx')` 写法。
+- 构建：meson + meson wrap。**wlroots 与 scenefx 均通过 meson wrap 下载**（不 vendored），锁定 commit：wlroots `cfca0b33`（0.21.0-dev）、scenefx `063c499c`（0.5.0 + `scenefx-wlroots-0.21.patch`）。
+- `subprojects/wlroots.wrap`（revision = `cfca0b334a9fb099f68cb9196cef082ad01e2c8d`）与 `subprojects/scenefx.wrap`（revision = `063c499c28eef5ed723ef5cbfc8c71259b5bd4cd`，`diff_files = scenefx-wlroots-0.21.patch`），参考 swayfx 的 `subproject('scenefx', required: false)` + `dependency('scenefx-0.5', fallback: 'scenefx')` 写法。
 - 依赖（运行时最小集）：libinput、xkbcommon、pixman、libdrm、libseat/libsystemd(logind)、libdisplay-info、wayland、wlroots(经 wrap)、scenefx(随 effects，经 wrap；effects 默认启用)。
 - 编译期 feature flags（`meson_options.txt`）：`effects`（默认 true，启用时引入 scenefx，关闭时退回 wlroots 直出）、`xwayland`（默认 true）。
 
