@@ -410,6 +410,45 @@ static void ap_apply_field(struct woodland_config *cfg, const char *key,
         if (!is_null && is_bool) {
             cfg->appearance.opacity_set = bool_val;
         }
+    } else if (strcmp(key, "antialias") == 0) {
+        if (!is_null && is_bool) {
+            cfg->appearance.antialias = bool_val;
+        }
+    } else if (strcmp(key, "hinting") == 0) {
+        if (!is_null && !is_bool && !has_str) {
+            long v = (long)num;
+            cfg->appearance.hinting = (v != 0) ? 1 : 0;
+        }
+    } else if (strcmp(key, "hintstyle") == 0) {
+        /* hintstyle/rgba/lcdfilter 与 icon_theme 等字段不同：空串/null 不显式
+         * 清空而保留当前值，因为它们必须始终非空（RESOURCE_MANAGER 直接用）。 */
+        if (has_str && str[0]) {
+            char *copy = strdup(str);
+            if (copy) {
+                free(cfg->appearance.hintstyle);
+                cfg->appearance.hintstyle = copy;
+            }
+        }
+    } else if (strcmp(key, "rgba") == 0) {
+        if (has_str && str[0]) {
+            char *copy = strdup(str);
+            if (copy) {
+                free(cfg->appearance.rgba);
+                cfg->appearance.rgba = copy;
+            }
+        }
+    } else if (strcmp(key, "lcdfilter") == 0) {
+        if (has_str && str[0]) {
+            char *copy = strdup(str);
+            if (copy) {
+                free(cfg->appearance.lcdfilter);
+                cfg->appearance.lcdfilter = copy;
+            }
+        }
+    } else if (strcmp(key, "cursor_theme_core") == 0) {
+        if (!is_null && is_bool) {
+            cfg->cursor.theme_core = bool_val;
+        }
     }
     /* 未知键忽略：将来上游加字段时旧文件仍能读 */
 }
@@ -505,6 +544,12 @@ static void json_write(const struct woodland_config *cfg, struct woodland_json *
     woodland_json_obj_bool(&o, "dark", cfg->appearance.dark);
     woodland_json_obj_int(&o, "titlebar_height", cfg->ssd.titlebar_height);
     woodland_json_obj_int(&o, "corner_radius", cfg->effects.corner_radius);
+    woodland_json_obj_bool(&o, "antialias", cfg->appearance.antialias);
+    woodland_json_obj_int(&o, "hinting", cfg->appearance.hinting);
+    woodland_json_obj_str(&o, "hintstyle", cfg->appearance.hintstyle);
+    woodland_json_obj_str(&o, "rgba", cfg->appearance.rgba);
+    woodland_json_obj_str(&o, "lcdfilter", cfg->appearance.lcdfilter);
+    woodland_json_obj_bool(&o, "cursor_theme_core", cfg->cursor.theme_core);
     woodland_json_obj_close(&o);
 }
 

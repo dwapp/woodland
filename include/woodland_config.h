@@ -160,6 +160,7 @@ struct woodland_config_output_rule {
 struct woodland_config_cursor {
     char *theme;
     int32_t size;
+    bool theme_core; /* Xcursor.theme_core，默认 true */
 };
 
 /*
@@ -262,6 +263,13 @@ struct woodland_config_appearance {
     char *monospace_font;  /* NULL = 未设，无消费方（recorded_only） */
     bool opacity_set;      /* 协议设过窗口不透明度 */
     double window_opacity; /* opacity_set 时有效，范围 [0,1]；无消费方 */
+    /* 字体渲染（xresources Xft.* 桥接用）：只读配置，无协议 setter，
+     * 仅由 appearance.json 持久化、xsettings 发布 RESOURCE_MANAGER 时读出。 */
+    bool antialias;     /* Xft.antialias，默认 true */
+    int32_t hinting;    /* Xft.hinting，默认 1 */
+    char *hintstyle;    /* Xft.hintstyle，默认 "hintslight" */
+    char *rgba;         /* Xft.rgba，默认 "rgb" */
+    char *lcdfilter;    /* Xft.lcdfilter，默认 "lcddefault" */
 };
 
 enum woodland_scale_filter {

@@ -668,6 +668,15 @@ static void test_appearance_persist_roundtrip(void)
     cfg->appearance.monospace_font = strdup("DejaVu Sans Mono");
     cfg->appearance.opacity_set = true;
     cfg->appearance.window_opacity = 0.5;
+    cfg->appearance.antialias = false;
+    cfg->appearance.hinting = 0;
+    free(cfg->appearance.hintstyle);
+    cfg->appearance.hintstyle = strdup("hintfull");
+    free(cfg->appearance.rgba);
+    cfg->appearance.rgba = strdup("vrgb");
+    free(cfg->appearance.lcdfilter);
+    cfg->appearance.lcdfilter = strdup("lcdnone");
+    cfg->cursor.theme_core = false;
 
     assert(woodland_config_appearance_save(cfg));
 
@@ -689,6 +698,12 @@ static void test_appearance_persist_roundtrip(void)
     assert(strcmp(restored->appearance.monospace_font, "DejaVu Sans Mono") == 0);
     assert(restored->appearance.opacity_set);
     assert(restored->appearance.window_opacity == 0.5);
+    assert(!restored->appearance.antialias);
+    assert(restored->appearance.hinting == 0);
+    assert(strcmp(restored->appearance.hintstyle, "hintfull") == 0);
+    assert(strcmp(restored->appearance.rgba, "vrgb") == 0);
+    assert(strcmp(restored->appearance.lcdfilter, "lcdnone") == 0);
+    assert(!restored->cursor.theme_core);
 
     woodland_config_destroy(restored);
     woodland_config_destroy(cfg);
@@ -854,6 +869,22 @@ static void test_appearance_persist_edge_cases(void)
     assert(cfg->ssd.titlebar_height == 32);
     assert(!cfg->appearance.accent_set);
     assert(!cfg->appearance.opacity_set);
+    woodland_config_destroy(cfg);
+
+    /* 4. 字体渲染字段：空串/null 保留默认值，hinting clamp 到 0/1 */
+    appearance_test_write_raw(config_home,
+                              "{\"antialias\":false,\"hinting\":5,"
+                              "\"hintstyle\":\"\",\"rgba\":null,"
+                              "\"lcdfilter\":\"\",\"cursor_theme_core\":false}");
+    cfg = woodland_config_create_default();
+    assert(cfg != NULL);
+    woodland_config_appearance_overlay(cfg);
+    assert(!cfg->appearance.antialias);
+    assert(cfg->appearance.hinting == 1);
+    assert(strcmp(cfg->appearance.hintstyle, "hintslight") == 0);
+    assert(strcmp(cfg->appearance.rgba, "rgb") == 0);
+    assert(strcmp(cfg->appearance.lcdfilter, "lcddefault") == 0);
+    assert(!cfg->cursor.theme_core);
     woodland_config_destroy(cfg);
 
     appearance_test_cleanup(dir, old_home);
