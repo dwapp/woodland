@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT
 #
 # Check dependencies and install the Woodland + Quickshell session files.
 # Run with --help for options.
@@ -14,15 +14,12 @@ usage() {
 Usage: $prog [options]
 
 Install the Woodland + Quickshell session launcher, desktop entry, and
-systemd user session target from this directory. Files are installed
-system-wide under /usr/local by default, so login managers can see them. Use
---user to install under \$HOME/.local and
-\${XDG_CONFIG_HOME:-\$HOME/.config}/systemd/user instead (many display
-managers do not scan ~/.local/share/wayland-sessions).
+systemd user session target from this directory system-wide under /usr/local,
+so login managers can see the wayland-sessions entry. The portal configuration
+is installed separately by install-portals-conf.sh.
 
 Options:
   --system           install system-wide under /usr/local (default; requires root)
-  --user             install for the current user under \$HOME/.local
   --shell-cmd CMD    default command run by the launcher
                      (default: \$WOODLAND_SHELL_CMD, else auto-detect
                      dms -> noctalia -> qs -> quickshell)
@@ -30,7 +27,7 @@ Options:
 
 Examples:
   sudo ./install.sh --shell-cmd "dms run"
-  ./install.sh --user --shell-cmd "noctalia --daemon"
+  ./install-portals-conf.sh
 EOF
 }
 
@@ -67,13 +64,12 @@ shell_word() {
 	esac
 }
 
-mode=system
 shell_cmd=${WOODLAND_SHELL_CMD:-}
 
 while [ $# -gt 0 ]; do
 	case $1 in
-		--user) mode=user ;;
-		--system) mode=system ;;
+		--user) die "--user is not supported; install the session system-wide and use install-portals-conf.sh for user config" ;;
+		--system) ;;
 		--shell-cmd)
 			[ $# -ge 2 ] || die "--shell-cmd requires an argument"
 			shell_cmd=$2
@@ -137,18 +133,11 @@ esac
 sh -n -c "$shell_cmd" 2>/dev/null ||
 	die "--shell-cmd is not valid POSIX sh syntax"
 
-if [ "$mode" = system ]; then
-	[ "$(id -u)" -eq 0 ] ||
-		die "system install requires root; run with sudo, or pass --user for a per-user install (many display managers do not scan ~/.local/share/wayland-sessions)"
-	bindir=/usr/local/bin
-	sessiondir=/usr/local/share/wayland-sessions
-	unitdir=/usr/local/lib/systemd/user
-else
-	[ -n "${HOME:-}" ] || die "HOME is not set; cannot determine user install paths"
-	bindir=$HOME/.local/bin
-	sessiondir=$HOME/.local/share/wayland-sessions
-	unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-fi
+[ "$(id -u)" -eq 0 ] ||
+	die "system install requires root; run with sudo (login managers do not scan ~/.local/share/wayland-sessions)"
+bindir=/usr/local/bin
+sessiondir=/usr/local/share/wayland-sessions
+unitdir=/usr/local/lib/systemd/user
 
 install -d "$bindir" "$sessiondir" "$unitdir"
 

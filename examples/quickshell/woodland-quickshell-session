@@ -1,5 +1,5 @@
 #!/bin/sh
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT
 #
 # Start Woodland and then launch a Quickshell-based shell once the compositor
 # is up. Copy or install this script, then edit `shell_cmd` below (or export

@@ -11,26 +11,29 @@ paths and shell command for your system.
 
 | File | Purpose |
 | --- | --- |
-| `install.sh` | Checks dependencies and installs the three files below (system-wide under `/usr/local` by default, or `--user`). Writes resolved absolute paths for `woodland` and auto-detected shells into the launcher/desktop entry. |
+| `install.sh` | Checks dependencies and installs the session launcher, desktop entry, and systemd user session target system-wide under `/usr/local` (requires root). Writes resolved absolute paths for `woodland` and auto-detected shells into the launcher/desktop entry. |
+| `install-portals-conf.sh` | Installs `woodland-portals.conf` into `~/.config/xdg-desktop-portal/` (or `$XDG_CONFIG_HOME/xdg-desktop-portal/`). Reports existing copies in home, `/etc/xdg`, `/usr/local`, and `/usr` with whether they match the template, and asks before overwriting a differing user config. Runs as the user and requires no root. |
 | `woodland-quickshell-session` | Launcher script: sets the session environment, starts the systemd session target, runs `woodland -s "<shell command>"`, and stops the target when the compositor exits. |
 | `woodland-quickshell.desktop` | `wayland-sessions/*.desktop` login-manager entry that runs the launcher. |
 | `woodland-session.target` | systemd user session target that binds to `graphical-session.target` and wants `xdg-desktop-autostart.target`. |
+| `woodland-portals.conf` | xdg-desktop-portal backend selection for `XDG_CURRENT_DESKTOP=woodland`: prefer `wlr`, falling back to `gtk` for portals that `wlr` does not implement. |
 
 ## Quick install
 
-From this directory, run the installer. The default is a system-wide install
-so the login manager can see the session entry:
+From this directory, run the installers:
 
 ```sh
-# System-wide (default): /usr/local/bin + /usr/local/share/wayland-sessions
+# Session files (requires root): /usr/local/bin,
+# /usr/local/share/wayland-sessions, /usr/local/lib/systemd/user
 sudo ./install.sh --shell-cmd "dms run"
 
-# Per-user: ~/.local/bin + ~/.local/share/wayland-sessions plus
-# ${XDG_CONFIG_HOME:-~/.config}/systemd/user
-# Note: many login managers (e.g. SDDM/plasmalogin) do not scan
-# ~/.local/share/wayland-sessions, so prefer the system-wide install.
-./install.sh --user --shell-cmd "noctalia --daemon"
+# Portal config (run as the user): ~/.config/xdg-desktop-portal
+./install-portals-conf.sh
 ```
+
+`install.sh` does not support `--user`: login managers do not scan home
+directories for `wayland-sessions` entries. Portal configuration is separate
+because it is per-user config and belongs under `$XDG_CONFIG_HOME`.
 
 The installer requires `woodland` and the basic install tools (`awk`, `chmod`,
 `dirname`, `id`, `install`, `mktemp`, `mv`, `rm`). If `--shell-cmd` is omitted,
@@ -103,8 +106,9 @@ example when testing from a TTY before logging in).
 
 ## 2. Install a login-manager session
 
-System-wide (recommended; login managers such as SDDM/plasmalogin scan
-`/usr/local/share/wayland-sessions`, not `~/.local/share/wayland-sessions`):
+The `wayland-sessions/*.desktop` entry must be installed system-wide: login
+managers such as SDDM/plasmalogin scan `/usr/local/share/wayland-sessions`
+or `/usr/share/wayland-sessions`, not `~/.local/share/wayland-sessions`.
 
 ```sh
 sudo install -Dm755 woodland-quickshell-session /usr/local/bin/woodland-quickshell-session
@@ -116,25 +120,18 @@ Then log out and select **Woodland (Quickshell)** in your login manager. The
 new user manager on the next login picks up `woodland-session.target`; if you
 are testing without a full logout, run `systemctl --user daemon-reload` first.
 
-For a per-user install (only useful if your session launcher or display
-manager scans user data directories):
+The portal config is installed separately as user config:
 
 ```sh
-unitdir=${XDG_CONFIG_HOME:-$HOME/.config}/systemd/user
-install -Dm755 woodland-quickshell-session ~/.local/bin/woodland-quickshell-session
-install -Dm644 woodland-quickshell.desktop ~/.local/share/wayland-sessions/woodland-quickshell.desktop
-install -Dm644 woodland-session.target "$unitdir/woodland-session.target"
-
-# Display managers rarely include ~/.local/bin in PATH; use an absolute Exec.
-sed -i "s|^Exec=.*|Exec=\"$HOME/.local/bin/woodland-quickshell-session\"|" \
-    ~/.local/share/wayland-sessions/woodland-quickshell.desktop
-
-systemctl --user daemon-reload
+./install-portals-conf.sh
 ```
 
-The snippet above quotes the launcher path for spaces. If your home path
-contains `%` or another character that is special in a desktop entry, prefer
-`./install.sh --user`, which applies the full `Exec=`/`TryExec=` escaping.
+or manually:
+
+```sh
+install -Dm644 woodland-portals.conf \
+    "${XDG_CONFIG_HOME:-$HOME/.config}/xdg-desktop-portal/woodland-portals.conf"
+```
 
 If the login manager's `PATH` does not include the directory containing
 `woodland`, edit `woodland_bin=woodland` in the installed launcher to the
