@@ -34,6 +34,8 @@ EOF
 
 export WLR_BACKENDS=headless WLR_HEADLESS_OUTPUTS=1
 SMOKE_LOG="$XDG_RUNTIME_DIR/woodland.log"
+# 放开自动拉起 woodland-shortcutd，用于验证按住 Win/Alt 连按两次 S 的真实按键路径
+unset WOODLAND_SHORTCUTD
 
 smoke_cleanup() {
     smoke_stop_compositor
@@ -121,6 +123,37 @@ printf '%s' "$TREE" | jq -e \
 TREE="$(wctl_cmd get_tree)" || smoke_fail "get_tree failed after toggle close"
 printf '%s' "$TREE" | jq -e '.multitask_view.active == false' >/dev/null \
     || smoke_fail "multitask_view did not toggle close: $TREE"
+
+echo "== 按住 Win/Alt 连按两次 S 打开/关闭多任务视图 =="
+# 等待 woodland-shortcutd 完成默认键位注册
+j=0
+while [ "$j" -lt 100 ]; do
+    if "$WCTL" -s "$SOCK" get_tree 2>/dev/null | jq -e \
+        '[.shortcut_manager.bindings[].key] | (index("Meta+S") != null and index("Alt+S") != null)' >/dev/null 2>&1; then
+        break
+    fi
+    sleep 0.05; j=$((j+1))
+done
+[ "$j" -lt 100 ] || smoke_fail "woodland-shortcutd did not register Meta+S / Alt+S"
+
+# KEY_LEFTMETA=125, KEY_LEFTALT=56, KEY_S=31
+wctl_cmd "key 125 press" >/dev/null || smoke_fail "key Win press failed"
+wctl_cmd "key 31 tap" >/dev/null || smoke_fail "first Win+S tap failed"
+"$WCTL" -s "$SOCK" -t 2000 wait multitask active=1 >/dev/null \
+    || smoke_fail "first Win+S did not open multitask_view"
+wctl_cmd "key 31 tap" >/dev/null || smoke_fail "second Win+S tap failed"
+"$WCTL" -s "$SOCK" -t 2000 wait multitask active=0 >/dev/null \
+    || smoke_fail "second Win+S while holding Win did not close multitask_view"
+wctl_cmd "key 125 release" >/dev/null || smoke_fail "key Win release failed"
+
+wctl_cmd "key 56 press" >/dev/null || smoke_fail "key Alt press failed"
+wctl_cmd "key 31 tap" >/dev/null || smoke_fail "first Alt+S tap failed"
+"$WCTL" -s "$SOCK" -t 2000 wait multitask active=1 >/dev/null \
+    || smoke_fail "first Alt+S did not open multitask_view"
+wctl_cmd "key 31 tap" >/dev/null || smoke_fail "second Alt+S tap failed"
+"$WCTL" -s "$SOCK" -t 2000 wait multitask active=0 >/dev/null \
+    || smoke_fail "second Alt+S while holding Alt did not close multitask_view"
+wctl_cmd "key 56 release" >/dev/null || smoke_fail "key Alt release failed"
 
 CHECK="$(wctl_cmd self_check)" || smoke_fail "final self_check failed"
 printf '%s' "$CHECK" | jq -e '.ok == true and .failures == 0' >/dev/null \
