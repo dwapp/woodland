@@ -22,6 +22,7 @@
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
+#include <wlr/types/wlr_seat.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include "focus.h"
@@ -245,6 +246,17 @@ int main(void)
     /* ---------- 7. 反向打开：预选最后一个，由 modifiers 事件提交 ---------- */
     assert(woodland_window_switcher_begin(&server, false));
     expect_status(&server, "\"active\":true", "\"count\":3", "\"index\":2");
+    /* 切换器激活期间，外部 woodland_seat_focus_surface() 不得把键盘焦点抢给客户端 */
+    {
+        struct wlr_seat *tmp_seat = wlr_seat_create(server.display, "seat0");
+        assert(tmp_seat != NULL);
+        server.seat = tmp_seat;
+        struct wlr_surface fake_surf = {0};
+        woodland_seat_focus_surface(&server, &fake_surf);
+        assert(server.seat->keyboard_state.focused_surface == NULL);
+        server.seat = NULL;
+        wlr_seat_destroy(tmp_seat);
+    }
     woodland_window_switcher_set_trigger_mods(&server, WLR_MODIFIER_ALT | WLR_MODIFIER_SHIFT);
     /* release key 本身不提交（等 xkb_state 更新后的 modifiers） */
     assert(!woodland_window_switcher_handle_key(&server, XKB_KEY_Alt_L,

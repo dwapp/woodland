@@ -71,6 +71,9 @@ static bool expect_clean_enter;
 static bool just_entered;
 static int enter_with_alt_mod;
 static uint32_t probe_alt_mask;
+static int enter_count;
+static int leave_count;
+static struct wl_surface *entered_surface;
 
 static int failures;
 /* --hold-ms N：面板打开后多停 N 毫秒再松 Alt（截图/人工观察用，默认 0）。
@@ -159,8 +162,9 @@ static void kb_enter(void *data, struct wl_keyboard *kb, uint32_t serial,
     (void)data;
     (void)kb;
     (void)serial;
-    (void)surface;
     memset(client_held, 0, sizeof(client_held));
+    enter_count++;
+    entered_surface = surface;
     just_entered = true;
     uint32_t *k;
     wl_array_for_each(k, keys) {
@@ -181,6 +185,8 @@ static void kb_leave(void *data, struct wl_keyboard *kb, uint32_t serial,
     (void)serial;
     (void)surface;
     memset(client_held, 0, sizeof(client_held));
+    leave_count++;
+    entered_surface = NULL;
     alt_press_unleft = false;
     just_entered = false;
 }
@@ -536,6 +542,12 @@ static int focused_view(void)
     return json_int_in(json, "view");
 }
 
+static int keyboard_focused_view(void)
+{
+    const char *json = ipc_query("get_focus");
+    return json_int_in(json, "keyboard_view");
+}
+
 /*
  * 在 [start, end) 这段对象 JSON 里找顶层键 `"key":` 的值起点。
  *
@@ -766,6 +778,9 @@ int main(int argc, char **argv)
     }
     vk_send_keymap(keymap);
     pump();
+    pump();
+    CHECK(wl_kb != NULL,
+          "seat advertised WL_SEAT_CAPABILITY_KEYBOARD for virtual keyboard");
 
     xkb_mod_index_t alt_idx = xkb_keymap_mod_get_index(keymap, XKB_MOD_NAME_ALT);
     if (alt_idx == XKB_MOD_INVALID) {
@@ -959,9 +974,11 @@ int main(int argc, char **argv)
     expect_switcher(false, 0, -1);
     send_key(KEY_TAB, false);
 
-    /* ---------- 第六轮：绕一圈回到原窗口，验证不漏 Alt tap 且 enter 无 Alt 修饰位 ---------- */
+    /* ---------- 第六轮：绕一圈回到原窗口，验证 leave/enter、keyboard_view 与无 Alt 修饰位 ---------- */
     {
         int start_focus = focused_view();
+        int leaves_before = leave_count;
+        int enters_before = enter_count;
         send_mods(alt_mask);
         send_key(KEY_LEFTALT, true);
         send_key(KEY_TAB, true);
@@ -971,9 +988,16 @@ int main(int argc, char **argv)
         send_key(KEY_TAB, true);
         send_key(KEY_TAB, false);
         expect_switcher(true, 3, 0);
+        CHECK(leave_count > leaves_before && entered_surface == NULL,
+              "round 6: opening switcher sends wl_keyboard.leave and clears focus");
         send_key(KEY_LEFTALT, false);
         send_mods(0);
         expect_switcher(false, 0, -1);
+        CHECK(enter_count > enters_before && entered_surface != NULL,
+              "round 6: committing back to same window sends a fresh wl_keyboard.enter");
+        CHECK(keyboard_focused_view() == start_focus,
+              "round 6: keyboard_view returns to same window (keyboard_view=%d, expected=%d)",
+              keyboard_focused_view(), start_focus);
         CHECK(focused_view() == start_focus,
               "round 6: cycling back to same window keeps focus (focus=%d, expected=%d)",
               focused_view(), start_focus);

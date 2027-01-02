@@ -288,10 +288,12 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
     bool inhibited = woodland_protocol_shortcuts_inhibited(server);
     if (!inhibited &&
         woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event, is_repeat)) {
-        /* 绑定命中打开了切换器：用当前触发键盘刷新 seat 与非 IME 修饰键掩码 */
+        /* 绑定命中打开了切换器：按触发快捷键那块键盘的修饰键计算 trigger_mods，
+         * 避免另一块键盘上无关的按住修饰键拖延提交 */
         if (woodland_window_switcher_is_active(server)) {
             wlr_seat_set_keyboard(seat, keyboard->wlr_keyboard);
-            woodland_window_switcher_set_trigger_mods(server, seat_get_all_modifiers(server));
+            woodland_window_switcher_set_trigger_mods(
+                server, wlr_keyboard_get_modifiers(keyboard->wlr_keyboard));
         }
         return;
     }

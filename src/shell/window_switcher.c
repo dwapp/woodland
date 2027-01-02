@@ -1297,6 +1297,9 @@ static bool switcher_begin(struct woodland_server *server, bool forward, bool sa
         /* 对齐 labwc seat_focus_override_begin：清空键盘焦点但不灭活窗口外观，
          * 取消客户端未配对的 Alt press 并中断输入法 grab。 */
         wlr_seat_keyboard_notify_clear_focus(server->seat);
+        if (server->seat->keyboard_state.focused_surface != NULL) {
+            wlr_seat_keyboard_clear_focus(server->seat);
+        }
         if (!woodland_dnd_active(server)) {
             wlr_seat_pointer_notify_clear_focus(server->seat);
         }
