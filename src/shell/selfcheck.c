@@ -918,7 +918,8 @@ static void check_show_desktop(struct woodland_server *server,
 
 /*
  * 呈现状态不变量：
- *   1. mode 必须落在合法枚举内；
+ *   1. mode 必须落在合法枚举内；restore_mode 只允许 NORMAL/MAXIMIZED 且仅在
+ *      FULLSCREEN 期间非零（退出全屏后必须清零，否则会带着过期记忆）；
  *   2. 已映射且处于 MAXIMIZED / FULLSCREEN 的视图必须有有效 restore_geometry；
  *   3. 后端协议状态（XDG scheduled / XWayland _NET_WM_STATE）与 presentation 一致；
  *   4. foreign-toplevel 的 max/fullscreen/minimized 位与 presentation 一致；
@@ -948,6 +949,20 @@ static void check_presentation_state(struct woodland_server *server,
             if (bad == 0) {
                 bad_id = view->id;
                 snprintf(what, sizeof(what), "invalid mode=%d", (int)mode);
+            }
+            bad++;
+            continue;
+        }
+        enum woodland_view_mode restore_mode = view->presentation.restore_mode;
+        bool restore_ok = (mode == WOODLAND_VIEW_MODE_FULLSCREEN)
+                              ? (restore_mode == WOODLAND_VIEW_MODE_NORMAL ||
+                                 restore_mode == WOODLAND_VIEW_MODE_MAXIMIZED)
+                              : (restore_mode == WOODLAND_VIEW_MODE_NORMAL);
+        if (!restore_ok) {
+            if (bad == 0) {
+                bad_id = view->id;
+                snprintf(what, sizeof(what), "invalid restore_mode=%d for mode=%s",
+                         (int)restore_mode, woodland_view_mode_name(mode));
             }
             bad++;
             continue;
@@ -1032,7 +1047,7 @@ static void check_presentation_state(struct woodland_server *server,
 
     check->ok = (bad == 0);
     set_text(check->expected, sizeof(check->expected),
-             "presentation mode, restore_geometry, protocol, ft, and scene visibility synced");
+             "presentation mode/restore_mode, restore_geometry, protocol, ft, and scene visibility synced");
     if (bad == 0) {
         set_text(check->actual, sizeof(check->actual), "0 presentation mismatches");
     } else {

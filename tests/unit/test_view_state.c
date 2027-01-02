@@ -603,6 +603,33 @@ static void test_rule_application(struct woodland_server *server,
     woodland_view_unmap(&mxv.view);
     fini_rule_test_view(&mxv);
 
+    /* 26b'. 规则同时要求 maximized + fullscreen：全屏生效，退出全屏回到最大化 */
+    struct woodland_window_rule both_rule = {
+        .enabled = true,
+        .events = WOODLAND_RULE_ON_FIRST_MAP,
+        .match = {.app_id = {.op = WOODLAND_MATCH_IS, .value = "both-out2"}},
+        .effects = {.maximized = WOODLAND_TRI_TRUE, .fullscreen = WOODLAND_TRI_TRUE},
+    };
+    woodland_rule_set_init(&server->rule_set, &both_rule, 1);
+
+    struct test_xdg_view bothv;
+    init_unmapped_xdg_view(&bothv, server, 39, 320, 240, true, "both-out2");
+    woodland_view_move_to_workspace(&bothv.view, &rws2, false);
+    woodland_view_map(&bothv.view);
+    assert(woodland_view_is_fullscreen(&bothv.view));
+    assert(bothv.view.presentation.restore_mode == WOODLAND_VIEW_MODE_MAXIMIZED);
+    assert(bothv.view.scene_tree->node.x == 1920 && bothv.view.scene_tree->node.y == 0);
+    assert(bothv.toplevel.scheduled.width == 1280 && bothv.toplevel.scheduled.height == 720);
+    assert(woodland_view_transition_ok(woodland_view_set_fullscreen(&bothv.view, false, NULL)));
+    assert(woodland_view_is_maximized(&bothv.view));
+    assert(bothv.view.scene_tree->node.x == wo2_area.x &&
+           bothv.view.scene_tree->node.y == wo2_area.y);
+    assert(bothv.toplevel.scheduled.width == wo2_area.width &&
+           bothv.toplevel.scheduled.height == wo2_area.height);
+    assert(bothv.toplevel.scheduled.maximized && !bothv.toplevel.scheduled.fullscreen);
+    woodland_view_unmap(&bothv.view);
+    fini_rule_test_view(&bothv);
+
     /* 26c. 已放置窗口跨屏拖动未切工作区：重载 rules 须按当前几何选 out2，不拉回 rws1 的 out1 */
     struct test_xdg_view dragv;
     init_xdg_view(&dragv, server, &rws1, 34, 100, 100, 400, 300, true);
@@ -978,7 +1005,8 @@ int main(void)
     assert_selfcheck_all_ok(&server, "full->normal");
     v.xdg_surface.geometry = (struct wlr_box){.width = 800, .height = 600};
 
-    /* 3. 回归测试：MAX -> FULL -> NORMAL 必须恢复最初普通几何 (100,100,800,600) */
+    /* 3. 回归测试：MAX -> FULL -> 退出全屏应回到 MAX（而非普通态），
+     *    再取消最大化才恢复最初普通几何 (100,100,800,600) */
     woodland_view_set_maximized(&v.view, true);
     assert(v.toplevel.scheduled.width == 1920 && v.toplevel.scheduled.height == 1040);
     assert_box_eq(v.view.presentation.restore_geometry, 100, 100, 800, 600);
@@ -989,19 +1017,36 @@ int main(void)
     assert(v.toplevel.scheduled.width == 1920 && v.toplevel.scheduled.height == 1080);
     assert(v.toplevel.scheduled.fullscreen && !v.toplevel.scheduled.maximized);
     assert(v.view.presentation.restore_geometry_valid);
+    assert(v.view.presentation.restore_mode == WOODLAND_VIEW_MODE_MAXIMIZED);
     assert_box_eq(v.view.presentation.restore_geometry, 100, 100, 800, 600);
     assert(wo1->layer_tree[top]->node.enabled == false);
     assert_selfcheck_all_ok(&server, "max->full");
     v.xdg_surface.geometry = (struct wlr_box){.width = 1920, .height = 1080};
 
     woodland_view_set_fullscreen(&v.view, false, NULL);
+    assert(woodland_view_mode(&v.view) == WOODLAND_VIEW_MODE_MAXIMIZED);
+    assert(woodland_view_is_maximized(&v.view));
+    assert(!woodland_view_is_fullscreen(&v.view));
+    assert(v.view.presentation.restore_geometry_valid);
+    assert(v.view.presentation.restore_mode == WOODLAND_VIEW_MODE_NORMAL);
+    assert_box_eq(v.view.presentation.restore_geometry, 100, 100, 800, 600);
+    assert(v.view.scene_tree->node.x == 0 && v.view.scene_tree->node.y == 0);
+    assert(v.toplevel.scheduled.width == 1920 && v.toplevel.scheduled.height == 1040);
+    assert(v.toplevel.scheduled.maximized && !v.toplevel.scheduled.fullscreen);
+    assert(wo1->layer_tree[top]->node.enabled == true);
+    assert_selfcheck_all_ok(&server, "max->full->max");
+    v.xdg_surface.geometry = (struct wlr_box){.width = 1920, .height = 1040};
+
+    /* 再取消最大化才回普通态并恢复最初几何 */
+    woodland_view_set_maximized(&v.view, false);
     assert(woodland_view_mode(&v.view) == WOODLAND_VIEW_MODE_NORMAL);
     assert(!v.view.presentation.restore_geometry_valid);
     assert(v.view.scene_tree->node.x == 100 && v.view.scene_tree->node.y == 100);
     assert(v.toplevel.scheduled.width == 800 && v.toplevel.scheduled.height == 600);
     assert(!v.toplevel.scheduled.fullscreen && !v.toplevel.scheduled.maximized);
     assert(wo1->layer_tree[top]->node.enabled == true);
-    assert_selfcheck_all_ok(&server, "max->full->normal");
+    assert_selfcheck_all_ok(&server, "max->full->max->normal");
+    v.xdg_surface.geometry = (struct wlr_box){.width = 800, .height = 600};
 
     /* 4. FULL -> MAX -> NORMAL 同样恢复原始普通几何 */
     wlr_scene_node_set_position(&v.view.scene_tree->node, 120, 80);

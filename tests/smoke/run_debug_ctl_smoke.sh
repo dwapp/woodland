@@ -126,6 +126,13 @@ w get_tree | jq -e '.views[0].fullscreen == true' >/dev/null || smoke_fail "view
 w move "$ID" 5 5 | jq -e '.ok == false' >/dev/null || smoke_fail "move must be refused while fullscreen"
 w resize "$ID" 400 300 | jq -e '.ok == false' >/dev/null || smoke_fail "resize must be refused while fullscreen"
 w fullscreen "$ID" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "leave fullscreen failed"
+# 最大化 -> 全屏 -> 退出全屏，应回到最大化而不是普通态
+w maximize "$ID" 1 | jq -e '.ok == true' >/dev/null || smoke_fail "maximize before fullscreen failed"
+w fullscreen "$ID" 1 | jq -e '.ok == true' >/dev/null || smoke_fail "fullscreen from maximized failed"
+w fullscreen "$ID" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "leave fullscreen back to max failed"
+w get_tree | jq -e '.views[0].maximized == true and .views[0].fullscreen == false' >/dev/null \
+    || smoke_fail "leaving fullscreen should restore maximized"
+w maximize "$ID" 0 | jq -e '.ok == true' >/dev/null || smoke_fail "unmaximize after fullscreen failed"
 w resize "$ID" 400 300 | jq -e '.ok == true' >/dev/null || smoke_fail "resize failed"
 w resize "$ID" 0 300 | jq -e '.ok == false' >/dev/null || smoke_fail "zero-size resize should fail"
 w focus_view "$ID" | jq -e ".ok == true" >/dev/null || smoke_fail "refocus failed"

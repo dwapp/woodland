@@ -46,8 +46,9 @@ TOML 来源（`[[window_rule]]`）已接入：
   `WOODLAND_POLICY_PROP_*` 编号），在 action 层置位（规则自己的 apply 直接调 setter，不经过
   action 层，不会误标），重求值时 policy 照常更新、apply 跳过已覆盖的属性，explain 标出
   `overridden by user`。DYNAMIC / FORCE 模式可复用（FORCE 忽略掩码，DYNAMIC 在条件不再满足时清位）。
-- [ ] **同时要求 maximized 与 fullscreen**：退出全屏后应回到最大化。需要 presentation 支持可单独
-  设置的还原模式；目前只有 `restore_geometry`，所以现在退出后回到普通态（见 `rule_apply.c` 注释）。
+- [x] **同时要求 maximized 与 fullscreen**：退出全屏后回到最大化。
+  `presentation.restore_mode` 在进入全屏时记下来源（MAXIMIZED / NORMAL），
+  退出全屏（`set_fullscreen(false)`）按它还原；规则同时命中两者时先最大化再全屏。
 - [ ] **glob 的大小写**：`glob_match_ci` 一律不区分大小写，所以 `match.tag` 的 `glob` 与 `is`
   行为不同（`is` 区分大小写，与 app_id 一致）。应给 glob 加大小写参数，单独开 PR；在此之前以
   本条为准：**glob 不区分大小写**。
@@ -84,7 +85,7 @@ glob 的 `[seq]` 漏掉区间首字符、`match_one` 漏检查 `enabled`。
 | 维度               | 成员                                                          | 写入口                                                           | 备注                                           |
 | ---------------- | ----------------------------------------------------------- | ------------------------------------------------------------- | -------------------------------------------- |
 | Lifecycle        | `mapped` / `placed` / `destroying`                          | `woodland_view_map()` / `woodland_view_mark_placed()`         | `placed` 与 `mapped` 分离，`placed` 在下一次 map 时保持 |
-| Presentation     | `presentation.mode` / `.minimized` / `.restore_geometry`    | `woodland_view_set_mode()` 及派生函数                              | `set_maximized/fullscreen` 最终都调 `set_mode`   |
+| Presentation     | `presentation.mode` / `.restore_mode` / `.minimized` / `.restore_geometry` | `woodland_view_set_mode()` 及派生函数                              | `set_maximized/fullscreen` 最终都调 `set_mode`   |
 | Focus            | `activated` / `attention`                                   | `woodland_view_set_activated()`                               | X11 没有可回读字段，必须缓存                             |
 | Placement & Snap | `workspace` / `always_on_top` / `snapped_edges` / `outputs` | `move_to_workspace/move_to_output/set_snap/set_always_on_top` | `workspace` 允许 map 前预设                       |
 
