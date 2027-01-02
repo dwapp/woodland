@@ -11,18 +11,23 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/headless.h>
+#include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
+#include <wlr/types/wlr_compositor.h>
 #include <wlr/types/wlr_cursor.h>
 #include <wlr/types/wlr_data_device.h>
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_xdg_shell.h>
+#include <wlr/util/addon.h>
 #include <xkbcommon/xkbcommon.h>
 
 #include "focus.h"
@@ -53,6 +58,53 @@ static void expect_status(struct woodland_server *server, const char *active,
     assert(strstr(s, index) != NULL);
     woodland_json_finish(&json);
 }
+
+/* 模拟 wlroots xdg_popup 键盘 grab：enter/clear_focus 为 no-op，cancel 结束 grab */
+static void popup_grab_enter(struct wlr_seat_keyboard_grab *grab, struct wlr_surface *surface,
+                             const uint32_t keycodes[], size_t num_keycodes,
+                             const struct wlr_keyboard_modifiers *modifiers)
+{
+    (void)grab;
+    (void)surface;
+    (void)keycodes;
+    (void)num_keycodes;
+    (void)modifiers;
+}
+
+static void popup_grab_clear_focus(struct wlr_seat_keyboard_grab *grab)
+{
+    (void)grab;
+}
+
+static void popup_grab_key(struct wlr_seat_keyboard_grab *grab, uint32_t time, uint32_t key,
+                           uint32_t state)
+{
+    (void)grab;
+    (void)time;
+    (void)key;
+    (void)state;
+}
+
+static void popup_grab_modifiers(struct wlr_seat_keyboard_grab *grab,
+                                 const struct wlr_keyboard_modifiers *modifiers)
+{
+    (void)grab;
+    (void)modifiers;
+}
+
+static void popup_grab_cancel(struct wlr_seat_keyboard_grab *grab)
+{
+    int *cancel_count = grab->data;
+    (*cancel_count)++;
+}
+
+static const struct wlr_keyboard_grab_interface popup_grab_iface = {
+    .enter = popup_grab_enter,
+    .clear_focus = popup_grab_clear_focus,
+    .key = popup_grab_key,
+    .modifiers = popup_grab_modifiers,
+    .cancel = popup_grab_cancel,
+};
 
 int main(void)
 {
@@ -589,6 +641,133 @@ int main(void)
     /* ---------- 9. 没有候选（全部 unmap）时不弹空面板 ---------- */
     assert(!woodland_window_switcher_begin(&server, true));
     assert(!woodland_window_switcher_is_active(&server));
+
+    /* ---------- 10. 存在非 DnD 键盘 grab（如 xdg_popup）时必须先结束 grab ---------- */
+    {
+        int fds[2];
+        assert(socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, fds) == 0);
+        struct wl_client *client = wl_client_create(server.display, fds[0]);
+        assert(client != NULL);
+
+        struct wlr_seat *tmp_seat = wlr_seat_create(server.display, "seat0");
+        assert(tmp_seat != NULL);
+        struct wlr_keyboard kb;
+        wlr_keyboard_init(&kb, NULL, "test-kb");
+        wlr_seat_set_keyboard(tmp_seat, &kb);
+        server.seat = tmp_seat;
+
+        struct wlr_surface surf_a = {0};
+        struct wlr_surface surf_b = {0};
+        surf_a.resource = wl_resource_create(client, &wl_surface_interface, 1, 0);
+        surf_b.resource = wl_resource_create(client, &wl_surface_interface, 1, 0);
+        assert(surf_a.resource && surf_b.resource);
+        surf_a.mapped = true;
+        surf_b.mapped = true;
+        wl_signal_init(&surf_a.events.destroy);
+        wl_signal_init(&surf_b.events.destroy);
+        wlr_addon_set_init(&surf_a.addons);
+        wlr_addon_set_init(&surf_b.addons);
+
+        struct wlr_xdg_surface xdg_surf_a = {
+            .surface = &surf_a,
+            .role = WLR_XDG_SURFACE_ROLE_TOPLEVEL,
+            .client = NULL,
+            .initialized = false,
+        };
+        struct wlr_xdg_surface xdg_surf_b = {
+            .surface = &surf_b,
+            .role = WLR_XDG_SURFACE_ROLE_TOPLEVEL,
+            .client = NULL,
+            .initialized = false,
+        };
+        struct wlr_xdg_toplevel toplevel_a = { .base = &xdg_surf_a };
+        struct wlr_xdg_toplevel toplevel_b = { .base = &xdg_surf_b };
+        xdg_surf_a.toplevel = &toplevel_a;
+        xdg_surf_b.toplevel = &toplevel_b;
+
+        struct woodland_view ga = {
+            .server = &server,
+            .type = WOODLAND_VIEW_XDG,
+            .id = 11,
+            .mapped = true,
+            .workspace = &ws1,
+            .xdg_toplevel = &toplevel_a,
+            .scene_tree = wlr_scene_tree_create(ws1.tree),
+        };
+        struct woodland_view gb = {
+            .server = &server,
+            .type = WOODLAND_VIEW_XDG,
+            .id = 12,
+            .mapped = true,
+            .workspace = &ws1,
+            .xdg_toplevel = &toplevel_b,
+            .scene_tree = wlr_scene_tree_create(ws1.tree),
+        };
+        assert(ga.scene_tree && gb.scene_tree);
+        wl_list_insert(server.views.prev, &ga.link);
+        wl_list_insert(server.views.prev, &gb.link);
+
+        int cancel_count = 0;
+        struct wlr_seat_keyboard_grab popup_grab = {
+            .interface = &popup_grab_iface,
+            .data = &cancel_count,
+        };
+
+        /* Case A: 菜单 grab 打开时提交 Alt+Tab，应结束 grab 并将键盘焦点移到 gb */
+        server.focused_view = &ga;
+        wlr_seat_keyboard_enter(tmp_seat, &surf_a, NULL, 0, NULL);
+        wlr_seat_keyboard_start_grab(tmp_seat, &popup_grab);
+        assert(wlr_seat_keyboard_has_grab(tmp_seat));
+        assert(woodland_window_switcher_begin(&server, true));
+        assert(cancel_count == 1);
+        assert(!wlr_seat_keyboard_has_grab(tmp_seat));
+        assert(tmp_seat->keyboard_state.focused_surface == NULL);
+        assert(woodland_window_switcher_handle_key(&server, XKB_KEY_Return,
+                                                   WL_KEYBOARD_KEY_STATE_PRESSED, 0));
+        assert(!woodland_window_switcher_is_active(&server));
+        assert(server.focused_view == &gb);
+        assert(tmp_seat->keyboard_state.focused_surface == &surf_b);
+
+        /* Case B: 菜单 grab 打开时取消 Alt+Tab，应结束 grab 并将键盘焦点恢复到 ga */
+        server.focused_view = &ga;
+        wlr_seat_keyboard_enter(tmp_seat, &surf_a, NULL, 0, NULL);
+        wlr_seat_keyboard_start_grab(tmp_seat, &popup_grab);
+        assert(wlr_seat_keyboard_has_grab(tmp_seat));
+        assert(woodland_window_switcher_begin(&server, true));
+        assert(cancel_count == 2);
+        assert(!wlr_seat_keyboard_has_grab(tmp_seat));
+        assert(tmp_seat->keyboard_state.focused_surface == NULL);
+        woodland_window_switcher_cancel(&server);
+        assert(!woodland_window_switcher_is_active(&server));
+        assert(server.focused_view == &ga);
+        assert(tmp_seat->keyboard_state.focused_surface == &surf_a);
+
+        /* Case C: 拖拽 grab 打开时打开切换器，不得取消拖拽键盘 grab */
+        struct wlr_drag fake_drag = {0};
+        server.dnd.drag = &fake_drag;
+        wlr_seat_keyboard_clear_focus(tmp_seat);
+        wlr_seat_keyboard_start_grab(tmp_seat, &popup_grab);
+        assert(wlr_seat_keyboard_has_grab(tmp_seat));
+        assert(woodland_window_switcher_begin(&server, true));
+        assert(cancel_count == 2);
+        assert(wlr_seat_keyboard_has_grab(tmp_seat));
+        woodland_window_switcher_cancel(&server);
+        server.dnd.drag = NULL;
+        wlr_seat_keyboard_end_grab(tmp_seat);
+        assert(cancel_count == 3);
+
+        server.focused_view = NULL;
+        wlr_seat_keyboard_clear_focus(tmp_seat);
+        server.seat = NULL;
+        wlr_keyboard_finish(&kb);
+        wlr_seat_destroy(tmp_seat);
+        wl_list_remove(&ga.link);
+        wl_list_remove(&gb.link);
+        wlr_scene_node_destroy(&ga.scene_tree->node);
+        wlr_scene_node_destroy(&gb.scene_tree->node);
+        wl_client_destroy(client);
+        close(fds[1]);
+    }
 
     woodland_window_switcher_finish(&server);
     woodland_icon_cache_finish();
