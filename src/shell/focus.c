@@ -142,8 +142,7 @@ void woodland_seat_focus_surface(struct woodland_server *server, struct wlr_surf
         size_t nfiltered = 0;
         for (size_t i = 0; i < keyboard->num_keycodes && nfiltered < WLR_KEYBOARD_KEYS_CAP; i++) {
             uint32_t kc = keyboard->keycodes[i];
-            if (kc < sizeof(server->vt_swallowed_keys) * 8 &&
-                (server->vt_swallowed_keys[kc / 8] & (uint8_t)(1u << (kc % 8))) != 0) {
+            if (woodland_swallowed_key_test(server, kc)) {
                 continue;
             }
             filtered[nfiltered++] = kc;
@@ -969,21 +968,7 @@ static void focus_fallback_impl(struct woodland_server *server,
     if (server->focused_layer) {
         struct wlr_surface *lsurface = server->focused_layer->surface;
         if (lsurface && lsurface->mapped) {
-            struct wlr_keyboard *keyboard = wlr_seat_get_keyboard(server->seat);
-            if (keyboard != NULL) {
-                wlr_seat_keyboard_notify_enter(server->seat, lsurface, keyboard->keycodes,
-                                               keyboard->num_keycodes, &keyboard->modifiers);
-            } else {
-                /*
-                 * 无键盘时也必须推进 seat 的 focused_surface（复用
-                 * woodland_seat_focus_surface 的 wlr_seat_keyboard_enter 路径，
-                 * 绕过 grab 且不要求有真实键盘）。否则 layer popup 关闭后走
-                 * 到这里会静默跳过，popup surface 一销毁 wlroots 就把 seat
-                 * 焦点清空，等键盘重新接上时无人重选 surface，这个还 mapped
-                 * 的 layer 就拿不回输入了。
-                 */
-                woodland_seat_focus_surface(server, lsurface);
-            }
+            woodland_seat_focus_surface(server, lsurface);
             return;
         }
         server->focused_layer = NULL;

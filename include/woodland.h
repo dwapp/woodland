@@ -580,4 +580,39 @@ static inline void woodland_signal_emit(struct wl_signal *signal, void *data)
     }
 }
 
+/**
+ * 合成器吞键位图（server->vt_swallowed_keys）操作辅助：
+ * 记录 press 被合成器内部消费、对应的 release 必须丢弃的 evdev keycode。
+ */
+static inline void woodland_swallowed_key_set(struct woodland_server *server, uint32_t keycode)
+{
+    if (server && keycode < sizeof(server->vt_swallowed_keys) * 8) {
+        server->vt_swallowed_keys[keycode / 8] |= (uint8_t)(1u << (keycode % 8));
+    }
+}
+
+static inline void woodland_swallowed_key_clear(struct woodland_server *server, uint32_t keycode)
+{
+    if (server && keycode < sizeof(server->vt_swallowed_keys) * 8) {
+        server->vt_swallowed_keys[keycode / 8] &= (uint8_t)~(1u << (keycode % 8));
+    }
+}
+
+static inline bool woodland_swallowed_key_test(const struct woodland_server *server,
+                                               uint32_t keycode)
+{
+    return server && keycode < sizeof(server->vt_swallowed_keys) * 8 &&
+           (server->vt_swallowed_keys[keycode / 8] & (uint8_t)(1u << (keycode % 8))) != 0;
+}
+
+static inline bool woodland_swallowed_key_consume(struct woodland_server *server,
+                                                  uint32_t keycode)
+{
+    if (woodland_swallowed_key_test(server, keycode)) {
+        server->vt_swallowed_keys[keycode / 8] &= (uint8_t)~(1u << (keycode % 8));
+        return true;
+    }
+    return false;
+}
+
 #endif

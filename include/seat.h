@@ -15,6 +15,7 @@ struct woodland_keyboard {
     struct wl_list link; // woodland_server.keyboards
     struct woodland_server *server;
     struct wlr_keyboard *wlr_keyboard;
+    uint8_t pressed_keys[32];
     struct wl_listener modifiers;
     struct wl_listener key;
     struct wl_listener destroy;

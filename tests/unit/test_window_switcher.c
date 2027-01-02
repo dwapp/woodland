@@ -105,6 +105,17 @@ int main(void)
         assert(woodland_switcher_filter_same_app(NULL, mini2, 4, "org.a") == 0);
     }
 
+    /* ---------- 2c. 触发修饰键掩码（纯函数） ---------- */
+    assert(woodland_switcher_hold_modifiers(WLR_MODIFIER_ALT) == WLR_MODIFIER_ALT);
+    assert(woodland_switcher_hold_modifiers(WLR_MODIFIER_ALT | WLR_MODIFIER_SHIFT) ==
+           WLR_MODIFIER_ALT);
+    assert(woodland_switcher_hold_modifiers(WLR_MODIFIER_LOGO | WLR_MODIFIER_SHIFT) ==
+           WLR_MODIFIER_LOGO);
+    assert(woodland_switcher_hold_modifiers(WLR_MODIFIER_CTRL | WLR_MODIFIER_SHIFT) ==
+           WLR_MODIFIER_CTRL);
+    assert(woodland_switcher_hold_modifiers(WLR_MODIFIER_SHIFT) == WLR_MODIFIER_SHIFT);
+    assert(woodland_switcher_hold_modifiers(0) == 0);
+
     /* ---------- 3. 真状态机（要 scene：面板要画出来） ---------- */
     struct woodland_server server = {0};
     struct wlr_output *out = test_server_init(&server, 800, 600);
@@ -231,12 +242,18 @@ int main(void)
     assert(!woodland_window_switcher_handle_key(&server, XKB_KEY_Tab,
                                                 WL_KEYBOARD_KEY_STATE_PRESSED, 0));
 
-    /* ---------- 7. 反向打开：预选最后一个 ---------- */
+    /* ---------- 7. 反向打开：预选最后一个，由 modifiers 事件提交 ---------- */
     assert(woodland_window_switcher_begin(&server, false));
     expect_status(&server, "\"active\":true", "\"count\":3", "\"index\":2");
-    /* 松开 Alt = 提交 */
-    assert(woodland_window_switcher_handle_key(&server, XKB_KEY_Alt_L,
-                                               WL_KEYBOARD_KEY_STATE_RELEASED, 0));
+    woodland_window_switcher_set_trigger_mods(&server, WLR_MODIFIER_ALT | WLR_MODIFIER_SHIFT);
+    /* release key 本身不提交（等 xkb_state 更新后的 modifiers） */
+    assert(!woodland_window_switcher_handle_key(&server, XKB_KEY_Alt_L,
+                                                WL_KEYBOARD_KEY_STATE_RELEASED, 0));
+    assert(woodland_window_switcher_is_active(&server));
+    /* Alt 仍按着时不提交；先松 Alt 仅剩 Shift 时立即提交 */
+    assert(!woodland_window_switcher_handle_modifiers(&server, WLR_MODIFIER_ALT));
+    assert(woodland_window_switcher_is_active(&server));
+    assert(woodland_window_switcher_handle_modifiers(&server, WLR_MODIFIER_SHIFT));
     assert(!woodland_window_switcher_is_active(&server));
 
     /* ---------- 7b. 锁屏：面板立刻收起，不留陈旧高亮 ---------- */
@@ -282,8 +299,8 @@ int main(void)
     vb.presentation.minimized = true;
     wl_signal_emit_mutable(&server.view_changed, &vb);
     expect_status(&server, "\"active\":true", "\"count\":3", "\"index\":1");
-    assert(woodland_window_switcher_handle_key(&server, XKB_KEY_Alt_L,
-                                               WL_KEYBOARD_KEY_STATE_RELEASED, 0));
+    woodland_window_switcher_set_trigger_mods(&server, WLR_MODIFIER_ALT);
+    assert(woodland_window_switcher_handle_modifiers(&server, 0));
     assert(!woodland_window_switcher_is_active(&server));
     assert(!woodland_view_is_minimized(&vb));
 

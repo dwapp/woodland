@@ -129,9 +129,23 @@ struct woodland_window_switcher {
     struct wl_listener view_changed;
     struct wl_listener lock_changed;
     struct wl_listener workspace_changed;
+    /* 打开切换器前持有键盘焦点的 surface（取消时还原，提交时由 focus_view 接管） */
+    struct wlr_surface *saved_focus;
+    struct wl_listener saved_focus_destroy;
+    /* 打开切换器时按住的主修饰键掩码（松开归零时提交） */
+    uint32_t trigger_mods;
 };
 
 /* ==================== 候选与下标（纯逻辑） ==================== */
+
+uint32_t woodland_switcher_hold_modifiers(uint32_t active_mods)
+{
+    uint32_t primary = active_mods & (WLR_MODIFIER_ALT | WLR_MODIFIER_LOGO | WLR_MODIFIER_CTRL);
+    if (primary != 0) {
+        return primary;
+    }
+    return active_mods & WLR_MODIFIER_SHIFT;
+}
 
 int woodland_switcher_next_index(int count, int from, bool forward)
 {
@@ -859,12 +873,31 @@ static void switcher_update_preview(struct woodland_window_switcher *sw)
 
 /* ==================== 生命周期 ==================== */
 
-static void switcher_finish(struct woodland_server *server, bool apply)
+static void handle_saved_focus_destroy(struct wl_listener *listener, void *data)
+{
+    struct woodland_window_switcher *sw = wl_container_of(listener, sw, saved_focus_destroy);
+    (void)data;
+    if (sw->saved_focus_destroy.link.prev) {
+        wl_list_remove(&sw->saved_focus_destroy.link);
+        wl_list_init(&sw->saved_focus_destroy.link);
+    }
+    sw->saved_focus = NULL;
+}
+
+static void switcher_finish(struct woodland_server *server, bool apply, bool restore_focus)
 {
     struct woodland_window_switcher *sw = server ? server->window_switcher : NULL;
     if (!sw || !sw->active) {
         return;
     }
+    if (sw->saved_focus_destroy.link.prev) {
+        wl_list_remove(&sw->saved_focus_destroy.link);
+        wl_list_init(&sw->saved_focus_destroy.link);
+    }
+    struct wlr_surface *saved = sw->saved_focus;
+    sw->saved_focus = NULL;
+    sw->trigger_mods = 0;
+
     struct woodland_view *target = NULL;
     if (apply && sw->selected >= 0 && sw->selected < sw->count) {
         target = sw->views[sw->selected];
@@ -913,6 +946,28 @@ static void switcher_finish(struct woodland_server *server, bool apply)
         woodland_focus_view(target, true);
     } else {
         woodland_trace_add("switcher", 0, "cancel");
+        if (restore_focus && server->seat && !woodland_session_lock_is_locked(server) &&
+            server->seat->keyboard_state.focused_surface == NULL) {
+            struct wlr_surface *target_surface = NULL;
+            if (saved && saved->mapped) {
+                struct woodland_view *saved_view = woodland_view_from_surface(saved);
+                if (saved_view) {
+                    if (woodland_view_focusable(saved_view) &&
+                        saved_view == server->focused_view) {
+                        target_surface = saved;
+                    }
+                } else if (server->focused_layer && server->focused_layer->surface == saved) {
+                    target_surface = saved;
+                }
+            }
+            if (!target_surface && server->focused_view &&
+                woodland_view_focusable(server->focused_view)) {
+                target_surface = woodland_view_surface(server->focused_view);
+            }
+            if (target_surface) {
+                woodland_seat_focus_surface(server, target_surface);
+            }
+        }
     }
     if (server->cursor && server->seat) {
         woodland_cursor_process_motion(server, 0);
@@ -931,7 +986,7 @@ static void handle_lock_changed(struct wl_listener *listener, void *data)
     struct woodland_window_switcher *sw = wl_container_of(listener, sw, lock_changed);
     (void)data;
     if (woodland_session_lock_is_locked(sw->server)) {
-        switcher_finish(sw->server, false);
+        switcher_finish(sw->server, false, false);
     }
 }
 
@@ -947,7 +1002,7 @@ static void handle_workspace_changed(struct wl_listener *listener, void *data)
     struct woodland_window_switcher *sw = wl_container_of(listener, sw, workspace_changed);
     (void)data;
     if (sw->active) {
-        switcher_finish(sw->server, false);
+        switcher_finish(sw->server, false, false);
     }
 }
 
@@ -965,7 +1020,7 @@ static void switcher_drop(struct woodland_window_switcher *sw, int idx)
     }
     sw->count--;
     if (sw->count == 0) {
-        switcher_finish(sw->server, false);
+        switcher_finish(sw->server, false, true);
         return;
     }
     if (idx < sw->selected) {
@@ -1066,6 +1121,7 @@ bool woodland_window_switcher_init(struct woodland_server *server)
     sw->server = server;
     sw->selected = -1;
     wl_list_init(&sw->preview_destroy.link);
+    wl_list_init(&sw->saved_focus_destroy.link);
     if (server->scene) {
         sw->tree = wlr_scene_tree_create(&server->scene->tree);
         if (!sw->tree) {
@@ -1115,7 +1171,7 @@ void woodland_window_switcher_finish(struct woodland_server *server)
         return;
     }
     struct woodland_window_switcher *sw = server->window_switcher;
-    switcher_finish(server, false);
+    switcher_finish(server, false, false);
     wl_list_remove(&sw->view_unmapped.link);
     wl_list_remove(&sw->view_changed.link);
     if (sw->lock_changed.link.prev) {
@@ -1216,6 +1272,18 @@ static bool switcher_begin(struct woodland_server *server, bool forward, bool sa
     sw->scroll = 0;
     sw->active = true;
 
+    if (sw->saved_focus_destroy.link.prev) {
+        wl_list_remove(&sw->saved_focus_destroy.link);
+        wl_list_init(&sw->saved_focus_destroy.link);
+    }
+    sw->saved_focus = server->seat ? server->seat->keyboard_state.focused_surface : NULL;
+    if (sw->saved_focus) {
+        sw->saved_focus_destroy.notify = handle_saved_focus_destroy;
+        wl_signal_add(&sw->saved_focus->events.destroy, &sw->saved_focus_destroy);
+    }
+    struct wlr_keyboard *kb = server->seat ? wlr_seat_get_keyboard(server->seat) : NULL;
+    sw->trigger_mods = kb ? woodland_switcher_hold_modifiers(wlr_keyboard_get_modifiers(kb)) : 0;
+
     switcher_update_preview(sw);
     switcher_relayout(sw);
 
@@ -1225,8 +1293,13 @@ static bool switcher_begin(struct woodland_server *server, bool forward, bool sa
     if (server->dnd.drag && server->dnd.icons) {
         wlr_scene_node_raise_to_top(&server->dnd.icons->node);
     }
-    if (server->seat && !woodland_dnd_active(server)) {
-        wlr_seat_pointer_notify_clear_focus(server->seat);
+    if (server->seat) {
+        /* 对齐 labwc seat_focus_override_begin：清空键盘焦点但不灭活窗口外观，
+         * 取消客户端未配对的 Alt press 并中断输入法 grab。 */
+        wlr_seat_keyboard_notify_clear_focus(server->seat);
+        if (!woodland_dnd_active(server)) {
+            wlr_seat_pointer_notify_clear_focus(server->seat);
+        }
     }
 
     woodland_trace_add("switcher", origin ? origin->id : 0, "begin n=%d dir=%s sel=%d%s",
@@ -1267,7 +1340,31 @@ bool woodland_window_switcher_step(struct woodland_server *server, bool forward)
 
 void woodland_window_switcher_cancel(struct woodland_server *server)
 {
-    switcher_finish(server, false);
+    switcher_finish(server, false, true);
+}
+
+void woodland_window_switcher_set_trigger_mods(struct woodland_server *server,
+                                               uint32_t active_mods)
+{
+    struct woodland_window_switcher *sw = server ? server->window_switcher : NULL;
+    if (!sw || !sw->active) {
+        return;
+    }
+    sw->trigger_mods = woodland_switcher_hold_modifiers(active_mods);
+}
+
+bool woodland_window_switcher_handle_modifiers(struct woodland_server *server,
+                                               uint32_t modifiers)
+{
+    struct woodland_window_switcher *sw = server ? server->window_switcher : NULL;
+    if (!sw || !sw->active || sw->trigger_mods == 0) {
+        return false;
+    }
+    if ((modifiers & sw->trigger_mods) == 0) {
+        switcher_finish(server, true, false);
+        return true;
+    }
+    return false;
 }
 
 bool woodland_window_switcher_handle_key(struct woodland_server *server, xkb_keysym_t sym,
@@ -1280,15 +1377,10 @@ bool woodland_window_switcher_handle_key(struct woodland_server *server, xkb_key
 
     if (state != WL_KEYBOARD_KEY_STATE_PRESSED) {
         /*
-         * 松开 Alt = 提交。这里只看 keysym 不看 modifiers：wlr_keyboard 是否
-         * 已经把这一下写进 xkb 状态是内部行为，靠它判断"Alt 还在不在"
-         * 属于依赖实现细节。至于该 release 事件本身要不要下发给客户端，由
-         * seat 层按"对应的 press 是否被合成器吞过"（keycode 位图）配对决定。
+         * release 事件不在 key 阶段提交：wlr_keyboard_notify_key 先发 events.key、
+         * 后更新 xkb_state 与 modifiers。提交逻辑移到 modifiers 阶段（见
+         * woodland_window_switcher_handle_modifiers），release 的吞噬由 seat 负责。
          */
-        if (sym == XKB_KEY_Alt_L || sym == XKB_KEY_Alt_R) {
-            switcher_finish(server, true);
-            return true;
-        }
         return false;
     }
 
@@ -1311,10 +1403,10 @@ bool woodland_window_switcher_handle_key(struct woodland_server *server, xkb_key
     case XKB_KEY_Return:
     case XKB_KEY_KP_Enter:
     case XKB_KEY_space:
-        switcher_finish(server, true);
+        switcher_finish(server, true, false);
         return true;
     case XKB_KEY_Escape:
-        switcher_finish(server, false);
+        switcher_finish(server, false, true);
         return true;
     default:
         /* 其它按键不解释，但也不下发：切换期间键盘归面板 */

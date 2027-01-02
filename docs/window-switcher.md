@@ -84,34 +84,31 @@ Esc   ───────────▶ 面板消失，焦点不动
 
 ## 5. 键盘归属
 
-插入点在 `seat.c:keyboard_handle_key`，位置很关键——排在**锁屏之后、窗口菜单 / 交互式移动 / 全局快捷键之前**：
+插入点在 `seat.c:keyboard_handle_key` 与 `seat.c:keyboard_handle_modifiers`，位置很关键——排在**锁屏之后、窗口菜单 / 交互式移动 / 全局快捷键之前**：
 
 ```c
 if (woodland_window_switcher_is_active(server)) {
-    struct wlr_surface *prev_focus = seat ? seat->keyboard_state.focused_surface : NULL;
-    if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED)
-        seat_swallow_key_press(server, event->keycode);
-    for (int i = 0; i < nsyms; i++)
-        if (woodland_window_switcher_handle_key(server, syms[i], event->state, modifiers))
-            break;
-    if (event->state != WL_KEYBOARD_KEY_STATE_PRESSED &&
-        !seat_consume_swallowed_release(server, event->keycode) &&
-        seat && seat->keyboard_state.focused_surface == prev_focus)
-        seat_forward_key(server, keyboard->wlr_keyboard, event);
+    if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+        woodland_swallowed_key_set(server, event->keycode);
+        wlr_seat_set_keyboard(seat, keyboard->wlr_keyboard);
+        for (int i = 0; i < nsyms; i++)
+            if (woodland_window_switcher_handle_key(server, syms[i], event->state, modifiers))
+                break;
+    } else {
+        woodland_swallowed_key_consume(server, event->keycode);
+    }
     return;
 }
 ```
 
-三条理由：
+四条理由（对齐 labwc `seat_focus_override_begin()` 与 `handle_modifiers()`）：
 
-1. **`Tab` 不能漏给客户端**：漏了就是往编辑器里插一个制表符；
-2. **按 keycode 位图严格配对 press 与 release**（复用 `server->vt_swallowed_keys` 模式）：
-   - 凡是 press 被切换器或快捷键绑定吃掉的键（打开面板的那次 `Tab`、激活期间按下的 `Tab` / `Escape` / `Return` 等），其 keycode 记入位图；对应的 release 无论在面板开着时到达、还是面板已因 `Escape` / 松开 `Alt` 关闭后才晚到，都会按位图吞掉，且焦点切换时的 `wl_keyboard.enter` 也会过滤掉它们，不会产生孤儿 release；
-     - 打开面板的那一次 press 现在来自 shortcut 绑定而不是内置键表：seat 在协议消费时按 `binding_hit` 记位图（见 `woodland_protocol_shortcuts_key()` 的 out 参数），capture / drain 窗口里的消费不记，否则会漏成永远清不掉的 drain；
-   - 反之，面板打开前 press 已下发给客户端的键（如先按住的 `Shift` 或 `Alt` 本身），位图里为 0，在原焦点表面未切走时其 release 正常放行配对，避免客户端 `xkb` 里修饰键卡死；
-3. **排在 `keyboard-shortcuts-inhibit` 与全局快捷键之前**：抑制器只拦"启动新快捷键"（`begin` 入口）；一旦面板已经打开，即使焦点客户端中途异步挂上抑制器，面板也必须能收到 `Alt↑` / `Escape` 收尾，否则面板会永久卡在屏幕上。
+1. **打开时清空键盘焦点**：`switcher_begin()` 调 `wlr_seat_keyboard_notify_clear_focus()`（不改 `focused_view` 或 `activated` 外观），向原焦点表面发 `wl_keyboard.leave` 以取消其未配对的 `Alt` press，并中断活跃的输入法 keyboard grab；`Escape` 取消或候选摘空时按 `saved_focus` 还原焦点。
+2. **`Tab` 与激活期间的按键不漏给客户端**：激活期间所有 press 记入 `vt_swallowed_keys` 并由切换器消费，所有 release 一律吞掉且在 `wl_keyboard.enter` 时过滤；快捷键绑定命中的 press 也在执行动作**前**记入位图（`taskswitch` 无候选放行时按原状恢复）。
+3. **在 `keyboard_handle_modifiers()` 中按触发修饰键归零提交**：`wlr_keyboard_notify_key` 先发 `events.key`、后更新 `xkb_state` 与 `modifiers`。把提交移到 `events.modifiers`（汇总所有非 IME 虚拟键盘的修饰键并与 `trigger_mods` 比对）可同时消除新焦点窗口收到残留 `Alt` 修饰位的问题，并正确支持 `Alt+Shift+Tab`（先松 `Alt` 时 xkb 可能翻出 `Meta_L`）及非 Alt 绑定。
+4. **排在 `keyboard-shortcuts-inhibit` 与全局快捷键之前**：抑制器只拦"启动新快捷键"（`begin` 入口）；一旦面板已经打开，即使焦点客户端中途异步挂上抑制器，面板也必须能收到 `modifiers` / `Escape` 收尾，否则面板会永久卡在屏幕上。
 
-**松开 Alt 的判据是 keysym（`Alt_L` / `Alt_R` 的 release），不是 modifiers。** `wlr_keyboard_notify_key` 是先发 `events.key`、再 `xkb_state_update_key`（`wlr_keyboard.c:110`），所以按键回调里看到的 modifiers 是**这一下之前的**状态——指望它判断"Alt 松了没有"等于依赖实现顺序。keysym 就是这一下按的是什么，不会骗人。
+此外，`is_repeat` 由 `seat.c` 按每块键盘的 `pressed_keys` 位图在所有早退前维护，避免被吞掉的 release 污染协议层的 repeat 判定。
 
 `keyboard-shortcuts-inhibit` 生效时整条链都不进（`inhibited` 判定在协议投递之前，切换器自己也
 不认激活态），所以全屏游戏里 `Alt+Tab` 不会被抢——绑定还在，但事件根本走不到协议那一步。

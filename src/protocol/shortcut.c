@@ -537,9 +537,6 @@ struct woodland_proto_shortcut {
 
     /* captured 之后要吞掉的 key_release，协议要求这段时间也算 busy */
     uint32_t drain_keycode;
-    /* wlroots 的 key event 不带 repeat 标志：同键连续 press 推断为 repeat */
-    uint32_t last_keycode;
-    bool last_pressed;
 
     /* 只读诊断状态 */
     uint32_t bind_count;
@@ -1355,20 +1352,15 @@ static bool shortcut_capture_key(struct woodland_proto_shortcut *sc,
 bool woodland_proto_shortcut_key(struct woodland_proto *proto,
                                  struct wlr_keyboard *keyboard,
                                  const struct wlr_keyboard_key_event *event,
-                                 bool *binding_hit)
+                                 bool repeat)
 {
-    if (binding_hit) {
-        *binding_hit = false;
-    }
     struct woodland_proto_shortcut *sc = proto ? proto->shortcut : NULL;
     if (!sc || !keyboard || !event) {
         return false;
     }
 
     bool press = event->state == WL_KEYBOARD_KEY_STATE_PRESSED;
-    bool repeat = press && sc->last_pressed && sc->last_keycode == event->keycode;
-    sc->last_pressed = press;
-    sc->last_keycode = event->keycode;
+    bool is_repeat = press && repeat;
 
     /*
      * captured 之后那一次 key 的收尾要吞掉，不能再去触发已注册的绑定。
@@ -1395,11 +1387,11 @@ bool woodland_proto_shortcut_key(struct woodland_proto *proto,
 
     /* capture 的优先级高于已注册绑定 */
     if (sc->capture && !sc->capture->terminal) {
-        return shortcut_capture_key(sc, sc->capture, mods, sym, event, repeat);
+        return shortcut_capture_key(sc, sc->capture, mods, sym, event, is_repeat);
     }
 
     uint32_t trigger_flags = press ? SC_FLAG_KEY_PRESS : SC_FLAG_KEY_RELEASE;
-    if (repeat) {
+    if (is_repeat) {
         trigger_flags |= SC_FLAG_REPEAT;
     }
     struct shortcut_binding *binding;
@@ -1411,11 +1403,21 @@ bool woodland_proto_shortcut_key(struct woodland_proto *proto,
         if (!woodland_shortcut_key_matches(&binding->key, mods, sym)) {
             continue;
         }
-        if (repeat && !(binding->flags & SC_FLAG_REPEAT)) {
+        if (is_repeat && !(binding->flags & SC_FLAG_REPEAT)) {
             continue;
         }
         if (!(binding->flags & trigger_flags & SC_FLAG_MASK)) {
             continue;
+        }
+        /*
+         * 在执行动作前记入吞键位图（对齐 labwc handle_compositor_keybindings）：
+         * 否则动作内部调用 focus_view() 时过滤不到这颗键，会把它写进新窗口的
+         * wl_keyboard.enter，随后又吞掉它的 release。若 taskswitch 无候选而
+         * 决定放行，则按原状清除。
+         */
+        bool was_swallowed = press && woodland_swallowed_key_test(sc->server, event->keycode);
+        if (press) {
+            woodland_swallowed_key_set(sc->server, event->keycode);
         }
         enum shortcut_outcome outcome = shortcut_run_action(sc, binding, trigger_flags);
         /*
@@ -1427,10 +1429,10 @@ bool woodland_proto_shortcut_key(struct woodland_proto *proto,
         if (outcome == OUTCOME_NO_VIEW &&
             woodland_shortcut_action_classify(binding->action) ==
                 WOODLAND_SC_ACTION_TASKSWITCH) {
+            if (press && !was_swallowed) {
+                woodland_swallowed_key_clear(sc->server, event->keycode);
+            }
             return false;
-        }
-        if (binding_hit) {
-            *binding_hit = true;
         }
         return true;
     }
