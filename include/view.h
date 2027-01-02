@@ -451,6 +451,16 @@ enum woodland_view_transition_result woodland_view_set_maximized(struct woodland
                                                                  bool maximized);
 enum woodland_view_transition_result
 woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen, struct wlr_output *output);
+/**
+ * 进入全屏并显式指定退出全屏后要还原到的模式（NORMAL 或 MAXIMIZED）。
+ *
+ * 供窗口规则同时要求 maximized 与 fullscreen 时使用：一次进入全屏并记下
+ * MAXIMIZED 还原目标，不依赖中间先最大化（工作区暂时为空时最大化会失败），
+ * 也避免最大化先移动窗口导致全屏二次选屏。
+ */
+enum woodland_view_transition_result
+woodland_view_set_fullscreen_restoring(struct woodland_view *view, struct wlr_output *output,
+                                       enum woodland_view_mode restore_mode);
 void woodland_view_set_minimized(struct woodland_view *view, bool minimized);
 /** 同步视图的视觉装饰投影（SSD 布局/边框/按钮与 scenefx 圆角/模糊/阴影）。 */
 void woodland_view_sync_visuals(struct woodland_view *view);

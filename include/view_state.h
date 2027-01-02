@@ -5,6 +5,8 @@
 #include <stdbool.h>
 #include <wlr/util/box.h>
 
+struct wlr_output;
+
 /* 窗口生命周期状态（由 mapped / destroying 派生，不重复存储真值） */
 enum woodland_view_lifecycle {
     WOODLAND_VIEW_UNMAPPED = 0,
@@ -51,6 +53,12 @@ struct woodland_view_presentation {
      * （拖动/缩放退出特殊模式）不经过它，仍直接回普通态。
      */
     enum woodland_view_mode restore_mode;
+    /*
+     * 全屏期间的目标输出（退出全屏还原最大化时直接用它，避免按
+     * "新位置 + 旧已提交尺寸"的几何中心猜错屏）。仅 FULLSCREEN 期间非 NULL；
+     * 输出销毁时由 output 层清空，离开全屏时清零。
+     */
+    struct wlr_output *fullscreen_output;
 };
 
 static inline const char *woodland_view_mode_name(enum woodland_view_mode mode)
