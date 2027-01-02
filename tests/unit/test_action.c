@@ -247,13 +247,24 @@ int main(void)
     wl_list_remove(&ws_out2.link);
     wl_list_remove(&wsg2.link);
     wl_list_remove(&wsg.link);
+    /* 与生产路径一致拆掉视图：先摘布局成员，再销毁 SSD 和场景节点 */
+    woodland_layout_remove(&ws_out2.layout, &view);
     woodland_layout_finish(&ws_out2.layout);
     free(ws_out2.name);
 
+    if (view.ssd) {
+        woodland_ssd_destroy(&view);
+    }
     wl_list_remove(&view.link);
+    if (view.scene_tree) {
+        wlr_scene_node_destroy(&view.scene_tree->node);
+    }
     wlr_addon_set_finish(&fake_surface.addons);
     free(ws1.name);
     free(ws2.name);
+
+    /* 多任务视图 toggle 关闭只隐藏，对象与缩略图定时器需显式 finish */
+    woodland_multitask_view_finish(&server);
     test_server_finish(&server);
     return 0;
 }
