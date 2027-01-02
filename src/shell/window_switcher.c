@@ -40,6 +40,7 @@
 #include <wlr/types/wlr_output.h>
 #include <wlr/types/wlr_output_layout.h>
 #include <wlr/types/wlr_seat.h>
+#include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/box.h>
 #include <wlr/util/log.h>
 
@@ -1294,8 +1295,36 @@ static bool switcher_begin(struct woodland_server *server, bool forward, bool sa
         wlr_scene_node_raise_to_top(&server->dnd.icons->node);
     }
     if (server->seat) {
-        /* 对齐 labwc seat_focus_override_begin：清空键盘焦点但不灭活窗口外观，
-         * 取消客户端未配对的 Alt press 并中断输入法 grab。 */
+        /*
+         * 对齐 labwc seat_focus_override_begin：清空键盘焦点但不灭活窗口外观，
+         * 取消客户端未配对的 Alt press 并中断输入法 grab。
+         *
+         * 若存在非拖拽的键盘 grab（例如打开的 xdg_popup 菜单），必须先结束它：
+         * wlroots 的 xdg_keyboard_grab_clear_focus() 与 xdg_keyboard_grab_enter()
+         * 都是空实现；只绕过 grab 清焦点会让 grab 继续存活，切换器提交或取消时
+         * 恢复焦点的 wlr_seat_keyboard_notify_enter() 会被吞掉，导致后续无法输入。
+         * 拖拽期间的键盘焦点本就为空，跳过以免取消拖拽。
+         */
+        if (!woodland_dnd_active(server) && wlr_seat_keyboard_has_grab(server->seat)) {
+            wlr_seat_keyboard_end_grab(server->seat);
+            if (sw->saved_focus) {
+                struct wlr_surface *ancestor = sw->saved_focus;
+                struct wlr_xdg_popup *popup;
+                while (ancestor &&
+                       (popup = wlr_xdg_popup_try_from_wlr_surface(ancestor)) != NULL) {
+                    ancestor = popup->parent;
+                }
+                if (ancestor != sw->saved_focus) {
+                    wl_list_remove(&sw->saved_focus_destroy.link);
+                    wl_list_init(&sw->saved_focus_destroy.link);
+                    sw->saved_focus = ancestor;
+                    if (sw->saved_focus) {
+                        sw->saved_focus_destroy.notify = handle_saved_focus_destroy;
+                        wl_signal_add(&sw->saved_focus->events.destroy, &sw->saved_focus_destroy);
+                    }
+                }
+            }
+        }
         wlr_seat_keyboard_notify_clear_focus(server->seat);
         if (server->seat->keyboard_state.focused_surface != NULL) {
             wlr_seat_keyboard_clear_focus(server->seat);
