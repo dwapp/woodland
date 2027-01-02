@@ -625,9 +625,9 @@ void woodland_view_clear_snap(struct woodland_view *view)
 
 /* ==================== 窗口呈现状态转换 ==================== */
 
-enum woodland_view_transition_result
-woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
-                       struct wlr_output *output)
+static enum woodland_view_transition_result
+view_set_mode(struct woodland_view *view, enum woodland_view_mode mode, struct wlr_output *output,
+              bool restore_override, enum woodland_view_mode restore_mode)
 {
     if (!view || !view->server || view->destroying) {
         return WOODLAND_VIEW_TRANSITION_REJECTED;
@@ -642,20 +642,32 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
     enum woodland_view_mode old_mode = state->mode;
     bool same_mode = (old_mode == mode);
     if (same_mode) {
+        bool restore_changed = false;
+        if (mode == WOODLAND_VIEW_MODE_FULLSCREEN && restore_override &&
+            state->restore_mode != restore_mode) {
+            /* 已是全屏，只更新退出时的还原目标（如规则重载改为同时要求最大化）；
+             * 几何不变，不重入全屏切换 */
+            state->restore_mode = restore_mode;
+            restore_changed = true;
+            woodland_selfcheck_schedule(server, "fullscreen_restore");
+        }
         if (mode == WOODLAND_VIEW_MODE_NORMAL || !output) {
-            return WOODLAND_VIEW_TRANSITION_UNCHANGED;
+            return restore_changed ? WOODLAND_VIEW_TRANSITION_CHANGED
+                                   : WOODLAND_VIEW_TRANSITION_UNCHANGED;
         }
         struct woodland_output *target_wo = output_for_wlr_output(server, output);
         if (!target_wo) {
             return WOODLAND_VIEW_TRANSITION_NO_OUTPUT;
         }
         if (target_wo == woodland_output_for_view(view)) {
-            return WOODLAND_VIEW_TRANSITION_UNCHANGED;
+            return restore_changed ? WOODLAND_VIEW_TRANSITION_CHANGED
+                                   : WOODLAND_VIEW_TRANSITION_UNCHANGED;
         }
     }
 
     struct wlr_box target_box = {0};
     bool is_outer_box = false;
+    struct wlr_output *resolved_output = NULL;
 
     if (mode == WOODLAND_VIEW_MODE_NORMAL) {
         if (state->restore_geometry_valid) {
@@ -687,6 +699,7 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
         is_outer_box = true;
     } else {
         struct wlr_output *target_output = resolve_fullscreen_output(view, output);
+        resolved_output = target_output;
         target_box = woodland_view_fullscreen_geometry(server, target_output);
         if (target_box.width <= 0 || target_box.height <= 0) {
             /* 同上：拒绝也要 ack 客户端的 fullscreen 请求 */
@@ -704,17 +717,23 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
     /* 先更新模型，再落位和同步外部状态（apply_outer_geometry 依赖新模式的 SSD 边距） */
     /*
      * 记下退出全屏时要还原的模式：从最大化进入全屏，退出应回到最大化；
-     * 从普通态进入则回普通态。全屏期间切输出（old_mode 也是 FULLSCREEN）
-     * 保留原值，避免把还原目标冲掉。离开全屏（或显式切到其它模式）后清零。
+     * 从普通态进入则回普通态。显式 restore_override（组合规则）直接指定
+     * 还原目标；全屏期间切输出（old_mode 也是 FULLSCREEN）保留原值。
+     * 离开全屏（或显式切到其它模式）后清零。同时记下全屏目标输出，退出还原
+     * 最大化时直接用它，不按几何中心重新猜屏。
      */
     if (mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
-        if (old_mode != WOODLAND_VIEW_MODE_FULLSCREEN) {
+        if (restore_override) {
+            state->restore_mode = restore_mode;
+        } else if (old_mode != WOODLAND_VIEW_MODE_FULLSCREEN) {
             state->restore_mode = (old_mode == WOODLAND_VIEW_MODE_MAXIMIZED)
                                       ? WOODLAND_VIEW_MODE_MAXIMIZED
                                       : WOODLAND_VIEW_MODE_NORMAL;
         }
+        state->fullscreen_output = resolved_output;
     } else {
         state->restore_mode = WOODLAND_VIEW_MODE_NORMAL;
+        state->fullscreen_output = NULL;
     }
     state->mode = mode;
     if (mode == WOODLAND_VIEW_MODE_NORMAL) {
@@ -742,6 +761,11 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
 
     if (is_outer_box) {
         woodland_view_apply_outer_geometry(view, &target_box);
+        /* 退出全屏不补间（§P1）：FULLSCREEN -> MAXIMIZED 同样直接跳变 */
+        if (old_mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
+            woodland_view_anim_settle_geometry(view);
+            woodland_view_anim_settle_resize(view);
+        }
     } else {
         /* 还原到浮动几何：不经 apply_outer_geometry，在这里单独接补间。
          * 不放进 shell_view_apply_geometry——拖动也走它，必须瞬时。 */
@@ -776,6 +800,27 @@ woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
     return WOODLAND_VIEW_TRANSITION_CHANGED;
 }
 
+enum woodland_view_transition_result
+woodland_view_set_mode(struct woodland_view *view, enum woodland_view_mode mode,
+                       struct wlr_output *output)
+{
+    return view_set_mode(view, mode, output, false, WOODLAND_VIEW_MODE_NORMAL);
+}
+
+enum woodland_view_transition_result
+woodland_view_set_fullscreen_restoring(struct woodland_view *view, struct wlr_output *output,
+                                       enum woodland_view_mode restore_mode)
+{
+    if (!view || !view->server || view->destroying) {
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
+    }
+    if (restore_mode != WOODLAND_VIEW_MODE_NORMAL &&
+        restore_mode != WOODLAND_VIEW_MODE_MAXIMIZED) {
+        return WOODLAND_VIEW_TRANSITION_REJECTED;
+    }
+    return view_set_mode(view, WOODLAND_VIEW_MODE_FULLSCREEN, output, true, restore_mode);
+}
+
 void shell_view_restore_to_geometry(struct woodland_view *view,
                                     const struct wlr_box *content_box)
 {
@@ -792,6 +837,7 @@ void shell_view_restore_to_geometry(struct woodland_view *view,
     enum woodland_view_mode old_mode = state->mode;
     state->mode = WOODLAND_VIEW_MODE_NORMAL;
     state->restore_mode = WOODLAND_VIEW_MODE_NORMAL;
+    state->fullscreen_output = NULL;
     state->restore_geometry_valid = false;
     woodland_view_clear_snap(view);
     view_relayout_workspace(view);
@@ -839,7 +885,14 @@ woodland_view_set_fullscreen(struct woodland_view *view, bool fullscreen,
     if (view->presentation.mode == WOODLAND_VIEW_MODE_FULLSCREEN) {
         /* 全屏前是最大化（或规则要求两者兼具）则退回最大化，保留最初普通几何 */
         if (view->presentation.restore_mode == WOODLAND_VIEW_MODE_MAXIMIZED) {
-            return woodland_view_set_mode(view, WOODLAND_VIEW_MODE_MAXIMIZED, NULL);
+            /* 用全屏期间记下的目标输出还原，避免按"新位置 + 旧已提交尺寸"猜错屏 */
+            enum woodland_view_transition_result res = woodland_view_set_mode(
+                view, WOODLAND_VIEW_MODE_MAXIMIZED, view->presentation.fullscreen_output);
+            if (res != WOODLAND_VIEW_TRANSITION_NO_OUTPUT) {
+                return res;
+            }
+            /* 目标工作区不可用（整块被面板占住等）时不能把窗口卡在全屏：
+             * 仍退出到普通态并恢复最初的普通几何 */
         }
         return woodland_view_set_mode(view, WOODLAND_VIEW_MODE_NORMAL, NULL);
     }

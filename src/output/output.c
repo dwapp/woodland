@@ -357,6 +357,10 @@ static void handle_destroy(struct wl_listener *listener, void *data)
         struct woodland_view *v;
         wl_list_for_each(v, &output->server->views, link) {
             v->outputs &= ~output->id_bit;
+            /* 全屏目标输出即将释放：清掉记录，退出全屏时回退到几何推断 */
+            if (v->presentation.fullscreen_output == output->wlr_output) {
+                v->presentation.fullscreen_output = NULL;
+            }
         }
     }
 

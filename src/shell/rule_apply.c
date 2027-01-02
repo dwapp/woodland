@@ -331,26 +331,30 @@ void woodland_rule_apply_view(struct woodland_view *view, const struct woodland_
      */
 
     /*
-     * maximized 与 fullscreen 都走 woodland_view_set_mode()，后者是覆盖式赋值
-     * （不是叠加），所以两条规则分别要求两者时，谁后调谁赢——结果取决于代码
-     * 顺序，这不可接受。裁决规则：**fullscreen 覆盖 maximized**。
+     * maximized 与 fullscreen 都走 presentation 模式（覆盖式赋值，不是叠加），
+     * 裁决规则：**fullscreen 覆盖 maximized**。
      *
-     * 同时要求两者时先最大化再全屏：presentation.restore_mode 据此记下
-     * MAXIMIZED，退出全屏会回到最大化（而不是普通态），与规则意图一致。
+     * 同时要求两者时用 woodland_view_set_fullscreen_restoring() 一次进入全屏并
+     * 显式记下退出还原目标 MAXIMIZED。不先做中间最大化：工作区暂时为空时最大化
+     * 会失败（NO_OUTPUT）而全屏仍能成功，逐条调用会把还原目标丢成 NORMAL；
+     * 而且最大化先移动窗口后再全屏，会按"新位置 + 旧已提交尺寸"二次选屏。
      */
     bool want_max = woodland_tri_decode(view->policy.maximized).set &&
                     woodland_tri_decode(view->policy.maximized).value;
     bool want_fs = woodland_tri_decode(view->policy.fullscreen).set &&
                    woodland_tri_decode(view->policy.fullscreen).value;
     if (want_max && want_fs) {
-        woodland_trace_add("rule", view->id,
-                           "maximized+fullscreen both true, fullscreen wins (restore maximized)");
-    }
-    /* 规则重载时窗口早已全屏且还原目标就是最大化：不重入，避免先退全屏再进 */
-    bool both_satisfied = want_max && want_fs &&
-                          view->presentation.mode == WOODLAND_VIEW_MODE_FULLSCREEN &&
-                          view->presentation.restore_mode == WOODLAND_VIEW_MODE_MAXIMIZED;
-    if (!both_satisfied) {
+        /* 规则重载时窗口早已全屏且还原目标就是最大化：不重入 */
+        if (view->presentation.mode != WOODLAND_VIEW_MODE_FULLSCREEN ||
+            view->presentation.restore_mode != WOODLAND_VIEW_MODE_MAXIMIZED) {
+            if (woodland_view_transition_ok(woodland_view_set_fullscreen_restoring(
+                    view, rule_target_output(view), WOODLAND_VIEW_MODE_MAXIMIZED))) {
+                woodland_trace_add("rule", view->id,
+                                   "maximized+fullscreen both true, fullscreen wins "
+                                   "(restore maximized)");
+            }
+        }
+    } else {
         apply_maximized(view, view->policy.maximized);
         apply_fullscreen(view, view->policy.fullscreen);
     }
