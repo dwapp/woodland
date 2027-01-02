@@ -12,7 +12,7 @@ paths and shell command for your system.
 | File | Purpose |
 | --- | --- |
 | `install.sh` | Checks dependencies and installs the session launcher, desktop entry, and systemd user session target system-wide under `/usr/local` (requires root). Writes resolved absolute paths for `woodland` and auto-detected shells into the launcher/desktop entry. |
-| `install-portals-conf.sh` | Installs `woodland-portals.conf` into `~/.config/xdg-desktop-portal/` (or `$XDG_CONFIG_HOME/xdg-desktop-portal/`). Reports existing copies in home, `/etc/xdg`, `/usr/local`, and `/usr` with whether they match the template, and asks before overwriting a differing user config. Runs as the user and requires no root. |
+| `install-portals-conf.sh` | Installs `woodland-portals.conf` into `~/.config/xdg-desktop-portal/` (or `$XDG_CONFIG_HOME/xdg-desktop-portal/`). Reports existing copies in home, `XDG_CONFIG_DIRS`, `XDG_DATA_DIRS`, and portal's build-time `/etc/xdg-desktop-portal` and `/usr/share/xdg-desktop-portal` directories with whether they match the template, and asks before overwriting a differing user config. Runs as the user and requires no root. |
 | `woodland-quickshell-session` | Launcher script: sets the session environment, starts the systemd session target, runs `woodland -s "<shell command>"`, and stops the target when the compositor exits. |
 | `woodland-quickshell.desktop` | `wayland-sessions/*.desktop` login-manager entry that runs the launcher. |
 | `woodland-session.target` | systemd user session target that binds to `graphical-session.target` and wants `xdg-desktop-autostart.target`. |
