@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-2.0-only
+# SPDX-License-Identifier: MIT
 [Desktop Entry]
 Name=Woodland (Quickshell)
 Comment=Woodland Wayland compositor with a Quickshell-based shell
