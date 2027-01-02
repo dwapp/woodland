@@ -57,8 +57,26 @@ test_cursor = executable('test_cursor', 'test_cursor.c',
   link_with: [cursor_lib, util_lib])
 test('cursor', test_cursor, suite: ['unit', 'quick'])
 
-test_seat = executable('test_seat', 'test_seat.c',
-  dependencies: [scene_deps, wayland_server, xkbcommon],
+sc_xml = meson.project_source_root() / 'protocols' / 'treeland' / 'treeland-shortcut-manager-unstable-v3.xml'
+test_seat_srcs = ['test_seat.c']
+test_seat_deps = [scene_deps, wayland_server, xkbcommon]
+test_seat_c_args = []
+if wayland_client_dep.found() and wayland_scanner.found() and fs.exists(sc_xml)
+  test_seat_deps += wayland_client_dep
+  test_seat_c_args += ['-DTEST_SEAT_HAS_SHORTCUT_CLIENT=1']
+  test_seat_srcs += custom_target('test-seat-shortcut-client-header',
+    input: sc_xml,
+    output: 'test-seat-treeland-shortcut-manager-unstable-v3-client-protocol.h',
+    command: [wayland_scanner, 'client-header', '@INPUT@', '@OUTPUT@'])
+  test_seat_srcs += custom_target('test-seat-shortcut-client-code',
+    input: sc_xml,
+    output: 'test-seat-treeland-shortcut-manager-unstable-v3-protocol.c',
+    command: [wayland_scanner, 'private-code', '@INPUT@', '@OUTPUT@'])
+endif
+
+test_seat = executable('test_seat', test_seat_srcs,
+  c_args: test_seat_c_args,
+  dependencies: test_seat_deps,
   include_directories: woodland_inc,
   # seat.c 现在会调 protocol 层的 idle / 快捷键抑制钩子
   link_with: [cursor_lib, output_lib, shell_lib, seat_lib, session_lock_lib, ime_lib, workspace_lib, layer_lib, ssd_lib, effect_lib, protocol_lib, util_lib])

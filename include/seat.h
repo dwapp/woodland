@@ -2,6 +2,7 @@
 #ifndef WOODLAND_SEAT_H
 #define WOODLAND_SEAT_H
 
+#include <linux/input-event-codes.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <wayland-server-core.h>
@@ -15,7 +16,7 @@ struct woodland_keyboard {
     struct wl_list link; // woodland_server.keyboards
     struct woodland_server *server;
     struct wlr_keyboard *wlr_keyboard;
-    uint8_t pressed_keys[32];
+    uint8_t pressed_keys[(KEY_CNT + 7) / 8];
     struct wl_listener modifiers;
     struct wl_listener key;
     struct wl_listener destroy;

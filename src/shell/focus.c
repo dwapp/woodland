@@ -31,6 +31,7 @@
 #include "trace.h"
 #include "view.h"
 #include "view_fade.h"
+#include "window_switcher.h"
 #include "woodland.h"
 #include "workspace.h"
 
@@ -117,6 +118,9 @@ bool woodland_view_restorable(const struct woodland_view *view)
 void woodland_seat_focus_surface(struct woodland_server *server, struct wlr_surface *surface)
 {
     if (!server || !server->seat || woodland_session_lock_is_locked(server)) {
+        return;
+    }
+    if (surface && woodland_window_switcher_is_active(server)) {
         return;
     }
     if (!surface) {

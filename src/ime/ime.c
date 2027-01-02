@@ -492,8 +492,9 @@ static void handle_new_virtual_keyboard(struct wl_listener *listener, void *data
 {
     struct woodland_ime_relay *relay = wl_container_of(listener, relay, new_virtual_keyboard);
     struct wlr_virtual_keyboard_v1 *vk = data;
-    /* 虚拟键盘以标准键盘接入 seat 键盘链表 */
+    /* 虚拟键盘以标准键盘接入 seat 键盘链表，并同步广播 KEYBOARD 能力 */
     woodland_seat_new_keyboard(relay->server, &vk->keyboard.base);
+    woodland_seat_update_capabilities(relay->server);
 }
 
 void woodland_ime_set_focus(struct woodland_server *server, struct wlr_surface *surface)

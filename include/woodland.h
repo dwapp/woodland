@@ -2,6 +2,7 @@
 #ifndef WOODLAND_WOODLAND_H
 #define WOODLAND_WOODLAND_H
 
+#include <linux/input-event-codes.h>
 #include <stdint.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
@@ -327,15 +328,14 @@ struct woodland_server {
     struct wl_listener pointer_focus_change;    // seat->pointer_state.events.focus_change
     struct wl_listener keyboard_focus_change;  // seat->keyboard_state.events.focus_change
     /*
-     * 合成器吞键表：evdev keycode 位图（32 字节 = 256 个键位，超过
-     * 256 的 keycode 一律不记——F1..F12、Tab、方向键、修饰键均远在界内）。
+     * 合成器吞键表：evdev keycode 位图（覆盖 Linux KEY_CNT 全键位范围）。
      * 当一颗键的 press 被合成器吃掉（VT 切换、Alt+Tab 切换器、快捷键绑定）而未
      * 下发给客户端时，对应的 release（含切回本 VT 或面板收起后才到的晚到
      * release）必须一并丢弃——没有 press 配对的孤儿 release 会让客户端按键状态
      * 错乱；反之，面板打开前已下发给客户端的 press（如先按住的 Shift 或 Alt），
      * 其 release 不在此表中，必须放行配对（labwc key-state 的同一套语义）。
      */
-    uint8_t vt_swallowed_keys[32];
+    uint8_t vt_swallowed_keys[(KEY_CNT + 7) / 8];
     struct woodland_ime_relay *ime;             // 输入法中继器与协议管理
     struct woodland_session_lock *session_lock; // 会话锁状态与锁屏管理
 

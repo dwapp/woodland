@@ -1,11 +1,18 @@
 // SPDX-License-Identifier: GPL-2.0-only
 #include <assert.h>
+#include <linux/input-event-codes.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/socket.h>
+#include <unistd.h>
 #include <wayland-server-core.h>
 #include <wlr/backend.h>
 #include <wlr/backend/headless.h>
+#include <wlr/interfaces/wlr_keyboard.h>
 #include <wlr/render/allocator.h>
 #include <wlr/render/wlr_renderer.h>
 #include "scene.h"
+#include <wlr/types/wlr_keyboard.h>
 #include <wlr/types/wlr_xdg_shell.h>
 #include <wlr/util/edges.h>
 #include <xkbcommon/xkbcommon.h>
@@ -13,13 +20,20 @@
 #include "cursor.h"
 #include "input_config.h"
 #include "output.h"
+#include "protocol_core.h"
 #include "seat.h"
 #include "touch.h"
 #include "ssd.h"
 #include "view.h"
 #include "shell.h"
+#include "window_switcher.h"
 #include "woodland.h"
 #include "workspace.h"
+
+#ifdef TEST_SEAT_HAS_SHORTCUT_CLIENT
+#include <wayland-client.h>
+#include "test-seat-treeland-shortcut-manager-unstable-v3-client-protocol.h"
+#endif
 
 /*
  * VT 切换键识别（XF86Switch_VT_1..12 → 1..12）。
@@ -185,6 +199,206 @@ static void test_touch_lifecycle_and_caps(struct woodland_server *server)
     woodland_touch_finish(server);
 }
 
+#ifdef TEST_SEAT_HAS_SHORTCUT_CLIENT
+struct seat_sc_client {
+    struct treeland_shortcut_manager_v3 *mgr;
+    int activated_count;
+    int failure_count;
+};
+
+static void seat_sc_activated(void *data, struct treeland_shortcut_manager_v3 *mgr,
+                              const char *name, uint32_t flags)
+{
+    struct seat_sc_client *st = data;
+    (void)mgr;
+    (void)name;
+    (void)flags;
+    st->activated_count++;
+}
+
+static void seat_sc_bind_failure(void *data, struct treeland_shortcut_manager_v3 *mgr,
+                                 const char *name, uint32_t error)
+{
+    struct seat_sc_client *st = data;
+    (void)mgr;
+    (void)name;
+    (void)error;
+    st->failure_count++;
+}
+
+static const struct treeland_shortcut_manager_v3_listener seat_sc_listener = {
+    .activated = seat_sc_activated,
+    .bind_failure = seat_sc_bind_failure,
+};
+
+static void seat_sc_registry_global(void *data, struct wl_registry *registry, uint32_t name,
+                                    const char *interface, uint32_t version)
+{
+    struct seat_sc_client *st = data;
+    if (strcmp(interface, treeland_shortcut_manager_v3_interface.name) == 0) {
+        st->mgr = wl_registry_bind(registry, name, &treeland_shortcut_manager_v3_interface, 1);
+        treeland_shortcut_manager_v3_add_listener(st->mgr, &seat_sc_listener, st);
+    }
+    (void)version;
+}
+
+static void seat_sc_registry_remove(void *data, struct wl_registry *registry, uint32_t name)
+{
+    (void)data;
+    (void)registry;
+    (void)name;
+}
+
+static const struct wl_registry_listener seat_sc_registry_listener = {
+    .global = seat_sc_registry_global,
+    .global_remove = seat_sc_registry_remove,
+};
+
+static void seat_sc_sync_done(void *data, struct wl_callback *cb, uint32_t serial)
+{
+    *(bool *)data = true;
+    wl_callback_destroy(cb);
+    (void)serial;
+}
+
+static const struct wl_callback_listener seat_sc_sync_listener = {
+    .done = seat_sc_sync_done,
+};
+
+static void seat_sc_roundtrip(struct woodland_server *server, struct wl_display *cdisp)
+{
+    bool done = false;
+    struct wl_callback *cb = wl_display_sync(cdisp);
+    assert(cb != NULL);
+    wl_callback_add_listener(cb, &seat_sc_sync_listener, &done);
+    while (!done) {
+        assert(wl_display_get_error(cdisp) == 0);
+        wl_display_flush(cdisp);
+        wl_event_loop_dispatch(server->event_loop, 0);
+        wl_display_flush_clients(server->display);
+        wl_display_dispatch_pending(cdisp);
+        if (!done) {
+            wl_display_prepare_read(cdisp);
+            wl_display_flush(cdisp);
+            wl_event_loop_dispatch(server->event_loop, 0);
+            wl_display_flush_clients(server->display);
+            wl_display_read_events(cdisp);
+            wl_display_dispatch_pending(cdisp);
+        }
+    }
+}
+
+static const struct wlr_keyboard_impl test_kb_impl = {
+    .name = "test-seat-keyboard",
+};
+
+static void emit_kb_key(struct wlr_keyboard *kb, uint32_t keycode, bool pressed, uint32_t time_ms)
+{
+    struct wlr_keyboard_key_event ev = {
+        .time_msec = time_ms,
+        .keycode = keycode,
+        .update_state = true,
+        .state = pressed ? WL_KEYBOARD_KEY_STATE_PRESSED : WL_KEYBOARD_KEY_STATE_RELEASED,
+    };
+    wlr_keyboard_notify_key(kb, &ev);
+}
+
+/*
+ * 回归测试（Qodo PR #191 finding #2 & #3）：
+ *   #2 第二块键盘按住无关 Ctrl 时，第一块键盘按 Alt+Tab 并松开 Alt 必须立刻提交，
+ *      不得把另一块键盘的 Ctrl 并入 trigger_mods；
+ *   #3 evdev keycode >= 256（如 KEY_SELECT -> XF86Select）连发两次 press 不带
+ *      release 时，仅带 KEY_PRESS 的绑定只能触发一次（第二次识别为 repeat）。
+ */
+static void test_multi_keyboard_and_high_keycode_repeat(struct woodland_server *server)
+{
+    assert(woodland_protocol_init(server));
+
+    int fds[2];
+    assert(socketpair(AF_UNIX, SOCK_STREAM, 0, fds) == 0);
+    struct wl_client *sclient = wl_client_create(server->display, fds[0]);
+    assert(sclient != NULL);
+    struct wl_display *cdisp = wl_display_connect_to_fd(fds[1]);
+    assert(cdisp != NULL);
+
+    struct seat_sc_client st = {0};
+    struct wl_registry *reg = wl_display_get_registry(cdisp);
+    wl_registry_add_listener(reg, &seat_sc_registry_listener, &st);
+    seat_sc_roundtrip(server, cdisp);
+    assert(st.mgr != NULL);
+
+    treeland_shortcut_manager_v3_acquire(st.mgr);
+    treeland_shortcut_manager_v3_bind_key(
+        st.mgr, "switch-next", "Alt+Tab",
+        TREELAND_SHORTCUT_MANAGER_V3_KEYBIND_FLAG_KEY_PRESS,
+        TREELAND_SHORTCUT_MANAGER_V3_ACTION_TASKSWITCH_NEXT);
+    treeland_shortcut_manager_v3_bind_key(
+        st.mgr, "media-select", "XF86Select",
+        TREELAND_SHORTCUT_MANAGER_V3_KEYBIND_FLAG_KEY_PRESS,
+        TREELAND_SHORTCUT_MANAGER_V3_ACTION_NOTIFY);
+    seat_sc_roundtrip(server, cdisp);
+    assert(st.failure_count == 0);
+
+    /* 准备两块键盘 */
+    struct wlr_keyboard *kb1 = calloc(1, sizeof(*kb1));
+    struct wlr_keyboard *kb2 = calloc(1, sizeof(*kb2));
+    assert(kb1 && kb2);
+    wlr_keyboard_init(kb1, &test_kb_impl, "kb1");
+    wlr_keyboard_init(kb2, &test_kb_impl, "kb2");
+    woodland_seat_new_keyboard(server, &kb1->base);
+    woodland_seat_new_keyboard(server, &kb2->base);
+
+    /* 准备一个可恢复的候选视图让 Alt+Tab 能打开切换器 */
+    struct woodland_view v1 = {0};
+    v1.id = 1;
+    v1.server = server;
+    v1.mapped = true;
+    v1.workspace = server->active_workspace;
+    v1.scene_tree = wlr_scene_tree_create(&server->scene->tree);
+    assert(v1.scene_tree != NULL);
+    wl_list_insert(&server->views, &v1.link);
+
+    /* #2：kb2 按住无关的 Ctrl，kb1 按 Alt+Tab 打开切换器后松开 Alt 应立刻提交 */
+    emit_kb_key(kb2, KEY_LEFTCTRL, true, 1);
+    emit_kb_key(kb1, KEY_LEFTALT, true, 2);
+    emit_kb_key(kb1, KEY_TAB, true, 3);
+    assert(woodland_window_switcher_is_active(server));
+    emit_kb_key(kb1, KEY_TAB, false, 4);
+    assert(woodland_window_switcher_is_active(server));
+    emit_kb_key(kb1, KEY_LEFTALT, false, 5);
+    assert(!woodland_window_switcher_is_active(server));
+    emit_kb_key(kb2, KEY_LEFTCTRL, false, 6);
+
+    /* #3：KEY_SELECT (353 >= 256) 连发两次 press 无 release，仅触发 1 次；release 后再按触发第 2 次 */
+    emit_kb_key(kb1, KEY_SELECT, true, 10);
+    seat_sc_roundtrip(server, cdisp);
+    assert(st.activated_count == 1);
+    emit_kb_key(kb1, KEY_SELECT, true, 11);
+    seat_sc_roundtrip(server, cdisp);
+    assert(st.activated_count == 1);
+    emit_kb_key(kb1, KEY_SELECT, false, 12);
+    emit_kb_key(kb1, KEY_SELECT, true, 13);
+    seat_sc_roundtrip(server, cdisp);
+    assert(st.activated_count == 2);
+    emit_kb_key(kb1, KEY_SELECT, false, 14);
+
+    wl_list_remove(&v1.link);
+    wlr_scene_node_destroy(&v1.scene_tree->node);
+    wlr_keyboard_finish(kb2);
+    free(kb2);
+    wlr_keyboard_finish(kb1);
+    free(kb1);
+
+    treeland_shortcut_manager_v3_destroy(st.mgr);
+    wl_registry_destroy(reg);
+    wl_display_flush(cdisp);
+    wl_display_disconnect(cdisp);
+    wl_event_loop_dispatch(server->event_loop, 0);
+    wl_client_destroy(sclient);
+    woodland_protocol_finish(server);
+}
+#endif
+
 int main(void) {
     struct woodland_server server = {0};
     server.display = wl_display_create();
@@ -230,6 +444,9 @@ int main(void) {
     test_cursor_ssd_at_z_order(&server);
     test_surface_blocks_ssd(&server);
     test_touch_lifecycle_and_caps(&server);
+#ifdef TEST_SEAT_HAS_SHORTCUT_CLIENT
+    test_multi_keyboard_and_high_keycode_repeat(&server);
+#endif
 
     /* 逆序释放（模拟 server finish） */
     woodland_cursor_finish_events(&server);
