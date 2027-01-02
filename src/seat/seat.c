@@ -35,6 +35,24 @@
 
 /* ==================== 键盘 ==================== */
 
+/*
+ * 汇总所有非 IME 虚拟键盘的修饰键（对齐 labwc keyboard_get_all_modifiers）：
+ * 排除输入法虚拟键盘，防止卡住的修饰位让窗口切换器无法提交关闭。
+ */
+static uint32_t seat_get_all_modifiers(struct woodland_server *server)
+{
+    uint32_t modifiers = 0;
+    struct woodland_keyboard *kb;
+    wl_list_for_each(kb, &server->keyboards, link)
+    {
+        if (woodland_ime_is_emulated_keyboard(server, kb->wlr_keyboard)) {
+            continue;
+        }
+        modifiers |= wlr_keyboard_get_modifiers(kb->wlr_keyboard);
+    }
+    return modifiers;
+}
+
 static void keyboard_handle_modifiers(struct wl_listener *listener, void *data)
 {
     struct woodland_keyboard *keyboard = wl_container_of(listener, keyboard, modifiers);
@@ -46,6 +64,17 @@ static void keyboard_handle_modifiers(struct wl_listener *listener, void *data)
             wlr_seat_keyboard_notify_modifiers(keyboard->server->seat,
                                                &keyboard->wlr_keyboard->modifiers);
         }
+        (void)data;
+        return;
+    }
+    if (woodland_window_switcher_is_active(keyboard->server)) {
+        if (woodland_ime_is_emulated_keyboard(keyboard->server, keyboard->wlr_keyboard)) {
+            (void)data;
+            return;
+        }
+        wlr_seat_set_keyboard(keyboard->server->seat, keyboard->wlr_keyboard);
+        woodland_window_switcher_handle_modifiers(
+            keyboard->server, seat_get_all_modifiers(keyboard->server));
         (void)data;
         return;
     }
@@ -105,23 +134,6 @@ static void change_vt(struct woodland_server *server, unsigned vt)
  *     位图里为 1，即使面板先因 Escape / Alt 松开而关闭，随后的晚到 release
  *     也在此拦截，不会漏成孤儿 release。
  */
-static void seat_swallow_key_press(struct woodland_server *server, uint32_t keycode)
-{
-    if (keycode < sizeof(server->vt_swallowed_keys) * 8) {
-        server->vt_swallowed_keys[keycode / 8] |= (uint8_t)(1u << (keycode % 8));
-    }
-}
-
-static bool seat_consume_swallowed_release(struct woodland_server *server, uint32_t keycode)
-{
-    if (keycode < sizeof(server->vt_swallowed_keys) * 8 &&
-        (server->vt_swallowed_keys[keycode / 8] & (uint8_t)(1u << (keycode % 8))) != 0) {
-        server->vt_swallowed_keys[keycode / 8] &= (uint8_t)~(1u << (keycode % 8));
-        return true;
-    }
-    return false;
-}
-
 static void seat_forward_key(struct woodland_server *server,
                              struct wlr_keyboard *wlr_keyboard,
                              struct wlr_keyboard_key_event *event)
@@ -139,6 +151,18 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
     struct wlr_keyboard_key_event *event = data;
     struct wlr_seat *seat = server->seat;
 
+    /* 在任何早退前按键盘维护物理按下位图，精确识别 auto-repeat */
+    bool is_repeat = false;
+    if (event->keycode < sizeof(keyboard->pressed_keys) * 8) {
+        uint8_t mask = (uint8_t)(1u << (event->keycode % 8));
+        if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+            is_repeat = (keyboard->pressed_keys[event->keycode / 8] & mask) != 0;
+            keyboard->pressed_keys[event->keycode / 8] |= mask;
+        } else {
+            keyboard->pressed_keys[event->keycode / 8] &= (uint8_t)~mask;
+        }
+    }
+
     uint32_t keycode = event->keycode + 8;
     const xkb_keysym_t *syms;
     int nsyms = xkb_state_key_get_syms(keyboard->wlr_keyboard->xkb_state, keycode, &syms);
@@ -155,13 +179,13 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
         for (int i = 0; i < nsyms; i++) {
             unsigned vt = woodland_seat_vt_from_keysym(syms[i]);
             if (vt) {
-                seat_swallow_key_press(server, event->keycode);
+                woodland_swallowed_key_set(server, event->keycode);
                 change_vt(server, vt);
                 return;
             }
         }
     } else if (!woodland_window_switcher_is_active(server) &&
-               seat_consume_swallowed_release(server, event->keycode)) {
+               woodland_swallowed_key_consume(server, event->keycode)) {
         /* 孤儿 release：press 被 VT 切换、切换器或快捷键绑定吃掉的那颗键，release 不下传 */
         return;
     }
@@ -180,32 +204,28 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
     uint32_t modifiers = wlr_keyboard_get_modifiers(keyboard->wlr_keyboard);
 
     /*
-     * Alt+Tab 切换器处于激活态（Alt 还按着）：键盘归它。
+     * Alt+Tab 切换器处于激活态：键盘焦点已清空，全部按键归切换器消费。
      *
      * 排在 keyboard-shortcuts-inhibit 与全局快捷键之前是有意的：
-     *   - 抑制器只拦"启动新快捷键"（协议那条投递）；一旦面板已经
-     *     打开，即使焦点客户端中途异步挂上抑制器，面板也必须能收到 Alt↑ / Escape
-     *     完成收尾，否则面板会永久卡在屏幕上；
+     *   - 抑制器只拦"启动新快捷键"（协议那条投递）；一旦面板已经打开，
+     *     即使焦点客户端中途异步挂上抑制器，面板也必须能收到 modifiers /
+     *     Escape 完成收尾，否则面板会永久卡在屏幕上；
      *   - 激活期间的所有 press 一律记入吞键位图并由切换器消费；
-     *   - release 先交切换器判是否松开 Alt 提交，再按位图决定去留：press 被
-     *     我们吞过的键（如 Tab）丢弃其 release，而面板打开前已发给客户端的键
-     *     （如先按住的 Shift 或未切走焦点时的 Alt）放行给原焦点表面配对。
+     *   - release 一律不转发给客户端（面板打开时已通过 wl_keyboard.leave
+     *     取消了客户端之前的修饰键按压）；修饰键松开提交由
+     *     keyboard_handle_modifiers() 在 xkb_state 更新后处理。
      */
     if (woodland_window_switcher_is_active(server)) {
-        struct wlr_surface *prev_focus =
-            seat ? seat->keyboard_state.focused_surface : NULL;
         if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-            seat_swallow_key_press(server, event->keycode);
-        }
-        for (int i = 0; i < nsyms; i++) {
-            if (woodland_window_switcher_handle_key(server, syms[i], event->state, modifiers)) {
-                break;
+            woodland_swallowed_key_set(server, event->keycode);
+            wlr_seat_set_keyboard(seat, keyboard->wlr_keyboard);
+            for (int i = 0; i < nsyms; i++) {
+                if (woodland_window_switcher_handle_key(server, syms[i], event->state, modifiers)) {
+                    break;
+                }
             }
-        }
-        if (event->state != WL_KEYBOARD_KEY_STATE_PRESSED &&
-            !seat_consume_swallowed_release(server, event->keycode) &&
-            seat && seat->keyboard_state.focused_surface == prev_focus) {
-            seat_forward_key(server, keyboard->wlr_keyboard, event);
+        } else {
+            woodland_swallowed_key_consume(server, event->keycode);
         }
         return;
     }
@@ -233,7 +253,7 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
             }
         }
         if (!woodland_protocol_shortcuts_inhibited(server)) {
-            woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event, NULL);
+            woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event, is_repeat);
         }
         return;
     }
@@ -262,19 +282,12 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
      * surface。抑制器生效时一起让路。
      */
     bool inhibited = woodland_protocol_shortcuts_inhibited(server);
-    bool binding_hit = false;
     if (!inhibited &&
-        woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event,
-                                        &binding_hit)) {
-        /*
-         * 绑定命中的 press：把它记进吞键位图，对应的 release 一起吞掉。
-         * 否则客户端会收到一个没有 press 的孤儿 release——Alt+Tab 打开
-         * 切换器后那颗 Tab 的 release 最典型。capture / drain 窗口里的
-         * 消费不算（binding_hit=false）：那条路径的 release 由协议的
-         * drain_keycode 自己收尾，seat 再吞会把它漏成永远清不掉的 drain。
-         */
-        if (binding_hit && event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
-            seat_swallow_key_press(server, event->keycode);
+        woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event, is_repeat)) {
+        /* 绑定命中打开了切换器：用当前触发键盘刷新 seat 与非 IME 修饰键掩码 */
+        if (woodland_window_switcher_is_active(server)) {
+            wlr_seat_set_keyboard(seat, keyboard->wlr_keyboard);
+            woodland_window_switcher_set_trigger_mods(server, seat_get_all_modifiers(server));
         }
         return;
     }

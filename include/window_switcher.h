@@ -80,16 +80,30 @@ bool woodland_window_switcher_begin_same_app(struct woodland_server *server, boo
 bool woodland_window_switcher_step(struct woodland_server *server, bool forward);
 
 /**
- * 键盘事件入口（press 与 release 都要过这里）。
+ * 键盘按键事件入口（激活期间 press 与 release 都会过这里）。
  *
  * 激活期间键盘归切换器：press 事件全部消费（Tab / ISO_Left_Tab / 方向键移动，
- * Enter / 空格确认，Escape 取消，其余键也吞掉不漏进焦点窗口）；release 事件里
- * 只有松开 Alt_L / Alt_R 会触发提交并返回 true，其余 release 返回 false。
- * 至于 release 事件本身该被吞掉还是放行给客户端，由 seat 层按"该 keycode 的
- * press 是否被合成器消费过"（位图）配对决定。
+ * Enter / 空格确认，Escape 取消，其余键也吞掉不漏进焦点窗口）；release 事件不在
+ * 这里提交（避免早于 xkb_state 更新导致 Alt 修饰位残留），统一返回 false，由
+ * seat 层按吞键位图配对吞掉，并在 modifiers 事件里通过
+ * woodland_window_switcher_handle_modifiers() 判定松开触发修饰键提交。
  */
 bool woodland_window_switcher_handle_key(struct woodland_server *server, xkb_keysym_t sym,
                                          uint32_t state, uint32_t modifiers);
+
+/**
+ * 记下触发切换器时按住的修饰键掩码（取 Alt/Logo/Ctrl 的并集，全空时回退到 Shift）。
+ * seat 在绑定命中打开切换器后用全键盘汇总（排除 IME 虚拟键盘）刷新此掩码。
+ */
+void woodland_window_switcher_set_trigger_mods(struct woodland_server *server,
+                                               uint32_t active_mods);
+
+/**
+ * 修饰键状态变化入口（xkb_state 更新后调用）。
+ * 若 trigger_mods 中的修饰键已全部松开，则提交当前高亮项并返回 true。
+ */
+bool woodland_window_switcher_handle_modifiers(struct woodland_server *server,
+                                               uint32_t modifiers);
 
 /** 收起面板且不改焦点（Escape、候选全部消失时用）。 */
 void woodland_window_switcher_cancel(struct woodland_server *server);
@@ -118,6 +132,9 @@ struct woodland_view *woodland_window_switcher_preview_view(
 
 /** 循环取下一个下标：from 越界时按方向取首/尾，count<=0 返回 -1。 */
 int woodland_switcher_next_index(int count, int from, bool forward);
+
+/** 计算切换器需要按住的触发修饰键掩码（纯函数：优先 Alt/Logo/Ctrl，全空时回退 Shift）。 */
+uint32_t woodland_switcher_hold_modifiers(uint32_t active_mods);
 
 /**
  * 打开时的预选下标：origin 在列表里就沿方向走一格，否则取首/尾。

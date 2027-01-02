@@ -131,14 +131,14 @@ struct woodland_json;
  * 注册绑定，符合协议「capture intercepts input with priority over
  * registered shortcut bindings」。
  *
- * binding_hit 非 NULL 时写回"这次消费来自某个已注册绑定"（capture 与
- * drain 窗口里的消费都写 false）。seat 用它决定要不要把这次 press 记进
- * 吞键位图——只有绑定命中的 press 才有必须一起吞掉的 release。
+ * repeat 由 seat 按每个键盘的物理按下位图计算传入（避免被切换器/VT 吞掉的
+ * release 污染 repeat 判断）。绑定命中的 press 会在执行动作前记入吞键位图
+ * （若 taskswitch 无候选未吞键则按原状恢复）。
  */
 bool woodland_protocol_shortcuts_key(struct woodland_server *server,
                                      struct wlr_keyboard *keyboard,
                                      const struct wlr_keyboard_key_event *event,
-                                     bool *binding_hit);
+                                     bool repeat);
 
 /**
  * 指针 button / wheel 事件入口：有 pending capture 时按协议发

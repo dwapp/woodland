@@ -55,14 +55,22 @@ static struct zwp_virtual_keyboard_manager_v1 *vk_mgr;
 static struct zwp_virtual_keyboard_v1 *vk;
 
 /*
- * 客户端视角下的按键配对账本（盯 seat 层的吞键位图）：
+ * 客户端视角下的按键配对账本（盯 seat 层的吞键位图与切换器焦点清理）：
  *   - client_held[kc]：当前焦点表面按 enter / leave / key 维护的"按下未松开"位图；
  *   - orphan_releases：收到 release 时 client_held[kc] 为 false 的次数（孤儿 release）；
- *   - swallowed_leaks：Tab / Escape 这两颗被切换器消费的键漏进客户端的次数。
+ *   - swallowed_leaks：Tab / Escape 这两颗被切换器消费的键漏进客户端的次数；
+ *   - alt_press_unleft / alt_taps：同表面收到 Alt press 后未经 leave 直接收到 Alt release 的次数；
+ *   - expect_clean_enter / just_entered / enter_with_alt_mod：Alt 释放提交后 enter 携带 Alt 修饰位的次数。
  */
 static bool client_held[256];
 static int orphan_releases;
 static int swallowed_leaks;
+static bool alt_press_unleft;
+static int alt_taps;
+static bool expect_clean_enter;
+static bool just_entered;
+static int enter_with_alt_mod;
+static uint32_t probe_alt_mask;
 
 static int failures;
 /* --hold-ms N：面板打开后多停 N 毫秒再松 Alt（截图/人工观察用，默认 0）。
@@ -153,6 +161,7 @@ static void kb_enter(void *data, struct wl_keyboard *kb, uint32_t serial,
     (void)serial;
     (void)surface;
     memset(client_held, 0, sizeof(client_held));
+    just_entered = true;
     uint32_t *k;
     wl_array_for_each(k, keys) {
         if (*k < 256) {
@@ -172,6 +181,8 @@ static void kb_leave(void *data, struct wl_keyboard *kb, uint32_t serial,
     (void)serial;
     (void)surface;
     memset(client_held, 0, sizeof(client_held));
+    alt_press_unleft = false;
+    just_entered = false;
 }
 
 static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t time,
@@ -183,6 +194,16 @@ static void kb_key(void *data, struct wl_keyboard *kb, uint32_t serial, uint32_t
     (void)time;
     if (key == KEY_TAB || key == KEY_ESC) {
         swallowed_leaks++;
+    }
+    if (key == KEY_LEFTALT || key == KEY_RIGHTALT) {
+        if (state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+            alt_press_unleft = true;
+        } else if (state == WL_KEYBOARD_KEY_STATE_RELEASED) {
+            if (alt_press_unleft) {
+                alt_taps++;
+            }
+            alt_press_unleft = false;
+        }
     }
     if (key >= 256) {
         return;
@@ -204,10 +225,15 @@ static void kb_modifiers(void *data, struct wl_keyboard *kb, uint32_t serial,
     (void)data;
     (void)kb;
     (void)serial;
-    (void)mods_depressed;
     (void)mods_latched;
     (void)mods_locked;
     (void)group;
+    if (just_entered) {
+        if (expect_clean_enter && (mods_depressed & probe_alt_mask) != 0) {
+            enter_with_alt_mod++;
+        }
+        just_entered = false;
+    }
 }
 
 static void kb_repeat_info(void *data, struct wl_keyboard *kb, int32_t rate, int32_t delay)
@@ -747,6 +773,8 @@ int main(int argc, char **argv)
         return 1;
     }
     uint32_t alt_mask = 1u << alt_idx;
+    probe_alt_mask = alt_mask;
+    expect_clean_enter = true;
 
     /* ---------- 第一轮：z 序 [c, b, a]，Alt+Tab 落 b，再一格到 a ---------- */
     send_mods(alt_mask);
@@ -886,28 +914,28 @@ int main(int argc, char **argv)
     CHECK(view_minimized(id_b) == 0, "round 4: b is restored");
     expect_switcher(false, 0, -1);
 
-    /* ---------- 第五轮：按键 press/release 配对（先按住的 Shift 与晚到的 Tab/Esc release） ---------- */
+    /* ---------- 第五轮：面板打开期间按键配对与清理（Escape 取消与先松 Alt） ---------- */
     /*
-     * 钉住 seat 层吞键位图的两条对称边界：
-     *   1. 面板打开前已按下的 Shift，在面板打开后松开，release 必须放行给客户端
-     *      （否则 Escape 取消后焦点没变，客户端里的 Shift 会一直卡在按下）；
-     *   2. 面板打开期间被吞掉 press 的 Tab / Escape，即使在面板因 Escape 或松开
-     *      Alt 关闭之后才松开，晚到的 release 也必须被吞掉（不能漏成孤儿 release）。
+     * 面板打开时已通过 wl_keyboard.leave 清空原焦点表面，因此客户端不会收到
+     * 切换期间任何 release（既不触发孤儿 release，也不会把先前按下的 Shift /
+     * Alt 留在客户端成为孤立 Alt tap）。Escape 取消恢复焦点时 Alt 仍按着，
+     * 暂时关闭 expect_clean_enter。
      */
     xkb_mod_index_t shift_idx = xkb_keymap_mod_get_index(keymap, XKB_MOD_NAME_SHIFT);
     uint32_t shift_mask = (shift_idx != XKB_MOD_INVALID) ? (1u << shift_idx) : 0;
 
+    expect_clean_enter = false;
     send_mods(alt_mask | shift_mask);
     send_key(KEY_LEFTSHIFT, true);
     send_key(KEY_LEFTALT, true);
     send_key(KEY_TAB, true); /* 按住 Tab 不松，打开面板（反向预选 index 2） */
     expect_switcher(true, 3, 2);
 
-    /* 面板开着时先松开 Shift：它的 press 发给了客户端，release 必须配对放行 */
+    /* 面板开着时先松开 Shift：不漏 release，也不让客户端卡住 */
     send_key(KEY_LEFTSHIFT, false);
     send_mods(alt_mask);
     CHECK(!client_held[KEY_LEFTSHIFT],
-          "Shift pressed before switcher opened is released on client when released mid-switch");
+          "Shift is cleared on client while switcher is open");
 
     /* 按 Escape 取消面板（此时 Tab 仍按着）：面板立刻关闭，随后才松开 Escape、Tab、Alt */
     send_key(KEY_ESC, true);
@@ -920,7 +948,8 @@ int main(int argc, char **argv)
           "Escape cancels switcher without changing focus (focus=%d, expected=%d)",
           focused_view(), id_b);
 
-    /* 再验"先松 Alt 提交切焦点、后松 Tab"：新焦点窗口的 enter 与后续都不该收到孤儿 Tab↑ */
+    /* 再验"先松 Alt 提交切焦点、后松 Tab"：新焦点窗口的 enter 与后续都不该收到孤儿 Tab↑ 或 Alt 修饰位 */
+    expect_clean_enter = true;
     send_mods(alt_mask);
     send_key(KEY_LEFTALT, true);
     send_key(KEY_TAB, true);
@@ -930,12 +959,69 @@ int main(int argc, char **argv)
     expect_switcher(false, 0, -1);
     send_key(KEY_TAB, false);
 
+    /* ---------- 第六轮：绕一圈回到原窗口，验证不漏 Alt tap 且 enter 无 Alt 修饰位 ---------- */
+    {
+        int start_focus = focused_view();
+        send_mods(alt_mask);
+        send_key(KEY_LEFTALT, true);
+        send_key(KEY_TAB, true);
+        send_key(KEY_TAB, false);
+        send_key(KEY_TAB, true);
+        send_key(KEY_TAB, false);
+        send_key(KEY_TAB, true);
+        send_key(KEY_TAB, false);
+        expect_switcher(true, 3, 0);
+        send_key(KEY_LEFTALT, false);
+        send_mods(0);
+        expect_switcher(false, 0, -1);
+        CHECK(focused_view() == start_focus,
+              "round 6: cycling back to same window keeps focus (focus=%d, expected=%d)",
+              focused_view(), start_focus);
+    }
+
+    /* ---------- 第七轮：Alt+Shift+Tab，先松 Alt 再松 Shift ---------- */
+    send_mods(alt_mask | shift_mask);
+    send_key(KEY_LEFTALT, true);
+    send_key(KEY_LEFTSHIFT, true);
+    send_key(KEY_TAB, true);
+    send_key(KEY_TAB, false);
+    expect_switcher(true, 3, 2);
+    send_key(KEY_LEFTALT, false);
+    send_mods(shift_mask);
+    expect_switcher(false, 0, -1);
+    send_key(KEY_LEFTSHIFT, false);
+    send_mods(0);
+
+    /* ---------- 第八轮：Alt+Tab -> Escape 取消 -> Alt 仍按着再按 Tab ---------- */
+    expect_clean_enter = false;
+    send_mods(alt_mask);
+    send_key(KEY_LEFTALT, true);
+    send_key(KEY_TAB, true);
+    send_key(KEY_TAB, false);
+    expect_switcher(true, 3, 1);
+    send_key(KEY_ESC, true);
+    send_key(KEY_ESC, false);
+    expect_switcher(false, 0, -1);
+    /* Alt 一直按着再按 Tab：不得被误判为 repeat 漏给客户端 */
+    expect_clean_enter = true;
+    send_key(KEY_TAB, true);
+    send_key(KEY_TAB, false);
+    expect_switcher(true, 3, 1);
+    send_key(KEY_LEFTALT, false);
+    send_mods(0);
+    expect_switcher(false, 0, -1);
+
     CHECK(orphan_releases == 0,
           "no orphan key release leaked to the client (got %d)", orphan_releases);
     CHECK(client_held_count() == 0,
           "no key left stuck in pressed state on the client (got %d)", client_held_count());
     CHECK(swallowed_leaks == 0,
           "swallowed Tab/Escape keys never leaked to the client (got %d)", swallowed_leaks);
+    CHECK(alt_taps == 0,
+          "no lone Alt press+release tap leaked to the client (got %d)", alt_taps);
+    CHECK(enter_with_alt_mod == 0,
+          "no Alt modifier leaked in wl_keyboard.enter after commit (got %d)",
+          enter_with_alt_mod);
 
     /*
      * 收尾要干净：ASan 构建里 LeakSanitizer 会在 exit 时报掉没释放的 wl_proxy
