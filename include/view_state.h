@@ -44,6 +44,13 @@ struct woodland_view_presentation {
     /* 离开最大化/全屏后需要恢复的普通几何 */
     struct wlr_box restore_geometry;
     bool restore_geometry_valid;
+    /*
+     * 退出 FULLSCREEN 时要回到的模式（NORMAL 或 MAXIMIZED）。
+     * 进入全屏时由来源决定并存在这里，全屏期间保持不变；只有
+     * woodland_view_set_fullscreen(false) 消费它。显式 set_mode(NORMAL)
+     * （拖动/缩放退出特殊模式）不经过它，仍直接回普通态。
+     */
+    enum woodland_view_mode restore_mode;
 };
 
 static inline const char *woodland_view_mode_name(enum woodland_view_mode mode)
