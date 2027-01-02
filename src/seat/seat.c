@@ -246,15 +246,19 @@ static void keyboard_handle_key(struct wl_listener *listener, void *data)
     /* 多任务视图处于激活态时，键盘事件优先由多任务视图消费，不透传给底层窗口 */
     if (woodland_multitask_view_is_active(server)) {
         if (event->state == WL_KEYBOARD_KEY_STATE_PRESSED) {
+            bool was_swallowed = woodland_swallowed_key_test(server, event->keycode);
+            woodland_swallowed_key_set(server, event->keycode);
             for (int i = 0; i < nsyms; i++) {
                 if (woodland_multitask_view_handle_key(server, syms[i], modifiers)) {
                     return;
                 }
             }
+            if (!was_swallowed) {
+                woodland_swallowed_key_clear(server, event->keycode);
+            }
         }
-        if (!woodland_protocol_shortcuts_inhibited(server)) {
-            woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event, is_repeat);
-        }
+        /* 总览已经打开时不受 shortcuts-inhibit 阻拦，确保 Win+S / Alt+S 能收起 */
+        woodland_protocol_shortcuts_key(server, keyboard->wlr_keyboard, event, is_repeat);
         return;
     }
 
